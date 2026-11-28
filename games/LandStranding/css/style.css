@@ -51,6 +51,19 @@ canvas {
   display: none;
 }
 
+#btn-hide-hud {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  pointer-events: auto;
+}
+
+#btn-hide-hud.hidden {
+  display: none;
+}
+
 .hud-top-left {
   position: absolute;
   top: 18px;

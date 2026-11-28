@@ -543,7 +543,9 @@ function startGame() {
     setTimeout(() => { elTitleScreen.style.display = 'none'; }, 700);
   }
   const hudEl = document.getElementById('hud');
-  if (hudEl) hudEl.classList.remove('hidden');
+  if (hudEl) setHudVisible(true);
+  const hideHudButton = document.getElementById('btn-hide-hud');
+  if (hideHudButton) hideHudButton.classList.remove('hidden');
 
   if (isMobileTouchPrimary()) {
     document.body.classList.add('touch-active');
@@ -677,7 +679,7 @@ window.addEventListener('keydown', (e) => {
     toggleMountMotorcycle();
   }
   if (k === 'h') {
-    document.getElementById('hud').classList.toggle('hidden');
+    setHudVisible(elHud.classList.contains('hidden'));
   }
   if (k === 'm') {
     const muted = audioSys.toggleMute();
@@ -920,6 +922,13 @@ container.addEventListener(
 
 // 6. HUD Bindings
 const elHud = document.getElementById('hud');
+const elHideHudButton = document.getElementById('btn-hide-hud');
+function setHudVisible(visible) {
+  elHud.classList.toggle('hidden', !visible);
+  elHideHudButton.textContent = visible ? 'Hide HUD (H)' : 'Show HUD (H)';
+  elHideHudButton.setAttribute('aria-pressed', String(!visible));
+}
+
 const elTelemetry = document.getElementById('telemetry');
 const elPanel = document.getElementById('env-panel');
 const elQualityPanel = document.getElementById('quality-panel');
@@ -1421,7 +1430,7 @@ if (elBtnQBenchCopy) {
   });
 }
 refreshQualityControls();
-document.getElementById('btn-hide-hud').addEventListener('click', () => elHud.classList.toggle('hidden'));
+elHideHudButton.addEventListener('click', () => setHudVisible(elHud.classList.contains('hidden')));
 elBtnAudio.addEventListener('click', () => {
   ensureAudioStarted();
   const muted = audioSys.toggleMute();
@@ -1629,7 +1638,7 @@ function animate() {
 
   terrainSys.update(px, pz, false);
   waterSys.update(px, pz);
-  landmarkSys.update(px, pz, dt);
+  landmarkSys.update(px, pz, dt, porter.state.pos.y);
   const t2 = bOn ? performance.now() : 0;
 
   const shelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
@@ -1844,7 +1853,7 @@ window.__LANDSTRANDING__ = {
     composer.render();
   },
   setHudVisible(v) {
-    elHud.classList.toggle('hidden', !v);
+    setHudVisible(v);
   },
   setCamera(pos, lookAt) {
     camState.customOverride = true;

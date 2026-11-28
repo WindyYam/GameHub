@@ -155,7 +155,7 @@ export function createLandmarkSystem(texLib, scene) {
   scene.add(root);
 
   // Single pre-allocated interior PointLight so opening a door NEVER changes shader light count (zero freeze!)
-  const interiorLight = new THREE.PointLight(0xffb45a, 0.0001, 20, 1.5);
+  const interiorLight = new THREE.PointLight(0xffb45a, 0, 20, 1.5);
   interiorLight.castShadow = false;
   scene.add(interiorLight);
 
@@ -2325,6 +2325,7 @@ export function createLandmarkSystem(texLib, scene) {
       roofH: 1.4,
       wt: 0.9,
       floorWorldY: gy - 0.35 + floorLocalY,
+      door: gateDoor,
       interiorBuilt: false,
       interiorGroup: null,
       interiorDisposables: [],
@@ -3121,6 +3122,24 @@ export function createLandmarkSystem(texLib, scene) {
     }
   }
 
+  function isPlayerInsideBuilding(b, x, z, y) {
+    const dx = x - b.spec.x;
+    const dz = z - b.spec.z;
+    const localX = (dx * b.cosY - dz * b.sinY) / b.sc;
+    const localZ = (dx * b.sinY + dz * b.cosY) / b.sc;
+    const floorY = b.floorWorldY - 0.5;
+    const ceilingY = b.floorWorldY + (b.h - 0.35) * b.sc;
+    if (Number.isFinite(y) && (y < floorY || y > ceilingY)) return false;
+
+    if (b.kind === 'outpost') {
+      return (localX * localX) / (15.4 * 15.4) + (localZ * localZ) / (11.0 * 11.0) <= 1.0
+        || (Math.abs(localX) < 2.0 && localZ >= 8.5 && localZ <= 17.0);
+    }
+
+    return Math.abs(localX) < b.w * 0.5 - b.wt * 0.5
+      && Math.abs(localZ) < b.len * 0.5 - b.wt * 0.5;
+  }
+
   function buildCellLandmarks(cx, cz) {
     const f = getCellFeatures(cx, cz);
     const rawGroup = new THREE.Group();
@@ -3158,7 +3177,7 @@ export function createLandmarkSystem(texLib, scene) {
     update(centerX, centerZ, 0.016);
   }
 
-  function update(centerX, centerZ, dt = 0.016) {
+  function update(centerX, centerZ, dt = 0.016, centerY = null) {
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
     if (pcx !== lastLmPcx || pcz !== lastLmPcz) {
@@ -3188,12 +3207,11 @@ export function createLandmarkSystem(texLib, scene) {
       }
     }
 
-    // Animate pivoting doors & manage nearby building interior + single reused interiorLight
+    // Keep interiors for open doors or an occupant; reuse one light for the nearest eligible building.
     const safeDt = Math.min(dt || 0.016, 0.1);
     const nowT = ATMO_UNIFORMS.uTime.value;
     let activeB = null;
-    let activeCell = null;
-    let activeDist = 20.0;
+    let activeDist = Infinity;
 
     for (const cell of activeCells.values()) {
       for (const d of cell.doors) {
@@ -3215,26 +3233,18 @@ export function createLandmarkSystem(texLib, scene) {
       }
 
       for (const b of cell.buildings) {
-        const maxRange = b.kind === 'outpost' ? 28.0 : 20.0;
+        const occupied = isPlayerInsideBuilding(b, centerX, centerZ, centerY);
+        const shouldKeepInterior = (b.door && b.door.isOpen) || occupied;
+        if (!shouldKeepInterior) {
+          if (b.interiorBuilt) disposeBuildingInterior(b, cell);
+          continue;
+        }
+
+        ensureBuildingInterior(b, cell);
         const dist = Math.hypot(b.spec.x - centerX, b.spec.z - centerZ);
-        if (dist < maxRange && dist < activeDist) {
+        if (dist < activeDist) {
           activeDist = dist;
           activeB = b;
-          activeCell = cell;
-        }
-      }
-    }
-
-    for (const cell of activeCells.values()) {
-      for (const b of cell.buildings) {
-        if (b === activeB) {
-          ensureBuildingInterior(b, activeCell);
-        } else if (b.interiorBuilt) {
-          const disposeRange = b.kind === 'outpost' ? 32.0 : 24.0;
-          const dist = Math.hypot(b.spec.x - centerX, b.spec.z - centerZ);
-          if (dist > disposeRange) {
-            disposeBuildingInterior(b, cell);
-          }
         }
       }
     }
@@ -3255,7 +3265,7 @@ export function createLandmarkSystem(texLib, scene) {
         : (1.0 + 0.08 * Math.sin(nowT * 7.3) + 0.04 * Math.sin(nowT * 13.7));
       interiorLight.intensity = activeB.interiorLightBase * flicker;
     } else {
-      interiorLight.intensity = 0.0001;
+      interiorLight.intensity = 0;
     }
   }
 

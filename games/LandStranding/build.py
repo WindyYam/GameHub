@@ -156,7 +156,6 @@ def build():
         <button id="btn-env" type="button">Env Controls</button>
         <button id="btn-quality" type="button">Quality</button>
         <button id="btn-audio" type="button">Audio: Off</button>
-        <button id="btn-hide-hud" type="button">Hide HUD (H)</button>
       </div>
       <div class="hud-panel collapsed" id="quality-panel">
         <div class="row">
@@ -275,17 +274,20 @@ def build():
       </div>
     </div>
 
-    <div id="mobile-controls" aria-label="Touch Controls">
-      <div class="joy-base" id="joy-base">
-        <div class="joy-ring"></div>
-        <div class="joy-knob" id="joy-knob"></div>
-      </div>
-      <div class="mobile-actions">
-        <button id="btn-m-bike" class="mobile-btn" type="button">Print</button>
-        <button id="btn-m-scan" class="mobile-btn" type="button">Scan</button>
-        <button id="btn-m-sprint" class="mobile-btn" type="button">Sprint</button>
-        <button id="btn-m-jump" class="mobile-btn mobile-btn-lg" type="button">Jump</button>
-      </div>
+  </div>
+
+  <button id="btn-hide-hud" class="hidden" type="button" aria-controls="hud" aria-pressed="false">Hide HUD (H)</button>
+
+  <div id="mobile-controls" aria-label="Touch Controls">
+    <div class="joy-base" id="joy-base">
+      <div class="joy-ring"></div>
+      <div class="joy-knob" id="joy-knob"></div>
+    </div>
+    <div class="mobile-actions">
+      <button id="btn-m-bike" class="mobile-btn" type="button">Print</button>
+      <button id="btn-m-scan" class="mobile-btn" type="button">Scan</button>
+      <button id="btn-m-sprint" class="mobile-btn" type="button">Sprint</button>
+      <button id="btn-m-jump" class="mobile-btn mobile-btn-lg" type="button">Jump</button>
     </div>
   </div>
 
