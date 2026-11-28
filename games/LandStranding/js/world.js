@@ -82,6 +82,9 @@ const _worleyA = { f1: 0, f2: 0, edge: 0 };
 const _worleyB = { f1: 0, f2: 0, edge: 0 };
 const _polyTmp = { dist: 0, tx: 0, tz: 1, t: 0 };
 
+let _volcanoCache = null;
+const _volcLakeTmp = { lake: null, shoreMeters: -9999, bedDepth: 0, waterY: 16, shoreGrade: 60, isletBoost: 0 };
+
 export function setWorldSeed(seedStr) {
   const clean = (seedStr || DEFAULT_SEED_STR).trim() || DEFAULT_SEED_STR;
   _seedStr = clean;
@@ -91,6 +94,32 @@ export function setWorldSeed(seedStr) {
   _trunkOverCache.clear();
   _macroLakeCache.clear();
   _medLakeCache.clear();
+  _volcanoCache = null;
+}
+
+export function getVolcanoSpec() {
+  if (_volcanoCache) return _volcanoCache;
+  const candAngles = [-0.92, -2.25, 0.78, 2.38, -1.55, 1.48];
+  let vx = -680;
+  let vz = -680;
+  for (let i = 0; i < candAngles.length; i++) {
+    const a = candAngles[i] + (hash2i(i, 7, _seedInt + 2011) - 0.5) * 0.35;
+    const dist = 840 + hash2i(i, 13, _seedInt + 2017) * 240;
+    const cx = Math.cos(a) * dist;
+    const cz = Math.sin(a) * dist;
+    if (getNearestTrunkDist(cx, cz) > 140 && sampleLake(cx, cz, _volcLakeTmp).shoreMeters < -210) {
+      vx = cx;
+      vz = cz;
+      break;
+    }
+  }
+  const baseR = 290;
+  const craterR = 54;
+  const peakH = 260;
+  const craterFloorH = 216;
+  const lavaY = 229;
+  _volcanoCache = { x: vx, z: vz, baseR, craterR, peakH, craterFloorH, lavaY };
+  return _volcanoCache;
 }
 
 /**
@@ -1572,6 +1601,33 @@ export function sampleWorld(x, z, out = null) {
   pathMask *= (1.0 - riverMask) * (1.0 - lakeMask) * (1.0 - smoothstep(0.30, 0.70, cliffInfluence));
   h -= pathMask * 0.11;
 
+  // 2d. Towering Stratovolcano Cone & Sunken Caldera Basin
+  let volcanoHeat = 0.0;
+  const volc = getVolcanoSpec();
+  const vdx = x - volc.x;
+  const vdz = z - volc.z;
+  if (Math.abs(vdx) < volc.baseR && Math.abs(vdz) < volc.baseR) {
+    const vd = Math.hypot(vdx, vdz);
+    if (vd < volc.baseR) {
+      const flankNoise = (ridged2(x * 0.018 + 3.1, z * 0.018 - 5.4, 3, _seedInt + 2029) - 0.35) * 26.0;
+      const coneT = smoothstep(volc.baseR, volc.craterR, vd);
+      const coneShape = Math.pow(coneT, 1.32);
+      const rimRidge = smoothstep(volc.craterR * 1.45, volc.craterR, vd) * (fbm2(x * 0.032, z * 0.032, 2, _seedInt + 2039) - 0.5) * 14.0;
+      const targetConeH = volc.peakH + flankNoise * (1.0 - coneT * 0.45) + rimRidge;
+      h = mix(h, Math.max(h, targetConeH), coneShape);
+
+      if (vd < volc.craterR) {
+        const bowlT = 1.0 - smoothstep(volc.craterR * 0.28, volc.craterR, vd);
+        h = mix(h, volc.craterFloorH, bowlT);
+      }
+      const ashMask = smoothstep(volc.baseR * 0.88, volc.craterR * 1.15, vd);
+      cliffInfluence = Math.max(cliffInfluence, ashMask * 0.94);
+      talusScree = Math.max(talusScree, ashMask * 0.90);
+      volcanoHeat = smoothstep(volc.craterR * 2.2, volc.craterR * 0.9, vd);
+      pathMask *= (1.0 - ashMask);
+    }
+  }
+
   // 3. Tactile Bulbous Icelandic Eldhraun Pillow-Moss Hummocks
   const wx = x + (fbm2(x * 0.14, z * 0.14, 2, _seedInt + 301) - 0.5) * 2.6;
   const wz = z + (fbm2(x * 0.14 + 9.2, z * 0.14 - 4.1, 2, _seedInt + 307) - 0.5) * 2.6;
@@ -1627,8 +1683,8 @@ export function sampleWorld(x, z, out = null) {
   const highIceCap = smoothstep(338.0, 435.0, hSnow) * rangeGate * smoothstep(0.26, 0.72, fbm2(x * 0.006, z * 0.006, 2, _seedInt + 991)) * 0.88;
   const valleyGlacier = glacierTrough * smoothstep(246.0, 328.0, hSnow) * (1.0 - smoothstep(0.50, 0.86, cliffInfluence) * 0.72);
   const glacier = clamp(Math.max(highIceCap, valleyGlacier), 0, 1);
-  const snow = clamp(Math.max(alpineSnow, glacier * 0.45), 0, 1);
-  const mossFinal = clamp(moss * (1.0 - snow * 0.96) * (1.0 - glacier * 0.98), 0, 1);
+  const snow = clamp(Math.max(alpineSnow, glacier * 0.45) * (1.0 - volcanoHeat), 0, 1);
+  const mossFinal = clamp(moss * (1.0 - snow * 0.96) * (1.0 - glacier * 0.98) * (1.0 - volcanoHeat), 0, 1);
   const wetness = clamp(riverMask * 0.96 + wfSprayWet + pathMask * 0.32 + glacier * 0.40 + (1.0 - altitudeMoss) * 0.15, 0, 1);
 
   res.height = h;
@@ -1865,4 +1921,22 @@ export function findLakeOverlook(lake) {
   const fx = lake.cx + lake.rx * 1.35;
   const fz = lake.cz;
   return { x: fx, y: getTerrainHeight(fx, fz), z: fz, yaw: Math.atan2(lake.cx - fx, lake.cz - fz), lake };
+}
+
+export function findVolcanoOverlook() {
+  const v = getVolcanoSpec();
+  const n = new THREE.Vector3();
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const dist = v.craterR + 24.0;
+    const px = v.x + Math.cos(a) * dist;
+    const pz = v.z + Math.sin(a) * dist;
+    getTerrainNormal(px, pz, n, 1.0);
+    if (n.y > 0.68) {
+      return { x: px, y: getTerrainHeight(px, pz), z: pz, yaw: Math.atan2(v.x - px, v.z - pz) };
+    }
+  }
+  const fx = v.x + v.craterR + 22;
+  const fz = v.z;
+  return { x: fx, y: getTerrainHeight(fx, fz), z: fz, yaw: Math.atan2(v.x - fx, v.z - fz) };
 }

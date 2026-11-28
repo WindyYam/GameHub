@@ -14,7 +14,7 @@
  */
 import * as THREE from 'three';
 import { hash2i } from './noise.js';
-import { CELL_SIZE, getCellFeatures, getTerrainHeight, getTerrainNormal } from './world.js';
+import { CELL_SIZE, getCellFeatures, getTerrainHeight, getTerrainNormal, getVolcanoSpec } from './world.js';
 import { ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo } from './atmosphere.js';
 
 /** Build a thick pitched gable roof shell (sloped eaves + ridge cap beam). */
@@ -1697,6 +1697,150 @@ export function createLandmarkSystem(texLib, scene) {
   }
 
   /** Build complete photorealistic Icelandic village hamlet with crooked paddock fences, stone walls & hearth smoke. */
+  // Molten Volcano Caldera Lava Shader + Towering Wind-Driven Volcanic Ash Plume
+  const lavaMat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: { ...ATMO_UNIFORMS },
+    vertexShader: /* glsl */`
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      ${ATMO_GLSL_PARS}
+      void main() {
+        vec2 c = (vUv - 0.5) * 2.0;
+        float r = length(c);
+        vec2 p = vWorldPos.xz * 0.055;
+        vec2 warp = vec2(
+          atmoFbm(p * 0.8 + vec2(uTime * 0.04, -uTime * 0.03)) - 0.5,
+          atmoFbm(p * 0.8 + vec2(5.1, -2.7) - vec2(uTime * 0.03, uTime * 0.04)) - 0.5
+        ) * 1.4;
+        float n = atmoFbm(p * 1.6 + warp);
+        float fissure = 1.0 - abs(atmoFbm(p * 2.4 - warp * 0.8) * 2.0 - 1.0);
+        float heat = clamp(pow(fissure, 2.2) * 0.95 + smoothstep(0.56, 0.82, n) * 0.65 - r * 0.25, 0.0, 1.0);
+        vec3 crust = vec3(0.05, 0.04, 0.04);
+        vec3 magma = mix(vec3(1.4, 0.22, 0.02), vec3(2.8, 1.05, 0.14), smoothstep(0.45, 0.95, heat));
+        vec3 col = mix(crust, magma, smoothstep(0.18, 0.72, heat));
+        col = applyIcelandAtmo(col, vWorldPos);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  });
+
+  const volcPlumeMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms: {
+      ...ATMO_UNIFORMS,
+      uMistTex: { value: texLib.mistPuff }
+    },
+    vertexShader: /* glsl */`
+      attribute vec4 aPlumeSeed;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vLife;
+      varying float vSeed;
+      uniform float uTime;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
+      void main() {
+        vUv = uv;
+        vSeed = aPlumeSeed.x;
+        float life = fract(uTime * 0.034 + aPlumeSeed.y);
+        vLife = life;
+        vec3 origin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        float rise = life * mix(220.0, 145.0, clamp(uWindStrength * 0.35, 0.0, 1.0));
+        float drift = pow(life, 1.25) * (24.0 + uWindStrength * 95.0);
+        vec3 center = origin + vec3(
+          uWindDir.x * drift + sin(uTime * 0.35 + vSeed) * life * 16.0,
+          rise,
+          uWindDir.y * drift + cos(uTime * 0.30 + vSeed) * life * 16.0
+        );
+        float sz = mix(28.0, 118.0, pow(life, 0.72)) * aPlumeSeed.z;
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = center + camRight * position.x * sz * 1.2 + camUp * position.y * sz;
+        vWorldPos = wp;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMistTex;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vLife;
+      varying float vSeed;
+      ${ATMO_GLSL_PARS}
+      void main() {
+        vec2 c = (vUv - 0.5) * 2.0;
+        float r2 = dot(c, c);
+        if (r2 >= 0.94) discard;
+        float radial = pow(max(1.0 - r2 / 0.94, 0.0), 2.1);
+        float wisp = atmoFbm(vUv * 2.6 + vec2(vSeed - uWindTime * 0.04, -uTime * 0.08));
+        float texA = texture2D(uMistTex, vUv).a;
+        float fade = smoothstep(0.0, 0.14, vLife) * (1.0 - smoothstep(0.45, 1.0, vLife));
+        float a = radial * mix(texA, wisp, 0.52) * fade * 0.55;
+        if (a < 0.008) discard;
+        vec3 ashDay = mix(vec3(0.22, 0.21, 0.22), vec3(0.44, 0.43, 0.45), smoothstep(0.25, 0.85, vUv.y));
+        vec3 ashNight = vec3(0.03, 0.03, 0.04);
+        vec3 col = mix(ashDay, ashNight, uNightFactor);
+        float magmaGlow = (1.0 - smoothstep(0.0, 0.42, vLife)) * (1.0 - smoothstep(0.0, 0.72, vUv.y));
+        col += vec3(1.15, 0.34, 0.05) * magmaGlow * mix(0.45, 1.25, uNightFactor);
+        col = applyIcelandAtmo(col, vWorldPos);
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  });
+
+  const volcanoGroup = new THREE.Group();
+  root.add(volcanoGroup);
+  const lavaGeo = new THREE.CircleGeometry(42, 32);
+  lavaGeo.rotateX(-Math.PI * 0.5);
+  const lavaMesh = new THREE.Mesh(lavaGeo, lavaMat);
+  volcanoGroup.add(lavaMesh);
+
+  const PLUME_COUNT = 38;
+  const plumeGeo = new THREE.PlaneGeometry(1, 1);
+  const plumeSeeds = new Float32Array(PLUME_COUNT * 4);
+  for (let i = 0; i < PLUME_COUNT; i++) {
+    plumeSeeds[i * 4] = i * 2.13;
+    plumeSeeds[i * 4 + 1] = i / PLUME_COUNT;
+    plumeSeeds[i * 4 + 2] = 0.78 + ((i * 37) % 10) * 0.045;
+    plumeSeeds[i * 4 + 3] = 1.0;
+  }
+  plumeGeo.setAttribute('aPlumeSeed', new THREE.InstancedBufferAttribute(plumeSeeds, 4));
+  const plumeInst = new THREE.InstancedMesh(plumeGeo, volcPlumeMat, PLUME_COUNT);
+  plumeInst.frustumCulled = false;
+  plumeInst.renderOrder = 12;
+  const _plumeMat4 = new THREE.Matrix4();
+  for (let i = 0; i < PLUME_COUNT; i++) {
+    _plumeMat4.makeTranslation(0, 0, 0);
+    plumeInst.setMatrixAt(i, _plumeMat4);
+  }
+  plumeInst.instanceMatrix.needsUpdate = true;
+  volcanoGroup.add(plumeInst);
+
+  function syncVolcanoLandmark() {
+    const v = getVolcanoSpec();
+    volcanoGroup.position.set(v.x, v.lavaY, v.z);
+    volcanoGroup.updateMatrixWorld(true);
+  }
+  syncVolcanoLandmark();
+
   function buildIcelandicVillage(village, colliders, disposables, buildingsList, doorsList) {
     const grp = new THREE.Group();
     const smokeOrigins = [];
@@ -3008,6 +3152,7 @@ export function createLandmarkSystem(texLib, scene) {
       if (c.disposables) c.disposables.forEach((d) => d.dispose && d.dispose());
     }
     activeCells.clear();
+    syncVolcanoLandmark();
     lastLmPcx = 1e9;
     lastLmPcz = 1e9;
     update(centerX, centerZ, 0.016);

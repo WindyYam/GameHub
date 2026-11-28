@@ -241,6 +241,7 @@ def build():
             <button id="btn-visit-waterfall" type="button">Waterfall</button>
             <button id="btn-visit-lake" type="button">Glacial Lake</button>
             <button id="btn-visit-grand-lake" type="button">Grand Lake</button>
+            <button id="btn-visit-volcano" type="button">Volcano</button>
           </div>
         </div>
       </div>

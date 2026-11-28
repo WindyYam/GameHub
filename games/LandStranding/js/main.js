@@ -19,6 +19,7 @@ import {
   getActiveLakesAround,
   getOriginLakes,
   findLakeOverlook,
+  findVolcanoOverlook,
   findSpawnPosition
 } from './world.js';
 import { createTextureLibrary } from './textures.js';
@@ -1539,6 +1540,17 @@ function teleportToFeature(kind) {
       placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
       syncCameraImmediate();
     }
+  } else if (kind === 'volcano') {
+    const ov = findVolcanoOverlook();
+    camState.customOverride = false;
+    placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
+    camState.yaw = ov.yaw + Math.PI;
+    camState.pitch = 0.14;
+    terrainSys.update(ov.x, ov.z, true);
+    waterSys.update(ov.x, ov.z);
+    landmarkSys.update(ov.x, ov.z);
+    placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
+    syncCameraImmediate();
   }
 }
 
@@ -1556,6 +1568,8 @@ const btnVisitLake = document.getElementById('btn-visit-lake');
 if (btnVisitLake) btnVisitLake.addEventListener('click', () => teleportToFeature('lake'));
 const btnVisitGrandLake = document.getElementById('btn-visit-grand-lake');
 if (btnVisitGrandLake) btnVisitGrandLake.addEventListener('click', () => teleportToFeature('grand_lake'));
+const btnVisitVolcano = document.getElementById('btn-visit-volcano');
+if (btnVisitVolcano) btnVisitVolcano.addEventListener('click', () => teleportToFeature('volcano'));
 
 // 7. Resize Handler
 window.addEventListener('resize', applyRenderResolution);
@@ -1848,6 +1862,10 @@ window.__LANDSTRANDING__ = {
   },
   teleportToLake(kind = 'medium') {
     teleportToFeature(kind === 'grand' ? 'grand_lake' : 'lake');
+    composer.render();
+  },
+  teleportToVolcano() {
+    teleportToFeature('volcano');
     composer.render();
   },
   getLakes() {

@@ -142,6 +142,7 @@ uniform float uCloudCoverage;
 uniform float uCloudDarkness;
 uniform float uRainWetness;
 uniform float uNightFactor;
+uniform float uInsideBuilding;
 uniform float uAuroraStrength;
 uniform float uAuroraTime;
 uniform vec4 uAuroraProfile;
@@ -428,7 +429,7 @@ export function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetness
         /* glsl */`
         #include <lights_fragment_end>
         {
-          float tShadow = sampleTerrainShadow(vLsWorldPos);
+          float tShadow = mix(sampleTerrainShadow(vLsWorldPos), 1.0, uInsideBuilding);
           reflectedLight.directDiffuse *= tShadow;
           reflectedLight.directSpecular *= tShadow;
         }
