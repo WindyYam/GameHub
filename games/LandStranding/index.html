@@ -4449,12 +4449,15 @@ float atmoFbm(vec2 p) {
 
 ${SNOW_FUNCS_GLSL}
 
+float sampleTerrainShadow(vec3 worldPos);
+
 // Snow layer shading. Coverage is a smooth function of world XZ noise + up-facing normal (shared with terrain vertex displacement)
 vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
   if (uSnowCover < 0.01) return col;
   float tr = snowTrack(worldPos.xz);
   float m = snowMask(worldPos.xz, nrm.y, uSnowCover) * snowOpen(worldPos) * (1.0 - tr * 0.55);
   vec3 snowCol = vec3(0.84, 0.89, 0.96) * mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6);
+  snowCol *= mix(vec3(0.62, 0.70, 0.82), vec3(1.0), sampleTerrainShadow(worldPos));
   snowCol *= 0.88 + 0.12 * atmoNoise(worldPos.xz * 7.0);
   // Compressed snow in footprints / ruts is darker and bluer
   snowCol = mix(snowCol, snowCol * vec3(0.62, 0.70, 0.84), tr);
