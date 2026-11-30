@@ -447,7 +447,7 @@ vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
 vec3 applySnowCover(vec3 col, vec3 worldPos) {
   if (uSnowCover < 0.01) return col;
   vec3 gn = normalize(cross(dFdx(worldPos), dFdy(worldPos)) + vec3(0.0, 1e-6, 0.0));
-  return applySnowCoverN(col, worldPos, vec3(0.0, abs(gn.y), 0.0));
+  return applySnowCoverN(col, worldPos, vec3(0.0, gn.y, 0.0));
 }
 
 // Light frosting for plants (grass, bushes, flowers): blotchy dusting regardless of blade orientation, plants stay mostly green
