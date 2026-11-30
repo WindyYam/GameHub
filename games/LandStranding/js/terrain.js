@@ -20,7 +20,7 @@ import {
   getTerrainHeight,
   getTerrainNormal
 } from './world.js';
-import { ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo } from './atmosphere.js';
+import { ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo } from './atmosphere.js';
 
 export const CHUNK_SIZE = 160;
 const SKIRT_DROP = 18.0;
@@ -889,6 +889,23 @@ export function createTerrainSystem(texLib, scene) {
         varying vec4 vSurf;
         varying vec4 vHydro;
         varying vec3 vCave;
+        ${SNOW_FUNCS_GLSL}
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */`
+        #include <begin_vertex>
+        // Snow as real geometry: raise up-facing terrain by the snow depth (same mask as the fragment snow paint)
+        if (uSnowCover > 0.01) {
+          vec4 snWp = vec4(transformed, 1.0);
+          #ifdef USE_BATCHING
+            snWp = batchingMatrix * snWp;
+          #endif
+          snWp = modelMatrix * snWp;
+          float snM = snowMask(snWp.xz, normalize(objectNormal).y, uSnowCover) * snowOpen(snWp.xyz);
+          transformed.y += snM * snowDepth(uSnowCover) * (1.0 - 0.9 * snowTrack(snWp.xz));
+        }
         `
       )
       .replace(
@@ -1706,6 +1723,7 @@ export function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vWPos, lsWorldNorm);
+        gl_FragColor.rgb = applySnowCoverN(gl_FragColor.rgb, vWPos, normalize(vWNorm));
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vWPos);
         #include <tonemapping_fragment>
         `
@@ -1965,6 +1983,7 @@ export function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vRWorldPos, rFinalNorm);
+        gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vRWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vRWorldPos);
         #include <tonemapping_fragment>
         `
@@ -2079,7 +2098,8 @@ export function createTerrainSystem(texLib, scene) {
           '#include <tonemapping_fragment>',
           /* glsl */`
           gl_FragColor.rgb += sampleOdradekScan(vSWorldPos, sFinalNorm);
-          gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vSWorldPos);
+          gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vSWorldPos);
+        gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vSWorldPos);
           #include <tonemapping_fragment>
           `
         );
@@ -2210,6 +2230,7 @@ export function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vCWorldPos, cWorldN);
+        gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vCWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vCWorldPos);
         #include <tonemapping_fragment>
         `
@@ -2225,7 +2246,7 @@ export function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(grassMat, { cacheKey: 'ls_tussock_grass_v2', windSway: 0.36, wetnessBoost: 0.16 });
+  enhanceMaterialWithAtmo(grassMat, { cacheKey: 'ls_tussock_grass_v2', windSway: 0.36, wetnessBoost: 0.16, snow: 'plant' });
 
   // Multi-Colored Lupin Material: uses `aPetalMask` so `instanceColor` tints ONLY flower petals while leaves stay green!
   const lupinMat = new THREE.MeshStandardMaterial({
@@ -2343,6 +2364,7 @@ export function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
+        gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
         #include <tonemapping_fragment>
         `
@@ -2358,7 +2380,7 @@ export function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(bushMat, { cacheKey: 'ls_iceland_bush_v2', windSway: 0.14, wetnessBoost: 0.18 });
+  enhanceMaterialWithAtmo(bushMat, { cacheKey: 'ls_iceland_bush_v2', windSway: 0.14, wetnessBoost: 0.18, snow: 'plant' });
 
   const cottonMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2369,7 +2391,7 @@ export function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(cottonMat, { cacheKey: 'ls_cotton_grass_v2', windSway: 0.42, wetnessBoost: 0.10 });
+  enhanceMaterialWithAtmo(cottonMat, { cacheKey: 'ls_cotton_grass_v2', windSway: 0.42, wetnessBoost: 0.10, snow: 'plant' });
 
   // Reusable lightweight sculpted basalt crags, spires & Icelandic botanical geometries (100% smooth welded normals!)
   const boulderGeoA = createNaturalBasaltRockGeo(11, 2, 0.74);

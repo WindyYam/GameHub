@@ -198,12 +198,14 @@ export function createWeatherFX(scene) {
     uniforms: {
       ...ATMO_UNIFORMS,
       uRainIntensity: { value: 0.0 },
+      uSnowIntensity: { value: 0.0 },
       uShelterCenter: { value: new THREE.Vector4(0, 0, 0, 0) },
       uShelterBounds: { value: new THREE.Vector4(1, 0, 1, 1) }
     },
     vertexShader: /* glsl */`
       attribute vec4 aWave;
       uniform float uRainIntensity;
+      uniform float uSnowIntensity;
       varying vec2 vUv;
       varying float vFade;
       varying float vSeed;
@@ -223,7 +225,7 @@ export function createWeatherFX(scene) {
         float d = length(center - cameraPosition);
         float nearF = smoothstep(3.0, 10.0, d);
         float farF = 1.0 - smoothstep(55.0, 95.0, d);
-        float stormGate = smoothstep(0.55, 0.96, uRainIntensity);
+        float stormGate = max(smoothstep(0.55, 0.96, uRainIntensity), smoothstep(0.25, 0.90, uSnowIntensity));
         vFade = nearF * farF * aWave.y * stormGate;
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -232,6 +234,7 @@ export function createWeatherFX(scene) {
     fragmentShader: /* glsl */`
       uniform vec4 uShelterCenter;
       uniform vec4 uShelterBounds;
+      uniform float uSnowIntensity;
       varying vec2 vUv;
       varying float vFade;
       varying float vSeed;
@@ -275,6 +278,10 @@ export function createWeatherFX(scene) {
         vec3 brightCrest = mix(uFogLowColor * mix(1.14, 1.02, uCloudDarkness), vec3(0.085, 0.125, 0.175), uNightFactor * 0.85);
         vec3 col = mix(darkBelly, brightCrest, topLit);
         col = applyIcelandAtmo(col, vWorldPos);
+        // Snow weather: the same wind-driven ground mist, but pale and lit like the ground snow (dims at night / under cloud)
+        float snowW = smoothstep(0.1, 0.5, uSnowIntensity);
+        float snowLum = mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6) + uLightning * 0.6;
+        col = mix(col, vec3(0.84, 0.89, 0.96) * snowLum, snowW * 0.85);
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -389,6 +396,125 @@ export function createWeatherFX(scene) {
   playerDropletMesh.renderOrder = 16;
   group.add(playerDropletMesh);
 
+  // 5. Snowfall / blizzard: GPU-instanced tumbling flakes in a camera-centred wrapping box (1 draw call)
+  const SNOW_COUNT = 9000;
+  const SNOW_W = 40;
+  const SNOW_H = 24;
+  const snowGeo = new THREE.PlaneGeometry(1, 1);
+  const sOff = new Float32Array(SNOW_COUNT * 3);
+  const sSeed = new Float32Array(SNOW_COUNT * 3);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    sOff[i * 3] = (Math.random() - 0.5) * SNOW_W;
+    sOff[i * 3 + 1] = Math.random() * SNOW_H;
+    sOff[i * 3 + 2] = (Math.random() - 0.5) * SNOW_W;
+    sSeed[i * 3] = Math.random() * 100.0;
+    sSeed[i * 3 + 1] = 0.6 + Math.random() * 0.8;
+    sSeed[i * 3 + 2] = i / SNOW_COUNT;
+  }
+  snowGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(sOff, 3));
+  snowGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(sSeed, 3));
+
+  const snowMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: ATMO_UNIFORMS.uTime,
+      uCamPos: { value: new THREE.Vector3() },
+      uSnowIntensity: { value: 0.0 },
+      uWindDir: ATMO_UNIFORMS.uWindDir,
+      uWindStrength: ATMO_UNIFORMS.uWindStrength,
+      uWindTime: ATMO_UNIFORMS.uWindTime,
+      uNightFactor: ATMO_UNIFORMS.uNightFactor,
+      uCloudDarkness: ATMO_UNIFORMS.uCloudDarkness,
+      uLightning: ATMO_UNIFORMS.uLightning,
+      uShelterCenter: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uShelterBounds: { value: new THREE.Vector4(1, 0, 1, 1) }
+    },
+    vertexShader: /* glsl */`
+      attribute vec3 aOffset;
+      attribute vec3 aSeed;
+      uniform float uTime;
+      uniform vec3 uCamPos;
+      uniform float uSnowIntensity;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
+      uniform float uWindTime;
+      uniform vec4 uShelterCenter;
+      uniform vec4 uShelterBounds;
+      varying vec2 vUv;
+      varying float vFade;
+
+      void main() {
+        vUv = uv;
+        float activeFrac = mix(0.25, 1.0, smoothstep(0.1, 1.0, uSnowIntensity));
+        if (aSeed.z > activeFrac) {
+          vFade = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float t = uTime + aSeed.x;
+        float wt = uWindTime + aSeed.x;
+        float fall = 1.6 + aSeed.y * 1.2;
+        vec3 rel;
+        rel.y = mod(aOffset.y - t * fall, ${SNOW_H.toFixed(1)}) - 6.0;
+        float drift = wt * (0.8 + uWindStrength * 2.6);
+        rel.x = aOffset.x + uWindDir.x * drift + sin(t * 0.9 + aSeed.x) * 0.45;
+        rel.z = aOffset.z + uWindDir.y * drift + cos(t * 0.8 + aSeed.x * 1.7) * 0.45;
+        rel.x = mod(rel.x - uCamPos.x + ${(SNOW_W * 0.5).toFixed(1)}, ${SNOW_W.toFixed(1)}) - ${(SNOW_W * 0.5).toFixed(1)};
+        rel.z = mod(rel.z - uCamPos.z + ${(SNOW_W * 0.5).toFixed(1)}, ${SNOW_W.toFixed(1)}) - ${(SNOW_W * 0.5).toFixed(1)};
+        vec3 worldCenter = uCamPos + rel;
+
+        if (uShelterCenter.w > 0.5 && worldCenter.y < uShelterCenter.y) {
+          float sdx = worldCenter.x - uShelterCenter.x;
+          float sdz = worldCenter.z - uShelterCenter.z;
+          float slx = sdx * uShelterBounds.x - sdz * uShelterBounds.y;
+          float slz = sdx * uShelterBounds.y + sdz * uShelterBounds.x;
+          if (abs(slx) < uShelterBounds.z && abs(slz) < uShelterBounds.w) {
+            vFade = 0.0;
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+        }
+
+        float camDist = length(rel);
+        float size = (0.035 + 0.035 * aSeed.y) * (1.0 + smoothstep(8.0, 22.0, camDist) * 0.8);
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = worldCenter + camRight * (position.x * size) + camUp * (position.y * size);
+        float farFade = 1.0 - smoothstep(14.0, 20.0, length(rel.xz));
+        vFade = farFade * smoothstep(0.8, 2.5, camDist) * smoothstep(0.02, 0.3, uSnowIntensity);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uNightFactor;
+      uniform float uCloudDarkness;
+      uniform float uLightning;
+      varying vec2 vUv;
+      varying float vFade;
+      void main() {
+        if (vFade <= 0.002) discard;
+        vec2 c = (vUv - 0.5) * 2.0;
+        float r2 = dot(c, c);
+        if (r2 >= 1.0) discard;
+        float a = (1.0 - smoothstep(0.15, 1.0, r2)) * vFade * 0.85;
+        // Flakes are lit by ambient light: dark at night / under storm cloud, flash-lit by lightning (matches ground snow)
+        float lum = mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6) + uLightning * 0.8;
+        vec3 col = mix(vec3(0.96, 0.98, 1.0), vec3(0.80, 0.88, 1.0), uNightFactor) * lum;
+        a *= mix(1.0, 0.55, uNightFactor * (1.0 - min(uLightning, 1.0)));
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const snowMesh = new THREE.InstancedMesh(snowGeo, snowMat, SNOW_COUNT);
+  snowMesh.frustumCulled = false;
+  snowMesh.renderOrder = 15;
+  snowMesh.visible = false;
+  group.add(snowMesh);
+
   // 4. 3D Forked Cloud-to-Ground Lightning Bolt (pre-allocated LineSegments, 1 draw call only when striking!)
   const MAX_BOLT_SEGS = 96;
   const boltPos = new Float32Array(MAX_BOLT_SEGS * 2 * 3);
@@ -414,9 +540,8 @@ export function createWeatherFX(scene) {
   const _camFwd = new THREE.Vector3();
 
   function triggerLightning(camera, playerPos, strength = 1.0) {
-    camera.getWorldDirection(_camFwd);
-    const baseAng = Math.atan2(_camFwd.z, _camFwd.x);
-    const ang = baseAng + (Math.random() - 0.5) * 1.45;
+    // Strikes land anywhere around the player (full 360 degrees), independent of where the camera is looking
+    const ang = Math.random() * Math.PI * 2.0;
     const distM = 170 + Math.random() * 540;
     const ax = playerPos ? playerPos.x : camera.position.x;
     const az = playerPos ? playerPos.z : camera.position.z;
@@ -506,7 +631,19 @@ export function createWeatherFX(scene) {
     return _clearOut;
   }
 
-  function update(camera, rainIntensity, playerPos, dt = 0.016, shelter = null) {
+  function update(camera, rainIntensity, playerPos, dt = 0.016, shelter = null, snowIntensity = 0.0) {
+    snowMat.uniforms.uSnowIntensity.value = snowIntensity;
+    snowMat.uniforms.uCamPos.value.copy(camera.position);
+    snowMesh.visible = snowIntensity > 0.03;
+    if (snowMesh.visible) {
+      snowMesh.count = Math.max(1500, Math.floor(SNOW_COUNT * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
+      if (shelter) {
+        snowMat.uniforms.uShelterCenter.value.set(shelter.cx, shelter.roofY, shelter.cz, 1.0);
+        snowMat.uniforms.uShelterBounds.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
+      } else {
+        snowMat.uniforms.uShelterCenter.value.w = 0.0;
+      }
+    }
     const safeDt = Math.min(dt || 0.016, 0.05);
     const windX = ATMO_UNIFORMS.uWindDir.value.x;
     const windZ = ATMO_UNIFORMS.uWindDir.value.y;
@@ -536,7 +673,8 @@ export function createWeatherFX(scene) {
 
     // Update Wave-After-Wave Flowing Storm Cloud Billboards
     waveMat.uniforms.uRainIntensity.value = rainIntensity;
-    waveMesh.visible = rainIntensity > 0.58;
+    waveMat.uniforms.uSnowIntensity.value = snowIntensity;
+    waveMesh.visible = rainIntensity > 0.58 || snowIntensity > 0.28;
     if (waveMesh.visible) {
       let idx = 0;
       for (let w = 0; w < WAVE_COUNT; w++) {

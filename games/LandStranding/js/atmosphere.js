@@ -15,6 +15,7 @@ export const WEATHER_PRESETS = {
     fogDensity: 0.00105,
     fogLowDensity: 0.00118,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.36,
     windStrength: 0.52,
     sunGain: 0.96,
@@ -27,6 +28,7 @@ export const WEATHER_PRESETS = {
     fogDensity: 0.00155,
     fogLowDensity: 0.00195,
     rainIntensity: 0.78,
+    snowIntensity: 0.0,
     wetness: 0.92,
     windStrength: 0.85,
     sunGain: 0.58,
@@ -39,10 +41,37 @@ export const WEATHER_PRESETS = {
     fogDensity: 0.00245,
     fogLowDensity: 0.00335,
     rainIntensity: 1.0,
+    snowIntensity: 0.0,
     wetness: 1.0,
     windStrength: 2.25,
     sunGain: 0.30,
     ambientGain: 0.78
+  },
+  snow: {
+    name: 'Soft Snowfall',
+    cloudCoverage: 0.92,
+    cloudDarkness: 0.62,
+    fogDensity: 0.00135,
+    fogLowDensity: 0.00160,
+    rainIntensity: 0.0,
+    snowIntensity: 0.62,
+    wetness: 0.12,
+    windStrength: 0.50,
+    sunGain: 0.78,
+    ambientGain: 1.12
+  },
+  blizzard: {
+    name: 'Arctic Blizzard',
+    cloudCoverage: 0.99,
+    cloudDarkness: 0.80,
+    fogDensity: 0.00290,
+    fogLowDensity: 0.00380,
+    rainIntensity: 0.0,
+    snowIntensity: 1.0,
+    wetness: 0.10,
+    windStrength: 2.10,
+    sunGain: 0.46,
+    ambientGain: 1.08
   },
   clearing: {
     name: 'Parting Clouds',
@@ -51,6 +80,7 @@ export const WEATHER_PRESETS = {
     fogDensity: 0.00058,
     fogLowDensity: 0.00066,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.16,
     windStrength: 0.38,
     sunGain: 1.18,
@@ -63,6 +93,7 @@ export const WEATHER_PRESETS = {
     fogDensity: 0.00024,
     fogLowDensity: 0.00025,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.02,
     windStrength: 0.24,
     sunGain: 1.85,
@@ -88,6 +119,161 @@ _terrainShadowTex.flipY = false;
 _terrainShadowTex.generateMipmaps = false;
 _terrainShadowTex.needsUpdate = true;
 
+// ---------------------------------------------------------------------------
+// Snow tracks: world-aligned, wrapping 256x256 imprint map (0.4 m cells = ~102 m window around the player).
+// Footprints / tyre ruts are stamped into it on the CPU; the terrain shader reads it to flatten + darken the snow.
+// ---------------------------------------------------------------------------
+const SNOW_TRACK_N = 256;
+const SNOW_TRACK_CELL = 0.4;
+const _snowTrackData = new Uint8Array(SNOW_TRACK_N * SNOW_TRACK_N);
+const _snowTrackTex = new THREE.DataTexture(
+  _snowTrackData,
+  SNOW_TRACK_N,
+  SNOW_TRACK_N,
+  THREE.RedFormat,
+  THREE.UnsignedByteType
+);
+_snowTrackTex.minFilter = THREE.LinearFilter;
+_snowTrackTex.magFilter = THREE.LinearFilter;
+_snowTrackTex.wrapS = THREE.RepeatWrapping;
+_snowTrackTex.wrapT = THREE.RepeatWrapping;
+_snowTrackTex.generateMipmaps = false;
+_snowTrackTex.flipY = false;
+_snowTrackTex.needsUpdate = true;
+
+export function createSnowTracks() {
+  const N = SNOW_TRACK_N;
+  const CELL = SNOW_TRACK_CELL;
+  let winX = null;
+  let winZ = null;
+  let lastX = 0;
+  let lastZ = 0;
+  let haveLast = false;
+  let carry = 0;
+  let foot = 1;
+  let decayT = 0;
+  let dirty = false;
+
+  const wrap = (i) => ((i % N) + N) % N;
+  function clearCol(i) {
+    const c = wrap(i);
+    for (let r = 0; r < N; r++) _snowTrackData[r * N + c] = 0;
+    dirty = true;
+  }
+  function clearRow(j) {
+    const r = wrap(j) * N;
+    for (let c = 0; c < N; c++) _snowTrackData[r + c] = 0;
+    dirty = true;
+  }
+
+  function scrollWindow(x, z) {
+    const ncx = Math.floor(x / CELL);
+    const ncz = Math.floor(z / CELL);
+    if (winX === null || Math.abs(ncx - winX) >= N || Math.abs(ncz - winZ) >= N) {
+      _snowTrackData.fill(0);
+      dirty = true;
+    } else {
+      const h = N / 2;
+      if (ncx > winX) for (let i = winX + h; i < ncx + h; i++) clearCol(i);
+      else if (ncx < winX) for (let i = ncx - h; i < winX - h; i++) clearCol(i);
+      if (ncz > winZ) for (let j = winZ + h; j < ncz + h; j++) clearRow(j);
+      else if (ncz < winZ) for (let j = ncz - h; j < winZ - h; j++) clearRow(j);
+    }
+    winX = ncx;
+    winZ = ncz;
+  }
+
+  function stamp(x, z, rad, val) {
+    const c0 = Math.floor((x - rad) / CELL);
+    const c1 = Math.floor((x + rad) / CELL);
+    const r0 = Math.floor((z - rad) / CELL);
+    const r1 = Math.floor((z + rad) / CELL);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const d = Math.hypot((c + 0.5) * CELL - x, (r + 0.5) * CELL - z) / rad;
+        if (d >= 1) continue;
+        const a = Math.round(val * 255 * (1 - Math.max(0, (d - 0.55) / 0.45)));
+        const idx = wrap(r) * N + wrap(c);
+        if (a > _snowTrackData[idx]) _snowTrackData[idx] = a;
+      }
+    }
+    dirty = true;
+  }
+
+  /** pos: player position, bikeState: bike state (or null), snowCover 0..1, snowIntensity 0..1 */
+  function update(dt, pos, bikeState, snowCover, snowIntensity, playerGrounded = true) {
+    scrollWindow(pos.x, pos.z);
+    const riding = !!(bikeState && bikeState.riding);
+    const px = riding ? bikeState.pos.x : pos.x;
+    const pz = riding ? bikeState.pos.z : pos.z;
+    const grounded = riding ? bikeState.grounded !== false : playerGrounded;
+
+    if (!grounded) {
+      // Airborne: leave nothing, and don't draw a connecting line to the landing spot
+      lastX = px;
+      lastZ = pz;
+      haveLast = true;
+      carry = 0;
+    } else if (snowCover > 0.1) {
+      if (!haveLast || Math.hypot(px - lastX, pz - lastZ) > 6.0) {
+        lastX = px;
+        lastZ = pz;
+        haveLast = true;
+        carry = 0;
+      }
+      const dx = px - lastX;
+      const dz = pz - lastZ;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.001) {
+        const dirX = dx / len;
+        const dirZ = dz / len;
+        const step = riding ? 0.2 : 0.62;
+        let travelled = carry;
+        let sx = lastX;
+        let sz = lastZ;
+        let remain = len;
+        while (travelled + remain >= step) {
+          const adv = step - travelled;
+          sx += dirX * adv;
+          sz += dirZ * adv;
+          remain -= adv;
+          travelled = 0;
+          if (riding) {
+            stamp(sx, sz, 0.2, 1.0);
+          } else {
+            foot = -foot;
+            stamp(sx - dirZ * 0.17 * foot, sz + dirX * 0.17 * foot, 0.22, 0.9);
+          }
+        }
+        carry = travelled + remain;
+        lastX = px;
+        lastZ = pz;
+      }
+    }
+
+    // Fresh snowfall slowly fills old tracks back in
+    decayT += dt;
+    if (decayT > 0.4) {
+      decayT = 0;
+      if (snowIntensity > 0.25) {
+        const dec = Math.max(1, Math.round(3 * snowIntensity));
+        for (let i = 0; i < _snowTrackData.length; i++) {
+          const v = _snowTrackData[i];
+          if (v > 0) _snowTrackData[i] = v > dec ? v - dec : 0;
+        }
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      _snowTrackTex.needsUpdate = true;
+      dirty = false;
+    }
+  }
+
+  return { update };
+}
+
 export const ATMO_UNIFORMS = {
   uTime: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0.62, 0.46, -0.64).normalize() },
@@ -104,6 +290,12 @@ export const ATMO_UNIFORMS = {
   uCloudDarkness: { value: 0.88 },
   uCloudSteps: { value: 4.0 },
   uRainWetness: { value: 0.42 },
+  uSnowCover: { value: 0.0 },
+  uSnowShelterA: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uSnowShelterB: { value: new THREE.Vector4(1, 0, 1, 1) },
+  uSnowShelterRoofY: { value: 1e5 },
+  uSnowTrackTex: { value: _snowTrackTex },
+  uSnowTrackInfo: { value: 1.0 / (SNOW_TRACK_N * SNOW_TRACK_CELL) },
   uNightFactor: { value: 0.0 },
   uIndoorDarkness: { value: 0.0 },
   uInsideBuilding: { value: 0.0 },
@@ -125,6 +317,54 @@ export const ATMO_UNIFORMS = {
   uTerrainShadowTex: { value: _terrainShadowTex },
   uTerrainShadowRect: { value: new THREE.Vector4(0, 0, 1.0 / SHADOW_MAP_HALF, 0.0) }
 };
+
+// Shared (vertex + fragment) snow coverage functions: smooth value noise so there is no per-cell / per-triangle checker pattern
+export const SNOW_FUNCS_GLSL = /* glsl */`
+uniform float uSnowCover;
+uniform vec4 uSnowShelterA; // xyz = shelter centre, w = 1 when a shelter is active
+uniform vec4 uSnowShelterB; // x = cosY, y = sinY, z = half width, w = half length
+uniform float uSnowShelterRoofY;
+uniform sampler2D uSnowTrackTex;
+uniform float uSnowTrackInfo; // 1 / world size of the wrapping track texture
+// Footprint / tyre-track imprint 0..1 at a world XZ position (0 when the texture isn't bound yet)
+float snowTrack(vec2 xz) {
+  return texture2D(uSnowTrackTex, xz * uSnowTrackInfo).r;
+}
+// 0 for surfaces enclosed by the nearest shelter (below its roof, inside its footprint), 1 for everything exposed to the sky
+float snowOpen(vec3 wp) {
+  if (uSnowShelterA.w < 0.5 || wp.y > uSnowShelterRoofY - 0.05) return 1.0;
+  float sdx = wp.x - uSnowShelterA.x;
+  float sdz = wp.z - uSnowShelterA.z;
+  float slx = sdx * uSnowShelterB.x - sdz * uSnowShelterB.y;
+  float slz = sdx * uSnowShelterB.y + sdz * uSnowShelterB.x;
+  float depth = min(uSnowShelterB.z - abs(slx), uSnowShelterB.w - abs(slz));
+  return 1.0 - smoothstep(-0.1, 0.35, depth);
+}
+float snHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float snNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(snHash(i), snHash(i + vec2(1.0, 0.0)), u.x),
+             mix(snHash(i + vec2(0.0, 1.0)), snHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float snowMask(vec2 xz, float upN, float cover) {
+  float n = snNoise(xz * 0.08) * 0.5 + snNoise(xz * 0.35) * 0.3 + snNoise(xz * 1.6) * 0.2;
+  float slope = smoothstep(0.40, 0.85, upN);
+  // Phase 1 (cover 0..0.5): snow spreads until it blankets the whole ground
+  float spread = clamp(cover * 2.0, 0.0, 1.0);
+  return smoothstep(0.02, 0.40, spread * 1.35 - n * 0.75) * slope;
+}
+// Phase 2 (cover 0.5..1): the blanket grows thick. Returns snow depth in metres.
+float snowDepth(float cover) {
+  float t = clamp(cover * 2.0 - 1.0, 0.0, 1.0);
+  return 0.03 + t * 0.37;
+}
+`;
 
 export const ATMO_GLSL_PARS = /* glsl */`
 uniform float uTime;
@@ -187,6 +427,36 @@ float atmoFbm(vec2 p) {
     a *= 0.5;
   }
   return v;
+}
+
+${SNOW_FUNCS_GLSL}
+
+// Snow layer shading. Coverage is a smooth function of world XZ noise + up-facing normal (shared with terrain vertex displacement)
+vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
+  if (uSnowCover < 0.01) return col;
+  float tr = snowTrack(worldPos.xz);
+  float m = snowMask(worldPos.xz, nrm.y, uSnowCover) * snowOpen(worldPos) * (1.0 - tr * 0.55);
+  vec3 snowCol = vec3(0.84, 0.89, 0.96) * mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6);
+  snowCol *= 0.88 + 0.12 * atmoNoise(worldPos.xz * 7.0);
+  // Compressed snow in footprints / ruts is darker and bluer
+  snowCol = mix(snowCol, snowCol * vec3(0.62, 0.70, 0.84), tr);
+  return mix(col, snowCol, m * 0.94);
+}
+
+// Fallback for meshes without a smooth varying normal: derivative normal, wide slope band to avoid per-triangle checkering
+vec3 applySnowCover(vec3 col, vec3 worldPos) {
+  if (uSnowCover < 0.01) return col;
+  vec3 gn = normalize(cross(dFdx(worldPos), dFdy(worldPos)) + vec3(0.0, 1e-6, 0.0));
+  return applySnowCoverN(col, worldPos, vec3(0.0, abs(gn.y), 0.0));
+}
+
+// Light frosting for plants (grass, bushes, flowers): blotchy dusting regardless of blade orientation, plants stay mostly green
+vec3 applyPlantSnow(vec3 col, vec3 worldPos) {
+  if (uSnowCover < 0.01) return col;
+  float n = snNoise(worldPos.xz * 0.9) * 0.6 + snNoise(worldPos.xz * 4.0 + worldPos.y * 1.3) * 0.4;
+  float m = smoothstep(0.05, 0.45, clamp(uSnowCover * 2.0, 0.0, 1.0) * 1.3 - n * 0.55) * 0.62 * snowOpen(worldPos);
+  vec3 snowCol = vec3(0.84, 0.89, 0.96) * mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6);
+  return mix(col, snowCol, m);
 }
 
 float sampleCloudShadow(vec2 worldXZ) {
@@ -325,9 +595,9 @@ vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {
  * Inject Icelandic dual-layer aerial perspective, rain darkening/gloss,
  * and Odradek scan pulse into standard PBR materials.
  */
-export function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetnessBoost = 0.65 } = {}) {
+export function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetnessBoost = 0.65, snow = true } = {}) {
   mat.fog = false;
-  mat.customProgramCacheKey = () => `ls_atmo_${cacheKey || 'std'}_${windSway > 0 ? 'wind' : 'nowind'}`;
+  mat.customProgramCacheKey = () => `ls_atmo_${cacheKey || 'std'}_${windSway > 0 ? 'wind' : 'nowind'}_${snow ? (snow === 'plant' ? 'plantsnow' : 'snow') : 'nosnow'}`;
   const prevCompile = mat.onBeforeCompile;
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -439,6 +709,7 @@ export function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetness
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
+        ${snow === 'plant' ? 'gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);' : (snow ? 'gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vLsWorldPos);' : '')}
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
         #include <tonemapping_fragment>
         `
@@ -1328,6 +1599,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     auroraWaveDuration: 28.0,
     auroraPhaseIdx: 0,
     auroraWaveProfile: [0.80, 0.32, 0.60, 0.46],
+    snowCover: 0.0,
     lightningFlash: 0.0,
     lightningTimer: 3.5,
     pendingStrike: 0.0
@@ -1337,9 +1609,11 @@ export function createEnvironmentController(scene, renderer, skyDome) {
   const WEATHER_TRANSITIONS = {
     clear:    [['clearing', 0.72], ['clear', 0.28]],
     clearing: [['overcast', 0.58], ['clear', 0.42]],
-    overcast: [['rain', 0.46], ['clearing', 0.34], ['overcast', 0.20]],
+    overcast: [['rain', 0.34], ['snow', 0.20], ['clearing', 0.30], ['overcast', 0.16]],
     rain:     [['overcast', 0.44], ['storm', 0.36], ['rain', 0.20]],
-    storm:    [['rain', 0.78], ['overcast', 0.22]]
+    storm:    [['rain', 0.78], ['overcast', 0.22]],
+    snow:     [['overcast', 0.34], ['blizzard', 0.30], ['clearing', 0.16], ['snow', 0.20]],
+    blizzard: [['snow', 0.82], ['overcast', 0.18]]
   };
 
   const curWx = { ...WEATHER_PRESETS.overcast };
@@ -1554,6 +1828,26 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     _cA.lerp(_cB, ap.w * 0.30);
     ATMO_UNIFORMS.uAuroraTint.value.copy(_cA);
 
+    // Snow accumulates on the ground while it snows, then slowly melts (faster in rain / clear sun)
+    {
+      const sn = curWx.snowIntensity;
+      if (sn > 0.12) {
+        state.snowCover = Math.min(1, state.snowCover + dt * 0.022 * sn);
+      } else {
+        const melt = 0.004 + curWx.rainIntensity * 0.05 + (1.0 - curWx.cloudCoverage) * 0.012;
+        state.snowCover = Math.max(0, state.snowCover - dt * melt);
+      }
+      ATMO_UNIFORMS.uSnowCover.value = state.snowCover;
+      if (shelter) {
+        ATMO_UNIFORMS.uSnowShelterA.value.set(shelter.cx, 0, shelter.cz, 1.0);
+        ATMO_UNIFORMS.uSnowShelterB.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
+        // Use the wall-top height (where the sloped roof starts), not the ridge, so roof surfaces count as exposed
+        ATMO_UNIFORMS.uSnowShelterRoofY.value = shelter.wallTopY !== undefined ? shelter.wallTopY : shelter.roofY;
+      } else {
+        ATMO_UNIFORMS.uSnowShelterA.value.w = 0.0;
+      }
+    }
+
     if (state.weather === 'storm') {
       state.lightningTimer -= dt;
       if (state.lightningTimer <= 0) {
@@ -1658,6 +1952,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     // Soft overcast Nordic sky fill + natural warm-olive ground bounce (eliminates harsh pitch-black shadow spots!)
     _hemiSky.copy(_horizonCol).lerp(new THREE.Color(0.88, 0.92, 0.96), (1.0 - nightFactor) * 0.48);
     _hemiGnd.setRGB(0.16, 0.19, 0.10).lerp(new THREE.Color(0.022, 0.028, 0.036), nightFactor);
+    if (state.snowCover > 0.01) _hemiGnd.lerp(_cA.setRGB(0.62, 0.68, 0.76).multiplyScalar(1.0 - nightFactor * 0.85), state.snowCover * 0.7);
     hemiLight.color.copy(_hemiSky);
     hemiLight.groundColor.copy(_hemiGnd);
     hemiLight.intensity = (mix(1.12 * curWx.ambientGain, 0.30, nightFactor) + state.lightningFlash * 0.8) * (1.0 - indoorDark * 0.94);

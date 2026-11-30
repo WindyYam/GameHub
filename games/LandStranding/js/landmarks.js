@@ -3465,6 +3465,7 @@ export function createLandmarkSystem(texLib, scene) {
     _shelterTmp.cx = bestB.spec.x;
     _shelterTmp.cz = bestB.spec.z;
     _shelterTmp.roofY = roofY;
+    _shelterTmp.wallTopY = bestB.floorWorldY + bestB.h * bestB.sc;
     _shelterTmp.cosY = bestB.cosY;
     _shelterTmp.sinY = bestB.sinY;
     _shelterTmp.halfW = hw;

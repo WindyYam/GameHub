@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>LandStranding — Icelandic Horizon</title>
+  <title>LifeStranding — Icelandic Horizon</title>
   <link rel="icon" href="data:," />
   <style>
 :root {
@@ -726,7 +726,7 @@ body.touch-active .hud-bottom-left {
   <div id="title-screen">
     <div class="title-top">
       <div class="title-kicker"><span class="brand-dot"></span> BRIDGES // ICELANDIC EXPEDITION</div>
-      <h1 class="title-logo">LANDSTRANDING</h1>
+      <h1 class="title-logo">LIFESTRANDING</h1>
     </div>
     <div class="title-bottom">
       <div class="loading-wrap" id="loading-wrap">
@@ -742,7 +742,7 @@ body.touch-active .hud-bottom-left {
     <div class="hud-top-left">
       <div class="brand-pill">
         <span class="brand-dot"></span>
-        <span>LANDSTRANDING // ICELANDIC SECTOR</span>
+        <span>LIFESTRANDING // ICELANDIC SECTOR</span>
       </div>
       <div class="telemetry" id="telemetry">SEED: ICELAND-01 · 13:24 · OVERCAST MIST · 0m, 0m</div>
     </div>
@@ -820,6 +820,8 @@ body.touch-active .hud-bottom-left {
             <button type="button" class="active" data-wx-set="overcast">Overcast</button>
             <button type="button" data-wx-set="rain">Rain</button>
             <button type="button" data-wx-set="storm">Storm</button>
+            <button type="button" data-wx-set="snow">Snow</button>
+            <button type="button" data-wx-set="blizzard">Snow Storm</button>
             <button type="button" data-wx-set="clearing">Clearing</button>
             <button type="button" data-wx-set="clear">Clear</button>
           </div>
@@ -4031,6 +4033,7 @@ const WEATHER_PRESETS = {
     fogDensity: 0.00105,
     fogLowDensity: 0.00118,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.36,
     windStrength: 0.52,
     sunGain: 0.96,
@@ -4043,6 +4046,7 @@ const WEATHER_PRESETS = {
     fogDensity: 0.00155,
     fogLowDensity: 0.00195,
     rainIntensity: 0.78,
+    snowIntensity: 0.0,
     wetness: 0.92,
     windStrength: 0.85,
     sunGain: 0.58,
@@ -4055,10 +4059,37 @@ const WEATHER_PRESETS = {
     fogDensity: 0.00245,
     fogLowDensity: 0.00335,
     rainIntensity: 1.0,
+    snowIntensity: 0.0,
     wetness: 1.0,
     windStrength: 2.25,
     sunGain: 0.30,
     ambientGain: 0.78
+  },
+  snow: {
+    name: 'Soft Snowfall',
+    cloudCoverage: 0.92,
+    cloudDarkness: 0.62,
+    fogDensity: 0.00135,
+    fogLowDensity: 0.00160,
+    rainIntensity: 0.0,
+    snowIntensity: 0.62,
+    wetness: 0.12,
+    windStrength: 0.50,
+    sunGain: 0.78,
+    ambientGain: 1.12
+  },
+  blizzard: {
+    name: 'Arctic Blizzard',
+    cloudCoverage: 0.99,
+    cloudDarkness: 0.80,
+    fogDensity: 0.00290,
+    fogLowDensity: 0.00380,
+    rainIntensity: 0.0,
+    snowIntensity: 1.0,
+    wetness: 0.10,
+    windStrength: 2.10,
+    sunGain: 0.46,
+    ambientGain: 1.08
   },
   clearing: {
     name: 'Parting Clouds',
@@ -4067,6 +4098,7 @@ const WEATHER_PRESETS = {
     fogDensity: 0.00058,
     fogLowDensity: 0.00066,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.16,
     windStrength: 0.38,
     sunGain: 1.18,
@@ -4079,6 +4111,7 @@ const WEATHER_PRESETS = {
     fogDensity: 0.00024,
     fogLowDensity: 0.00025,
     rainIntensity: 0.0,
+    snowIntensity: 0.0,
     wetness: 0.02,
     windStrength: 0.24,
     sunGain: 1.85,
@@ -4104,6 +4137,161 @@ _terrainShadowTex.flipY = false;
 _terrainShadowTex.generateMipmaps = false;
 _terrainShadowTex.needsUpdate = true;
 
+// ---------------------------------------------------------------------------
+// Snow tracks: world-aligned, wrapping 256x256 imprint map (0.4 m cells = ~102 m window around the player).
+// Footprints / tyre ruts are stamped into it on the CPU; the terrain shader reads it to flatten + darken the snow.
+// ---------------------------------------------------------------------------
+const SNOW_TRACK_N = 256;
+const SNOW_TRACK_CELL = 0.4;
+const _snowTrackData = new Uint8Array(SNOW_TRACK_N * SNOW_TRACK_N);
+const _snowTrackTex = new THREE.DataTexture(
+  _snowTrackData,
+  SNOW_TRACK_N,
+  SNOW_TRACK_N,
+  THREE.RedFormat,
+  THREE.UnsignedByteType
+);
+_snowTrackTex.minFilter = THREE.LinearFilter;
+_snowTrackTex.magFilter = THREE.LinearFilter;
+_snowTrackTex.wrapS = THREE.RepeatWrapping;
+_snowTrackTex.wrapT = THREE.RepeatWrapping;
+_snowTrackTex.generateMipmaps = false;
+_snowTrackTex.flipY = false;
+_snowTrackTex.needsUpdate = true;
+
+function createSnowTracks() {
+  const N = SNOW_TRACK_N;
+  const CELL = SNOW_TRACK_CELL;
+  let winX = null;
+  let winZ = null;
+  let lastX = 0;
+  let lastZ = 0;
+  let haveLast = false;
+  let carry = 0;
+  let foot = 1;
+  let decayT = 0;
+  let dirty = false;
+
+  const wrap = (i) => ((i % N) + N) % N;
+  function clearCol(i) {
+    const c = wrap(i);
+    for (let r = 0; r < N; r++) _snowTrackData[r * N + c] = 0;
+    dirty = true;
+  }
+  function clearRow(j) {
+    const r = wrap(j) * N;
+    for (let c = 0; c < N; c++) _snowTrackData[r + c] = 0;
+    dirty = true;
+  }
+
+  function scrollWindow(x, z) {
+    const ncx = Math.floor(x / CELL);
+    const ncz = Math.floor(z / CELL);
+    if (winX === null || Math.abs(ncx - winX) >= N || Math.abs(ncz - winZ) >= N) {
+      _snowTrackData.fill(0);
+      dirty = true;
+    } else {
+      const h = N / 2;
+      if (ncx > winX) for (let i = winX + h; i < ncx + h; i++) clearCol(i);
+      else if (ncx < winX) for (let i = ncx - h; i < winX - h; i++) clearCol(i);
+      if (ncz > winZ) for (let j = winZ + h; j < ncz + h; j++) clearRow(j);
+      else if (ncz < winZ) for (let j = ncz - h; j < winZ - h; j++) clearRow(j);
+    }
+    winX = ncx;
+    winZ = ncz;
+  }
+
+  function stamp(x, z, rad, val) {
+    const c0 = Math.floor((x - rad) / CELL);
+    const c1 = Math.floor((x + rad) / CELL);
+    const r0 = Math.floor((z - rad) / CELL);
+    const r1 = Math.floor((z + rad) / CELL);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const d = Math.hypot((c + 0.5) * CELL - x, (r + 0.5) * CELL - z) / rad;
+        if (d >= 1) continue;
+        const a = Math.round(val * 255 * (1 - Math.max(0, (d - 0.55) / 0.45)));
+        const idx = wrap(r) * N + wrap(c);
+        if (a > _snowTrackData[idx]) _snowTrackData[idx] = a;
+      }
+    }
+    dirty = true;
+  }
+
+  /** pos: player position, bikeState: bike state (or null), snowCover 0..1, snowIntensity 0..1 */
+  function update(dt, pos, bikeState, snowCover, snowIntensity, playerGrounded = true) {
+    scrollWindow(pos.x, pos.z);
+    const riding = !!(bikeState && bikeState.riding);
+    const px = riding ? bikeState.pos.x : pos.x;
+    const pz = riding ? bikeState.pos.z : pos.z;
+    const grounded = riding ? bikeState.grounded !== false : playerGrounded;
+
+    if (!grounded) {
+      // Airborne: leave nothing, and don't draw a connecting line to the landing spot
+      lastX = px;
+      lastZ = pz;
+      haveLast = true;
+      carry = 0;
+    } else if (snowCover > 0.1) {
+      if (!haveLast || Math.hypot(px - lastX, pz - lastZ) > 6.0) {
+        lastX = px;
+        lastZ = pz;
+        haveLast = true;
+        carry = 0;
+      }
+      const dx = px - lastX;
+      const dz = pz - lastZ;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.001) {
+        const dirX = dx / len;
+        const dirZ = dz / len;
+        const step = riding ? 0.2 : 0.62;
+        let travelled = carry;
+        let sx = lastX;
+        let sz = lastZ;
+        let remain = len;
+        while (travelled + remain >= step) {
+          const adv = step - travelled;
+          sx += dirX * adv;
+          sz += dirZ * adv;
+          remain -= adv;
+          travelled = 0;
+          if (riding) {
+            stamp(sx, sz, 0.2, 1.0);
+          } else {
+            foot = -foot;
+            stamp(sx - dirZ * 0.17 * foot, sz + dirX * 0.17 * foot, 0.22, 0.9);
+          }
+        }
+        carry = travelled + remain;
+        lastX = px;
+        lastZ = pz;
+      }
+    }
+
+    // Fresh snowfall slowly fills old tracks back in
+    decayT += dt;
+    if (decayT > 0.4) {
+      decayT = 0;
+      if (snowIntensity > 0.25) {
+        const dec = Math.max(1, Math.round(3 * snowIntensity));
+        for (let i = 0; i < _snowTrackData.length; i++) {
+          const v = _snowTrackData[i];
+          if (v > 0) _snowTrackData[i] = v > dec ? v - dec : 0;
+        }
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      _snowTrackTex.needsUpdate = true;
+      dirty = false;
+    }
+  }
+
+  return { update };
+}
+
 const ATMO_UNIFORMS = {
   uTime: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0.62, 0.46, -0.64).normalize() },
@@ -4120,6 +4308,12 @@ const ATMO_UNIFORMS = {
   uCloudDarkness: { value: 0.88 },
   uCloudSteps: { value: 4.0 },
   uRainWetness: { value: 0.42 },
+  uSnowCover: { value: 0.0 },
+  uSnowShelterA: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uSnowShelterB: { value: new THREE.Vector4(1, 0, 1, 1) },
+  uSnowShelterRoofY: { value: 1e5 },
+  uSnowTrackTex: { value: _snowTrackTex },
+  uSnowTrackInfo: { value: 1.0 / (SNOW_TRACK_N * SNOW_TRACK_CELL) },
   uNightFactor: { value: 0.0 },
   uIndoorDarkness: { value: 0.0 },
   uInsideBuilding: { value: 0.0 },
@@ -4141,6 +4335,54 @@ const ATMO_UNIFORMS = {
   uTerrainShadowTex: { value: _terrainShadowTex },
   uTerrainShadowRect: { value: new THREE.Vector4(0, 0, 1.0 / SHADOW_MAP_HALF, 0.0) }
 };
+
+// Shared (vertex + fragment) snow coverage functions: smooth value noise so there is no per-cell / per-triangle checker pattern
+const SNOW_FUNCS_GLSL = /* glsl */`
+uniform float uSnowCover;
+uniform vec4 uSnowShelterA; // xyz = shelter centre, w = 1 when a shelter is active
+uniform vec4 uSnowShelterB; // x = cosY, y = sinY, z = half width, w = half length
+uniform float uSnowShelterRoofY;
+uniform sampler2D uSnowTrackTex;
+uniform float uSnowTrackInfo; // 1 / world size of the wrapping track texture
+// Footprint / tyre-track imprint 0..1 at a world XZ position (0 when the texture isn't bound yet)
+float snowTrack(vec2 xz) {
+  return texture2D(uSnowTrackTex, xz * uSnowTrackInfo).r;
+}
+// 0 for surfaces enclosed by the nearest shelter (below its roof, inside its footprint), 1 for everything exposed to the sky
+float snowOpen(vec3 wp) {
+  if (uSnowShelterA.w < 0.5 || wp.y > uSnowShelterRoofY - 0.05) return 1.0;
+  float sdx = wp.x - uSnowShelterA.x;
+  float sdz = wp.z - uSnowShelterA.z;
+  float slx = sdx * uSnowShelterB.x - sdz * uSnowShelterB.y;
+  float slz = sdx * uSnowShelterB.y + sdz * uSnowShelterB.x;
+  float depth = min(uSnowShelterB.z - abs(slx), uSnowShelterB.w - abs(slz));
+  return 1.0 - smoothstep(-0.1, 0.35, depth);
+}
+float snHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float snNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(snHash(i), snHash(i + vec2(1.0, 0.0)), u.x),
+             mix(snHash(i + vec2(0.0, 1.0)), snHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float snowMask(vec2 xz, float upN, float cover) {
+  float n = snNoise(xz * 0.08) * 0.5 + snNoise(xz * 0.35) * 0.3 + snNoise(xz * 1.6) * 0.2;
+  float slope = smoothstep(0.40, 0.85, upN);
+  // Phase 1 (cover 0..0.5): snow spreads until it blankets the whole ground
+  float spread = clamp(cover * 2.0, 0.0, 1.0);
+  return smoothstep(0.02, 0.40, spread * 1.35 - n * 0.75) * slope;
+}
+// Phase 2 (cover 0.5..1): the blanket grows thick. Returns snow depth in metres.
+float snowDepth(float cover) {
+  float t = clamp(cover * 2.0 - 1.0, 0.0, 1.0);
+  return 0.03 + t * 0.37;
+}
+`;
 
 const ATMO_GLSL_PARS = /* glsl */`
 uniform float uTime;
@@ -4203,6 +4445,36 @@ float atmoFbm(vec2 p) {
     a *= 0.5;
   }
   return v;
+}
+
+${SNOW_FUNCS_GLSL}
+
+// Snow layer shading. Coverage is a smooth function of world XZ noise + up-facing normal (shared with terrain vertex displacement)
+vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
+  if (uSnowCover < 0.01) return col;
+  float tr = snowTrack(worldPos.xz);
+  float m = snowMask(worldPos.xz, nrm.y, uSnowCover) * snowOpen(worldPos) * (1.0 - tr * 0.55);
+  vec3 snowCol = vec3(0.84, 0.89, 0.96) * mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6);
+  snowCol *= 0.88 + 0.12 * atmoNoise(worldPos.xz * 7.0);
+  // Compressed snow in footprints / ruts is darker and bluer
+  snowCol = mix(snowCol, snowCol * vec3(0.62, 0.70, 0.84), tr);
+  return mix(col, snowCol, m * 0.94);
+}
+
+// Fallback for meshes without a smooth varying normal: derivative normal, wide slope band to avoid per-triangle checkering
+vec3 applySnowCover(vec3 col, vec3 worldPos) {
+  if (uSnowCover < 0.01) return col;
+  vec3 gn = normalize(cross(dFdx(worldPos), dFdy(worldPos)) + vec3(0.0, 1e-6, 0.0));
+  return applySnowCoverN(col, worldPos, vec3(0.0, abs(gn.y), 0.0));
+}
+
+// Light frosting for plants (grass, bushes, flowers): blotchy dusting regardless of blade orientation, plants stay mostly green
+vec3 applyPlantSnow(vec3 col, vec3 worldPos) {
+  if (uSnowCover < 0.01) return col;
+  float n = snNoise(worldPos.xz * 0.9) * 0.6 + snNoise(worldPos.xz * 4.0 + worldPos.y * 1.3) * 0.4;
+  float m = smoothstep(0.05, 0.45, clamp(uSnowCover * 2.0, 0.0, 1.0) * 1.3 - n * 0.55) * 0.62 * snowOpen(worldPos);
+  vec3 snowCol = vec3(0.84, 0.89, 0.96) * mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6);
+  return mix(col, snowCol, m);
 }
 
 float sampleCloudShadow(vec2 worldXZ) {
@@ -4341,9 +4613,9 @@ vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {
  * Inject Icelandic dual-layer aerial perspective, rain darkening/gloss,
  * and Odradek scan pulse into standard PBR materials.
  */
-function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetnessBoost = 0.65 } = {}) {
+function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetnessBoost = 0.65, snow = true } = {}) {
   mat.fog = false;
-  mat.customProgramCacheKey = () => `ls_atmo_${cacheKey || 'std'}_${windSway > 0 ? 'wind' : 'nowind'}`;
+  mat.customProgramCacheKey = () => `ls_atmo_${cacheKey || 'std'}_${windSway > 0 ? 'wind' : 'nowind'}_${snow ? (snow === 'plant' ? 'plantsnow' : 'snow') : 'nosnow'}`;
   const prevCompile = mat.onBeforeCompile;
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -4455,6 +4727,7 @@ function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetnessBoost =
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
+        ${snow === 'plant' ? 'gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);' : (snow ? 'gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vLsWorldPos);' : '')}
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
         #include <tonemapping_fragment>
         `
@@ -5344,6 +5617,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
     auroraWaveDuration: 28.0,
     auroraPhaseIdx: 0,
     auroraWaveProfile: [0.80, 0.32, 0.60, 0.46],
+    snowCover: 0.0,
     lightningFlash: 0.0,
     lightningTimer: 3.5,
     pendingStrike: 0.0
@@ -5353,9 +5627,11 @@ function createEnvironmentController(scene, renderer, skyDome) {
   const WEATHER_TRANSITIONS = {
     clear:    [['clearing', 0.72], ['clear', 0.28]],
     clearing: [['overcast', 0.58], ['clear', 0.42]],
-    overcast: [['rain', 0.46], ['clearing', 0.34], ['overcast', 0.20]],
+    overcast: [['rain', 0.34], ['snow', 0.20], ['clearing', 0.30], ['overcast', 0.16]],
     rain:     [['overcast', 0.44], ['storm', 0.36], ['rain', 0.20]],
-    storm:    [['rain', 0.78], ['overcast', 0.22]]
+    storm:    [['rain', 0.78], ['overcast', 0.22]],
+    snow:     [['overcast', 0.34], ['blizzard', 0.30], ['clearing', 0.16], ['snow', 0.20]],
+    blizzard: [['snow', 0.82], ['overcast', 0.18]]
   };
 
   const curWx = { ...WEATHER_PRESETS.overcast };
@@ -5570,6 +5846,26 @@ function createEnvironmentController(scene, renderer, skyDome) {
     _cA.lerp(_cB, ap.w * 0.30);
     ATMO_UNIFORMS.uAuroraTint.value.copy(_cA);
 
+    // Snow accumulates on the ground while it snows, then slowly melts (faster in rain / clear sun)
+    {
+      const sn = curWx.snowIntensity;
+      if (sn > 0.12) {
+        state.snowCover = Math.min(1, state.snowCover + dt * 0.022 * sn);
+      } else {
+        const melt = 0.004 + curWx.rainIntensity * 0.05 + (1.0 - curWx.cloudCoverage) * 0.012;
+        state.snowCover = Math.max(0, state.snowCover - dt * melt);
+      }
+      ATMO_UNIFORMS.uSnowCover.value = state.snowCover;
+      if (shelter) {
+        ATMO_UNIFORMS.uSnowShelterA.value.set(shelter.cx, 0, shelter.cz, 1.0);
+        ATMO_UNIFORMS.uSnowShelterB.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
+        // Use the wall-top height (where the sloped roof starts), not the ridge, so roof surfaces count as exposed
+        ATMO_UNIFORMS.uSnowShelterRoofY.value = shelter.wallTopY !== undefined ? shelter.wallTopY : shelter.roofY;
+      } else {
+        ATMO_UNIFORMS.uSnowShelterA.value.w = 0.0;
+      }
+    }
+
     if (state.weather === 'storm') {
       state.lightningTimer -= dt;
       if (state.lightningTimer <= 0) {
@@ -5674,6 +5970,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
     // Soft overcast Nordic sky fill + natural warm-olive ground bounce (eliminates harsh pitch-black shadow spots!)
     _hemiSky.copy(_horizonCol).lerp(new THREE.Color(0.88, 0.92, 0.96), (1.0 - nightFactor) * 0.48);
     _hemiGnd.setRGB(0.16, 0.19, 0.10).lerp(new THREE.Color(0.022, 0.028, 0.036), nightFactor);
+    if (state.snowCover > 0.01) _hemiGnd.lerp(_cA.setRGB(0.62, 0.68, 0.76).multiplyScalar(1.0 - nightFactor * 0.85), state.snowCover * 0.7);
     hemiLight.color.copy(_hemiSky);
     hemiLight.groundColor.copy(_hemiGnd);
     hemiLight.intensity = (mix(1.12 * curWx.ambientGain, 0.30, nightFactor) + state.lightningFlash * 0.8) * (1.0 - indoorDark * 0.94);
@@ -5724,7 +6021,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
   };
 }
 
-return { WEATHER_PRESETS, ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo, createSkyDome, createEnvironmentController };
+return { WEATHER_PRESETS, createSnowTracks, ATMO_UNIFORMS, SNOW_FUNCS_GLSL, ATMO_GLSL_PARS, enhanceMaterialWithAtmo, createSkyDome, createEnvironmentController };
 })();
 
 // --- weather_fx.js ---
@@ -5930,12 +6227,14 @@ function createWeatherFX(scene) {
     uniforms: {
       ...ATMO_UNIFORMS,
       uRainIntensity: { value: 0.0 },
+      uSnowIntensity: { value: 0.0 },
       uShelterCenter: { value: new THREE.Vector4(0, 0, 0, 0) },
       uShelterBounds: { value: new THREE.Vector4(1, 0, 1, 1) }
     },
     vertexShader: /* glsl */`
       attribute vec4 aWave;
       uniform float uRainIntensity;
+      uniform float uSnowIntensity;
       varying vec2 vUv;
       varying float vFade;
       varying float vSeed;
@@ -5955,7 +6254,7 @@ function createWeatherFX(scene) {
         float d = length(center - cameraPosition);
         float nearF = smoothstep(3.0, 10.0, d);
         float farF = 1.0 - smoothstep(55.0, 95.0, d);
-        float stormGate = smoothstep(0.55, 0.96, uRainIntensity);
+        float stormGate = max(smoothstep(0.55, 0.96, uRainIntensity), smoothstep(0.25, 0.90, uSnowIntensity));
         vFade = nearF * farF * aWave.y * stormGate;
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -5964,6 +6263,7 @@ function createWeatherFX(scene) {
     fragmentShader: /* glsl */`
       uniform vec4 uShelterCenter;
       uniform vec4 uShelterBounds;
+      uniform float uSnowIntensity;
       varying vec2 vUv;
       varying float vFade;
       varying float vSeed;
@@ -6007,6 +6307,10 @@ function createWeatherFX(scene) {
         vec3 brightCrest = mix(uFogLowColor * mix(1.14, 1.02, uCloudDarkness), vec3(0.085, 0.125, 0.175), uNightFactor * 0.85);
         vec3 col = mix(darkBelly, brightCrest, topLit);
         col = applyIcelandAtmo(col, vWorldPos);
+        // Snow weather: the same wind-driven ground mist, but pale and lit like the ground snow (dims at night / under cloud)
+        float snowW = smoothstep(0.1, 0.5, uSnowIntensity);
+        float snowLum = mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6) + uLightning * 0.6;
+        col = mix(col, vec3(0.84, 0.89, 0.96) * snowLum, snowW * 0.85);
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -6121,6 +6425,125 @@ function createWeatherFX(scene) {
   playerDropletMesh.renderOrder = 16;
   group.add(playerDropletMesh);
 
+  // 5. Snowfall / blizzard: GPU-instanced tumbling flakes in a camera-centred wrapping box (1 draw call)
+  const SNOW_COUNT = 9000;
+  const SNOW_W = 40;
+  const SNOW_H = 24;
+  const snowGeo = new THREE.PlaneGeometry(1, 1);
+  const sOff = new Float32Array(SNOW_COUNT * 3);
+  const sSeed = new Float32Array(SNOW_COUNT * 3);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    sOff[i * 3] = (Math.random() - 0.5) * SNOW_W;
+    sOff[i * 3 + 1] = Math.random() * SNOW_H;
+    sOff[i * 3 + 2] = (Math.random() - 0.5) * SNOW_W;
+    sSeed[i * 3] = Math.random() * 100.0;
+    sSeed[i * 3 + 1] = 0.6 + Math.random() * 0.8;
+    sSeed[i * 3 + 2] = i / SNOW_COUNT;
+  }
+  snowGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(sOff, 3));
+  snowGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(sSeed, 3));
+
+  const snowMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: ATMO_UNIFORMS.uTime,
+      uCamPos: { value: new THREE.Vector3() },
+      uSnowIntensity: { value: 0.0 },
+      uWindDir: ATMO_UNIFORMS.uWindDir,
+      uWindStrength: ATMO_UNIFORMS.uWindStrength,
+      uWindTime: ATMO_UNIFORMS.uWindTime,
+      uNightFactor: ATMO_UNIFORMS.uNightFactor,
+      uCloudDarkness: ATMO_UNIFORMS.uCloudDarkness,
+      uLightning: ATMO_UNIFORMS.uLightning,
+      uShelterCenter: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uShelterBounds: { value: new THREE.Vector4(1, 0, 1, 1) }
+    },
+    vertexShader: /* glsl */`
+      attribute vec3 aOffset;
+      attribute vec3 aSeed;
+      uniform float uTime;
+      uniform vec3 uCamPos;
+      uniform float uSnowIntensity;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
+      uniform float uWindTime;
+      uniform vec4 uShelterCenter;
+      uniform vec4 uShelterBounds;
+      varying vec2 vUv;
+      varying float vFade;
+
+      void main() {
+        vUv = uv;
+        float activeFrac = mix(0.25, 1.0, smoothstep(0.1, 1.0, uSnowIntensity));
+        if (aSeed.z > activeFrac) {
+          vFade = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float t = uTime + aSeed.x;
+        float wt = uWindTime + aSeed.x;
+        float fall = 1.6 + aSeed.y * 1.2;
+        vec3 rel;
+        rel.y = mod(aOffset.y - t * fall, ${SNOW_H.toFixed(1)}) - 6.0;
+        float drift = wt * (0.8 + uWindStrength * 2.6);
+        rel.x = aOffset.x + uWindDir.x * drift + sin(t * 0.9 + aSeed.x) * 0.45;
+        rel.z = aOffset.z + uWindDir.y * drift + cos(t * 0.8 + aSeed.x * 1.7) * 0.45;
+        rel.x = mod(rel.x - uCamPos.x + ${(SNOW_W * 0.5).toFixed(1)}, ${SNOW_W.toFixed(1)}) - ${(SNOW_W * 0.5).toFixed(1)};
+        rel.z = mod(rel.z - uCamPos.z + ${(SNOW_W * 0.5).toFixed(1)}, ${SNOW_W.toFixed(1)}) - ${(SNOW_W * 0.5).toFixed(1)};
+        vec3 worldCenter = uCamPos + rel;
+
+        if (uShelterCenter.w > 0.5 && worldCenter.y < uShelterCenter.y) {
+          float sdx = worldCenter.x - uShelterCenter.x;
+          float sdz = worldCenter.z - uShelterCenter.z;
+          float slx = sdx * uShelterBounds.x - sdz * uShelterBounds.y;
+          float slz = sdx * uShelterBounds.y + sdz * uShelterBounds.x;
+          if (abs(slx) < uShelterBounds.z && abs(slz) < uShelterBounds.w) {
+            vFade = 0.0;
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+        }
+
+        float camDist = length(rel);
+        float size = (0.035 + 0.035 * aSeed.y) * (1.0 + smoothstep(8.0, 22.0, camDist) * 0.8);
+        vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = worldCenter + camRight * (position.x * size) + camUp * (position.y * size);
+        float farFade = 1.0 - smoothstep(14.0, 20.0, length(rel.xz));
+        vFade = farFade * smoothstep(0.8, 2.5, camDist) * smoothstep(0.02, 0.3, uSnowIntensity);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uNightFactor;
+      uniform float uCloudDarkness;
+      uniform float uLightning;
+      varying vec2 vUv;
+      varying float vFade;
+      void main() {
+        if (vFade <= 0.002) discard;
+        vec2 c = (vUv - 0.5) * 2.0;
+        float r2 = dot(c, c);
+        if (r2 >= 1.0) discard;
+        float a = (1.0 - smoothstep(0.15, 1.0, r2)) * vFade * 0.85;
+        // Flakes are lit by ambient light: dark at night / under storm cloud, flash-lit by lightning (matches ground snow)
+        float lum = mix(1.0, 0.11, uNightFactor) * mix(1.0, 0.70, uCloudDarkness * 0.6) + uLightning * 0.8;
+        vec3 col = mix(vec3(0.96, 0.98, 1.0), vec3(0.80, 0.88, 1.0), uNightFactor) * lum;
+        a *= mix(1.0, 0.55, uNightFactor * (1.0 - min(uLightning, 1.0)));
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  });
+  const snowMesh = new THREE.InstancedMesh(snowGeo, snowMat, SNOW_COUNT);
+  snowMesh.frustumCulled = false;
+  snowMesh.renderOrder = 15;
+  snowMesh.visible = false;
+  group.add(snowMesh);
+
   // 4. 3D Forked Cloud-to-Ground Lightning Bolt (pre-allocated LineSegments, 1 draw call only when striking!)
   const MAX_BOLT_SEGS = 96;
   const boltPos = new Float32Array(MAX_BOLT_SEGS * 2 * 3);
@@ -6146,9 +6569,8 @@ function createWeatherFX(scene) {
   const _camFwd = new THREE.Vector3();
 
   function triggerLightning(camera, playerPos, strength = 1.0) {
-    camera.getWorldDirection(_camFwd);
-    const baseAng = Math.atan2(_camFwd.z, _camFwd.x);
-    const ang = baseAng + (Math.random() - 0.5) * 1.45;
+    // Strikes land anywhere around the player (full 360 degrees), independent of where the camera is looking
+    const ang = Math.random() * Math.PI * 2.0;
     const distM = 170 + Math.random() * 540;
     const ax = playerPos ? playerPos.x : camera.position.x;
     const az = playerPos ? playerPos.z : camera.position.z;
@@ -6238,7 +6660,19 @@ function createWeatherFX(scene) {
     return _clearOut;
   }
 
-  function update(camera, rainIntensity, playerPos, dt = 0.016, shelter = null) {
+  function update(camera, rainIntensity, playerPos, dt = 0.016, shelter = null, snowIntensity = 0.0) {
+    snowMat.uniforms.uSnowIntensity.value = snowIntensity;
+    snowMat.uniforms.uCamPos.value.copy(camera.position);
+    snowMesh.visible = snowIntensity > 0.03;
+    if (snowMesh.visible) {
+      snowMesh.count = Math.max(1500, Math.floor(SNOW_COUNT * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
+      if (shelter) {
+        snowMat.uniforms.uShelterCenter.value.set(shelter.cx, shelter.roofY, shelter.cz, 1.0);
+        snowMat.uniforms.uShelterBounds.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
+      } else {
+        snowMat.uniforms.uShelterCenter.value.w = 0.0;
+      }
+    }
     const safeDt = Math.min(dt || 0.016, 0.05);
     const windX = ATMO_UNIFORMS.uWindDir.value.x;
     const windZ = ATMO_UNIFORMS.uWindDir.value.y;
@@ -6268,7 +6702,8 @@ function createWeatherFX(scene) {
 
     // Update Wave-After-Wave Flowing Storm Cloud Billboards
     waveMat.uniforms.uRainIntensity.value = rainIntensity;
-    waveMesh.visible = rainIntensity > 0.58;
+    waveMat.uniforms.uSnowIntensity.value = snowIntensity;
+    waveMesh.visible = rainIntensity > 0.58 || snowIntensity > 0.28;
     if (waveMesh.visible) {
       let idx = 0;
       for (let w = 0; w < WAVE_COUNT; w++) {
@@ -6353,7 +6788,7 @@ const {CELL_SIZE,
   sampleWorld,
   getTerrainHeight,
   getTerrainNormal} = __mod_world;
-const {ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo} = __mod_atmosphere;
+const {ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo} = __mod_atmosphere;
 /**
  * High-Performance Infinite 4-LOD Terrain Chunk Streamer + Far Horizon Mountain Ring,
  * Branched Non-Repeating Triplanar Basalt & Woolly Moss PBR Shader,
@@ -7231,6 +7666,23 @@ function createTerrainSystem(texLib, scene) {
         varying vec4 vSurf;
         varying vec4 vHydro;
         varying vec3 vCave;
+        ${SNOW_FUNCS_GLSL}
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */`
+        #include <begin_vertex>
+        // Snow as real geometry: raise up-facing terrain by the snow depth (same mask as the fragment snow paint)
+        if (uSnowCover > 0.01) {
+          vec4 snWp = vec4(transformed, 1.0);
+          #ifdef USE_BATCHING
+            snWp = batchingMatrix * snWp;
+          #endif
+          snWp = modelMatrix * snWp;
+          float snM = snowMask(snWp.xz, normalize(objectNormal).y, uSnowCover) * snowOpen(snWp.xyz);
+          transformed.y += snM * snowDepth(uSnowCover) * (1.0 - 0.9 * snowTrack(snWp.xz));
+        }
         `
       )
       .replace(
@@ -8048,6 +8500,7 @@ function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vWPos, lsWorldNorm);
+        gl_FragColor.rgb = applySnowCoverN(gl_FragColor.rgb, vWPos, normalize(vWNorm));
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vWPos);
         #include <tonemapping_fragment>
         `
@@ -8307,6 +8760,7 @@ function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vRWorldPos, rFinalNorm);
+        gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vRWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vRWorldPos);
         #include <tonemapping_fragment>
         `
@@ -8421,7 +8875,8 @@ function createTerrainSystem(texLib, scene) {
           '#include <tonemapping_fragment>',
           /* glsl */`
           gl_FragColor.rgb += sampleOdradekScan(vSWorldPos, sFinalNorm);
-          gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vSWorldPos);
+          gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vSWorldPos);
+        gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vSWorldPos);
           #include <tonemapping_fragment>
           `
         );
@@ -8552,6 +9007,7 @@ function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vCWorldPos, cWorldN);
+        gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vCWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vCWorldPos);
         #include <tonemapping_fragment>
         `
@@ -8567,7 +9023,7 @@ function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(grassMat, { cacheKey: 'ls_tussock_grass_v2', windSway: 0.36, wetnessBoost: 0.16 });
+  enhanceMaterialWithAtmo(grassMat, { cacheKey: 'ls_tussock_grass_v2', windSway: 0.36, wetnessBoost: 0.16, snow: 'plant' });
 
   // Multi-Colored Lupin Material: uses `aPetalMask` so `instanceColor` tints ONLY flower petals while leaves stay green!
   const lupinMat = new THREE.MeshStandardMaterial({
@@ -8685,6 +9141,7 @@ function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
+        gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
         #include <tonemapping_fragment>
         `
@@ -8700,7 +9157,7 @@ function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(bushMat, { cacheKey: 'ls_iceland_bush_v2', windSway: 0.14, wetnessBoost: 0.18 });
+  enhanceMaterialWithAtmo(bushMat, { cacheKey: 'ls_iceland_bush_v2', windSway: 0.14, wetnessBoost: 0.18, snow: 'plant' });
 
   const cottonMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -8711,7 +9168,7 @@ function createTerrainSystem(texLib, scene) {
     metalness: 0.0,
     side: THREE.DoubleSide
   });
-  enhanceMaterialWithAtmo(cottonMat, { cacheKey: 'ls_cotton_grass_v2', windSway: 0.42, wetnessBoost: 0.10 });
+  enhanceMaterialWithAtmo(cottonMat, { cacheKey: 'ls_cotton_grass_v2', windSway: 0.42, wetnessBoost: 0.10, snow: 'plant' });
 
   // Reusable lightweight sculpted basalt crags, spires & Icelandic botanical geometries (100% smooth welded normals!)
   const boulderGeoA = createNaturalBasaltRockGeo(11, 2, 0.74);
@@ -15366,6 +15823,7 @@ function createLandmarkSystem(texLib, scene) {
     _shelterTmp.cx = bestB.spec.x;
     _shelterTmp.cz = bestB.spec.z;
     _shelterTmp.roofY = roofY;
+    _shelterTmp.wallTopY = bestB.floorWorldY + bestB.h * bestB.sc;
     _shelterTmp.cosY = bestB.cosY;
     _shelterTmp.sinY = bestB.sinY;
     _shelterTmp.halfW = hw;
@@ -15508,7 +15966,6 @@ function createSuitFabricTextures(baseHex, accentHex, seamHex) {
   const map = new THREE.CanvasTexture(colC);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = 4;
 
   const bumpMap = new THREE.CanvasTexture(bumpC);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
@@ -15652,67 +16109,132 @@ function createCorduraPackTexture() {
   return map;
 }
 
-/** Build realistic weathered male skin + rugged beard stubble texture for the head mesh. */
+/** Build realistic weathered male skin texture (eyes, brows, lips, light stubble) for the head mesh. */
 function createMaleFaceTexture() {
-  const w = 256;
-  const h = 128;
+  const w = 512;
+  const h = 256;
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  c.width = 128;
+  c.height = 64;
   const ctx = c.getContext('2d');
-
-  // Natural wind-weathered Nordic/Caucasian skin base
-  ctx.fillStyle = '#c9997c';
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle warm sun/cold flush across cheeks & nose bridge (centered around u = 0.25 -> +Z front of Three.js Sphere!)
-  // Note: Three.js SphereGeometry UV u=0.25 corresponds to +Z (front) or let's wrap cleanly with face oriented via rotation!
+  ctx.scale(0.25, 0.25); // design in 512x256 space, stored at 128x64
   const cx = w * 0.5;
-  const cheekGrad = ctx.createRadialGradient(cx, h * 0.52, 6, cx, h * 0.52, 52);
-  cheekGrad.addColorStop(0, 'rgba(182, 108, 86, 0.34)');
-  cheekGrad.addColorStop(1, 'rgba(182, 108, 86, 0.0)');
-  ctx.fillStyle = cheekGrad;
+
+  ctx.fillStyle = '#c99a80';
   ctx.fillRect(0, 0, w, h);
 
-  // Dark brown tousled hair at crown/back/sides
-  ctx.fillStyle = '#2d231c';
-  ctx.fillRect(0, 0, w, h * 0.26);
-  ctx.fillRect(0, 0, w * 0.28, h * 0.72);
-  ctx.fillRect(w * 0.72, 0, w * 0.28, h * 0.72);
+  const blush = (x, y, r, col) => {
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  blush(cx - 44, h * 0.56, 34, 'rgba(190,105,88,0.30)');
+  blush(cx + 44, h * 0.56, 34, 'rgba(190,105,88,0.30)');
+  blush(cx, h * 0.52, 22, 'rgba(200,120,100,0.18)');
+  blush(cx - 30, h * 0.50, 16, 'rgba(110,80,90,0.22)');
+  blush(cx + 30, h * 0.50, 16, 'rgba(110,80,90,0.22)');
 
-  // Rugged weathered beard & jaw stubble around lower face/chin
-  const beardGrad = ctx.createLinearGradient(0, h * 0.56, 0, h * 0.94);
-  beardGrad.addColorStop(0, 'rgba(48, 36, 28, 0.0)');
-  beardGrad.addColorStop(0.28, 'rgba(48, 36, 28, 0.52)');
-  beardGrad.addColorStop(0.75, 'rgba(40, 30, 24, 0.78)');
-  beardGrad.addColorStop(1, 'rgba(38, 28, 22, 0.85)');
-  ctx.fillStyle = beardGrad;
-  ctx.fillRect(w * 0.24, h * 0.56, w * 0.52, h * 0.44);
+  // Short dark-brown hair (hood covers most of it)
+  ctx.fillStyle = '#2b211a';
+  ctx.fillRect(0, 0, w, h * 0.30);
+  ctx.fillRect(0, 0, w * 0.30, h * 0.70);
+  ctx.fillRect(w * 0.70, 0, w * 0.30, h * 0.70);
+  const hl = ctx.createLinearGradient(0, h * 0.28, 0, h * 0.38);
+  hl.addColorStop(0, 'rgba(43,33,26,0.9)');
+  hl.addColorStop(1, 'rgba(43,33,26,0)');
+  ctx.fillStyle = hl;
+  ctx.fillRect(w * 0.30, h * 0.28, w * 0.40, h * 0.10);
 
-  // Fine beard stubble speckles & skin pore texture
-  for (let i = 0; i < 620; i++) {
-    const sx = w * 0.26 + ((i * 53) % Math.floor(w * 0.48));
-    const sy = h * 0.60 + ((i * 29) % Math.floor(h * 0.36));
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(30,22,16,0.45)' : 'rgba(65,50,38,0.32)';
-    ctx.fillRect(sx, sy, 1.5, 1.5);
+  // Short dark beard: jaw, chin, cheeks and around the mouth, with sideburns joining the hair
+  ctx.fillStyle = 'rgba(38,28,22,0.88)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.86, 84, h * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+    // cheek line: soften top of the beard into skin
+  const bt = ctx.createLinearGradient(0, h * 0.58, 0, h * 0.68);
+  bt.addColorStop(0, 'rgba(201,154,128,0.95)');
+  bt.addColorStop(1, 'rgba(201,154,128,0)');
+  ctx.fillStyle = bt;
+  ctx.fillRect(cx - 62, h * 0.58, 124, h * 0.10);
+  // mouth patch (slightly lighter skin-brown, no lips)
+  ctx.fillStyle = 'rgba(96,62,52,0.9)';
+  ctx.beginPath(); ctx.ellipse(cx, h * 0.735, 24, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Eyes (visible through the translucent goggle lens)
+  for (const sx of [-30, 30]) {
+    const ex = cx + sx;
+    const ey = h * 0.47;
+    ctx.fillStyle = 'rgba(95,60,50,0.45)';
+    ctx.beginPath(); ctx.ellipse(ex, ey - 3, 13, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e9e4dc';
+    ctx.beginPath(); ctx.ellipse(ex, ey, 10, 4.6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#4d6b78';
+    ctx.beginPath(); ctx.arc(ex, ey, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0b0d0e';
+    ctx.beginPath(); ctx.arc(ex, ey, 2.0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(40,26,20,0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.ellipse(ex, ey, 10, 4.6, 0, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
   }
 
-  // Brow ridge shadow & subtle eye-socket shading (mostly framed by the snow goggles!)
-  ctx.fillStyle = 'rgba(72, 46, 36, 0.42)';
-  ctx.fillRect(cx - 26, h * 0.38, 20, 6);
-  ctx.fillRect(cx + 6, h * 0.38, 20, 6);
+  // Eyebrows
+  ctx.strokeStyle = '#2f2219';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  for (const sx of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * 15, h * 0.395);
+    ctx.quadraticCurveTo(cx + sx * 31, h * 0.365, cx + sx * 47, h * 0.395);
+    ctx.stroke();
+  }
 
-  // Realistic subtle mouth shadow line
-  ctx.strokeStyle = 'rgba(92, 52, 44, 0.65)';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(cx - 11, h * 0.70);
-  ctx.quadraticCurveTo(cx, h * 0.72, cx + 11, h * 0.70);
-  ctx.stroke();
+  // Nasolabial creases
+  ctx.strokeStyle = 'rgba(110,70,58,0.30)';
+  ctx.lineWidth = 2;
+  for (const sx of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * 15, h * 0.62);
+    ctx.quadraticCurveTo(cx + sx * 21, h * 0.68, cx + sx * 20, h * 0.73);
+    ctx.stroke();
+  }
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   return map;
+}
+
+/** Sculpted human head: deformed sphere with brow, cheekbones, tapered jaw and chin. Front = +X before mesh yaw. */
+function createHeadGeometry() {
+  const geo = new THREE.SphereGeometry(1, 48, 36);
+  const pos = geo.attributes.position;
+  const gauss = (v, mu, sg) => Math.exp(-((v - mu) * (v - mu)) / (2 * sg * sg));
+  for (let i = 0; i < pos.count; i++) {
+    const f = pos.getX(i), y = pos.getY(i), s = pos.getZ(i);
+    let F = f * 0.110, Y = y * 0.118, S = s * 0.094;
+    const front = Math.max(0, f);
+    if (y < 0) {
+      const t = -y;
+      S *= 1 - 0.10 * Math.pow(t, 1.8);
+      if (f > 0) F *= 1 + 0.40 * Math.pow(t, 1.1);   // keep lower face from curling under
+      if (f > 0) F += 0.020 * gauss(y, -0.70, 0.22) * front;
+      // square jaw corners
+      S += Math.sign(s) * 0.007 * gauss(y, -0.50, 0.20) * (0.35 + front);
+    }
+    if (y < -0.62) { Y = (-0.62 - (-y - 0.62) * 1.25) * 0.118; S *= 1 + 0.30 * (-y - 0.62); }
+    if (y > 0.30) S *= 1 - 0.20 * Math.pow(y - 0.30, 1.3);
+    if (f < 0) F *= 1.03;
+    F += 0.013 * gauss(y, 0.22, 0.09) * front * Math.min(1, Math.abs(s) * 4 + 0.4);
+    F -= 0.005 * gauss(y, 0.10, 0.09) * gauss(Math.abs(s), 0.33, 0.12) * front;
+    S += Math.sign(s) * 0.006 * gauss(y, -0.20, 0.14) * gauss(Math.abs(s), 0.70, 0.22) * front;
+    F += 0.004 * gauss(y, -0.22, 0.14) * gauss(Math.abs(s), 0.50, 0.15) * front;
+    if (f > 0.2) F -= 0.018 * s * s * (f - 0.2);
+    pos.setXYZ(i, F, Y, S);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /** Build an anatomically contoured LatheGeometry tube (far more lifelike than raw cylinders!). */
@@ -15806,12 +16328,83 @@ function createPorter(scene, onFootstep) {
   });
 
   // Iridescent reflective amber-bronze alpine snow goggle lens
-  const goggleLensMat = new THREE.MeshStandardMaterial({
-    color: 0xc2702a,
-    emissive: new THREE.Color(0x2e1506),
+  // Mirrored gold-amber goggle lens: smooth baked environment gradient, soft glare, edge vignette,
+  // plus a physical clear-coat so the sun/IBL produce a crisp specular highlight.
+  const lensCv = document.createElement('canvas');
+  lensCv.width = 128;
+  lensCv.height = 64;
+  {
+    const g = lensCv.getContext('2d');
+    // Sky (pale warm) -> horizon (deep bronze) -> ground (dark olive) reflection
+    const gr = g.createLinearGradient(0, 0, 0, 64);
+    gr.addColorStop(0.00, '#e9d2a6');
+    gr.addColorStop(0.30, '#c98a3c');
+    gr.addColorStop(0.52, '#6a3f19');
+    gr.addColorStop(0.70, '#4a3a1c');
+    gr.addColorStop(1.00, '#242b18');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 64);
+    // Soft broad glare bloom (upper-left) + small hot core
+    const gl = g.createRadialGradient(34, 14, 2, 34, 14, 40);
+    gl.addColorStop(0, 'rgba(255,248,230,0.75)');
+    gl.addColorStop(0.35, 'rgba(255,235,200,0.28)');
+    gl.addColorStop(1, 'rgba(255,230,190,0)');
+    g.fillStyle = gl;
+    g.fillRect(0, 0, 128, 64);
+    // Thin diagonal sheen band, feathered
+    const sb = g.createLinearGradient(60, 0, 92, 0);
+    sb.addColorStop(0, 'rgba(255,255,255,0)');
+    sb.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+    sb.addColorStop(1, 'rgba(255,255,255,0)');
+    g.save();
+    g.transform(1, 0, -0.55, 1, 20, 0);
+    g.fillStyle = sb;
+    g.fillRect(40, 0, 60, 64);
+    g.restore();
+    // Crisp specular glints: bright hot core + long thin streak (sun reflection on curved lens)
+    const hot = g.createRadialGradient(30, 16, 0, 30, 16, 11);
+    hot.addColorStop(0, 'rgba(255,255,255,1)');
+    hot.addColorStop(0.35, 'rgba(255,252,240,0.85)');
+    hot.addColorStop(1, 'rgba(255,245,220,0)');
+    g.fillStyle = hot;
+    g.fillRect(0, 0, 128, 64);
+    g.save();
+    g.translate(30, 16);
+    g.rotate(-0.55);
+    const st = g.createLinearGradient(0, -2, 0, 2);
+    st.addColorStop(0, 'rgba(255,255,255,0)');
+    st.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+    st.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = st;
+    g.fillRect(-4, -2, 56, 4);
+    g.restore();
+    // Edge vignette (lens darkens toward the temples and rim)
+    const vg = g.createLinearGradient(0, 0, 128, 0);
+    vg.addColorStop(0, 'rgba(10,6,2,0.55)');
+    vg.addColorStop(0.18, 'rgba(10,6,2,0)');
+    vg.addColorStop(0.82, 'rgba(10,6,2,0)');
+    vg.addColorStop(1, 'rgba(10,6,2,0.55)');
+    g.fillStyle = vg;
+    g.fillRect(0, 0, 128, 64);
+  }
+  const lensTex = new THREE.CanvasTexture(lensCv);
+  lensTex.colorSpace = THREE.SRGBColorSpace;
+  lensTex.anisotropy = 4;
+  const goggleLensMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: lensTex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: lensTex,
     emissiveIntensity: 0.28,
-    roughness: 0.06,
-    metalness: 0.92,
+    roughness: 0.08,
+    metalness: 0.85,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    iridescence: 0.35,
+    iridescenceIOR: 1.6,
+    iridescenceThicknessRange: [180, 420],
+    specularIntensity: 1.0,
+    envMapIntensity: 1.8,
     side: THREE.DoubleSide
   });
 
@@ -15841,7 +16434,7 @@ function createPorter(scene, onFootstep) {
   [
     suitBlueMat, suitDarkMat, tanGearMat, metalDarkMat, titaniumMat,
     cargoDarkMat, cargoSilverMat, rubberMat, skinMat, goggleLensMat, bbGlassMat, ropeMat, hoodMat
-  ].forEach((m, idx) => enhanceMaterialWithAtmo(m, { cacheKey: `ls_porter_v3_${idx}`, wetnessBoost: 0.78 }));
+  ].forEach((m, idx) => enhanceMaterialWithAtmo(m, { cacheKey: `ls_porter_v3_${idx}`, wetnessBoost: 0.78, snow: false }));
 
   // 2. Hierarchical Anatomical Skeleton
   // root (world pos/yaw) -> pelvisGroup (hip bounce/sway/pitch/yaw) -> upperTorsoGroup (lumbar counter-twist/lean) -> headGroup, arms, packGroup
@@ -16034,32 +16627,44 @@ function createPorter(scene, onFootstep) {
   headGroup.position.set(0, 0.50, 0.005); // Neck pivot (world y = 1.53)
   upperTorsoGroup.add(headGroup);
 
-  // Anatomically sculpted male cranium & face (u=0.5 rotated squarely to +Z front!)
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.104, 20, 16), skinMat);
-  cranium.scale.set(0.88, 1.09, 0.98);
+  // Sculpted male head (front = +X in geometry space, mesh yaw -90deg puts it on +Z)
+  const cranium = new THREE.Mesh(createHeadGeometry(), skinMat);
   cranium.rotation.y = -Math.PI * 0.5;
-  cranium.position.set(0, 0.118, 0.016);
+  cranium.position.set(0, 0.112, 0.014);
   cranium.castShadow = true;
   headGroup.add(cranium);
-
-  // Sculpted masculine jawline/chin & nose bridge for authentic profile
-  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.074, 14, 10), skinMat);
-  jaw.scale.set(0.92, 0.86, 1.04);
-  jaw.rotation.y = -Math.PI * 0.5;
-  jaw.position.set(0, 0.052, 0.034);
-  headGroup.add(jaw);
 
   const skinPlainMat = new THREE.MeshStandardMaterial({
     color: 0xc29072,
     roughness: 0.72,
     metalness: 0.02
   });
-  enhanceMaterialWithAtmo(skinPlainMat, { cacheKey: 'ls_porter_v3_nose', wetnessBoost: 0.45 });
+  enhanceMaterialWithAtmo(skinPlainMat, { cacheKey: 'ls_porter_v3_nose', wetnessBoost: 0.45, snow: false });
 
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.036, 8), skinPlainMat);
-  nose.rotation.x = Math.PI * 0.44;
-  nose.position.set(0, 0.096, 0.114);
-  headGroup.add(nose);
+  // Nose: bridge, tip and nostril wings
+  const noseBridge = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0145, 0.060, 8), skinPlainMat);
+  noseBridge.rotation.x = -0.32;
+  noseBridge.position.set(0, 0.100, 0.122);
+  headGroup.add(noseBridge);
+  const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.0140, 10, 8), skinPlainMat);
+  noseTip.scale.set(0.95, 0.85, 1.1);
+  noseTip.position.set(0, 0.076, 0.138);
+  headGroup.add(noseTip);
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(0.0078, 8, 6), skinPlainMat);
+    wing.scale.set(0.8, 0.8, 0.9);
+    wing.position.set(side * 0.0125, 0.074, 0.131);
+    headGroup.add(wing);
+  }
+
+  // Ears
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 8), skinPlainMat);
+    ear.scale.set(0.35, 1.0, 0.65);
+    ear.position.set(side * 0.089, 0.108, 0.004);
+    ear.rotation.z = side * -0.12;
+    headGroup.add(ear);
+  }
 
   // Pulled-up Insulated Arctic Snow-Parka Hood wrapping back/crown/sides with WIDE OPEN FACE WINDOW at +Z!
   // SphereGeometry phi=PI/2 is +Z (front face), phi=3PI/2 is -Z (back) -> phiStart=0.82PI, phiLength=1.36PI leaves +Z wide open!
@@ -16073,70 +16678,53 @@ function createPorter(scene, onFootstep) {
   headGroup.add(hoodBack);
 
   // Dark fleece-lined hood rim framing the face cleanly around cheeks & forehead (never covering face!)
-  const hoodTrim = new THREE.Mesh(new THREE.TorusGeometry(0.114, 0.018, 8, 20, Math.PI * 1.34), suitDarkMat);
-  hoodTrim.rotation.z = -Math.PI * 0.17;
-  hoodTrim.position.set(0, 0.118, 0.042);
+  const hoodTrim = new THREE.Mesh(new THREE.TorusGeometry(0.120, 0.011, 8, 28), suitDarkMat);
+  hoodTrim.scale.set(1.0, 1.16, 1.0);
+  hoodTrim.position.set(0, 0.118, 0.040);
   headGroup.add(hoodTrim);
-
-  // Forward wind-shield snow-hood storm visor brim over forehead
-  const hoodBrim = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.112, 0.124, 0.026, 16, 1, true, -0.92, 1.84),
-    suitDarkMat
-  );
-  hoodBrim.position.set(0, 0.222, 0.042);
-  hoodBrim.rotation.x = 0.28;
-  headGroup.add(hoodBrim);
 
   // Lower insulated neck gaiter tucked cleanly around throat (leaving rugged bearded jaw & chin visible!)
   const chinGuard = new THREE.Mesh(
     new THREE.CylinderGeometry(0.088, 0.098, 0.056, 14, 1, false, -1.05, 2.1),
     suitDarkMat
   );
-  chinGuard.position.set(0, 0.008, 0.018);
+  chinGuard.position.set(0, -0.060, 0.018);
   headGroup.add(chinGuard);
 
   // Wrap-Around Expedition Alpine Snow Goggles sitting cleanly OVER the brow/eyes & nose bridge!
   const goggleGroup = new THREE.Group();
-  goggleGroup.position.set(0, 0.132, 0.024);
+  goggleGroup.position.set(0, 0.136, 0.014);
   headGroup.add(goggleGroup);
 
-  const goggleFrame = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.106, 0.104, 0.062, 18, 1, true, -0.92, 1.84),
-    metalDarkMat
-  );
-  goggleFrame.position.set(0, 0, 0.008);
-  goggleGroup.add(goggleFrame);
-
-  // Top & bottom matte rubber goggle cushion rims
-  const rimTop = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.0085, 6, 18, 1.84), rubberMat);
-  rimTop.rotation.x = Math.PI * 0.5;
-  rimTop.rotation.z = -Math.PI * 0.5 + 0.92;
-  rimTop.position.set(0, 0.029, 0.008);
-  goggleGroup.add(rimTop);
-
-  const rimBot = rimTop.clone();
-  rimBot.position.set(0, -0.029, 0.008);
-  goggleGroup.add(rimBot);
-
-  // Curved reflective iridescent amber-gold polycarbonate snow-goggle lens
-  const goggleLens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.109, 0.107, 0.050, 18, 1, true, -0.84, 1.68),
-    goggleLensMat
-  );
-  goggleLens.position.set(0, 0, 0.009);
-  goggleGroup.add(goggleLens);
-
-  // Wide elastic goggle strap wrapping around outer hood with brushed titanium side buckles
+  // Elliptical arc (hugs head cross-section): x radius rx, z radius rz, arc centred on +Z
+  const gogArc = (rx, rz, hgt, arc, mat) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, hgt, 28, 1, true, -arc, arc * 2), mat);
+    m.scale.set(rx, 1, rz);
+    return m;
+  };
+  const gogRx = 0.114, gogRz = 0.138;
+  // Dark foam/rubber frame (slightly taller than the lens so it forms a border)
+  goggleGroup.add(gogArc(gogRx, gogRz, 0.068, 1.42, rubberMat));
+  // Reflective amber lens, a hair proud of the frame
+  goggleGroup.add(gogArc(gogRx + 0.004, gogRz + 0.004, 0.054, 1.34, goggleLensMat));
+  // Top & bottom frame lips
+  for (const sy of [-1, 1]) {
+    const lip = gogArc(gogRx + 0.006, gogRz + 0.006, 0.008, 1.42, metalDarkMat);
+    lip.position.y = sy * 0.032;
+    goggleGroup.add(lip);
+  }
+  // Elastic strap running around the back of the head (full ellipse, hidden behind hood)
   const goggleStrap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.133, 0.133, 0.032, 20, 1, true),
+    new THREE.CylinderGeometry(1, 1, 0.040, 28, 1, true, 1.42, Math.PI * 2 - 2.84),
     rubberMat
   );
-  goggleStrap.position.set(0, -0.002, -0.028);
+  goggleStrap.scale.set(gogRx + 0.002, 1, gogRz + 0.002);
   goggleGroup.add(goggleStrap);
 
   for (const side of [-1, 1]) {
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.038, 0.026), titaniumMat);
-    buckle.position.set(side * 0.124, 0, 0.016);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.044, 0.022), titaniumMat);
+    buckle.position.set(side * (gogRx * Math.sin(1.42) + 0.004), 0, gogRz * Math.cos(1.42));
+    buckle.rotation.y = side * 1.42;
     goggleGroup.add(buckle);
   }
 
@@ -17407,7 +17995,7 @@ function createSculptedProfileGeo(shape, depth, bevelSize, bevelThickness, taper
 function enhanceBikePrintMaterial(mat, printUniforms) {
   // Share one unified cache key & wetnessBoost across all bike PBR materials so Three.js compiles only
   // 2 programs total (textured vs untextured) instead of 8 separate heavy atmospheric GLSL shaders!
-  enhanceMaterialWithAtmo(mat, { cacheKey: 'ls_bike_shared', wetnessBoost: 0.72 });
+  enhanceMaterialWithAtmo(mat, { cacheKey: 'ls_bike_shared', wetnessBoost: 0.72, snow: false });
   const atmoCompile = mat.onBeforeCompile;
   mat.customProgramCacheKey = () => 'ls_bike_print_shared_v3';
 
@@ -19641,7 +20229,7 @@ const {DEFAULT_SEED_STR,
   findVolcanoOverlook,
   findSpawnPosition} = __mod_world;
 const {createTextureLibrary} = __mod_textures;
-const {ATMO_UNIFORMS, createSkyDome, createEnvironmentController} = __mod_atmosphere;
+const {ATMO_UNIFORMS, createSkyDome, createEnvironmentController, createSnowTracks} = __mod_atmosphere;
 const {createWeatherFX} = __mod_weather_fx;
 const {createTerrainSystem} = __mod_terrain;
 const {createWaterSystem} = __mod_water;
@@ -20023,6 +20611,7 @@ if (IS_MOBILE_PRIMARY && envCtrl.sunLight && envCtrl.sunLight.shadow) {
   envCtrl.sunLight.shadow.mapSize.set(512, 512);
 }
 const weatherFX = createWeatherFX(scene);
+const snowTracks = createSnowTracks();
 const terrainSys = createTerrainSystem(texLib, scene);
 const waterSys = createWaterSystem(texLib, scene);
 const landmarkSys = createLandmarkSystem(texLib, scene);
@@ -21278,12 +21867,13 @@ function animate() {
 
   const shelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
   envCtrl.update(dt, porter.state.pos, shelter);
+  snowTracks.update(dt, porter.state.pos, bikeSys.state, envCtrl.state.snowCover, envCtrl.curWx.snowIntensity, porter.state.grounded);
   const strike = envCtrl.consumeLightningStrike();
   if (strike) {
     const distM = weatherFX.triggerLightning(camera, porter.state.pos, strike.strength);
     audioSys.playThunder(distM, strike.strength);
   }
-  weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, dt, shelter);
+  weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, dt, shelter, envCtrl.curWx.snowIntensity);
   audioSys.update(
     porter.state.pos,
     waterSys.getWaterfallPositions(),
@@ -21474,7 +22064,7 @@ window.__LANDSTRANDING__ = {
   setWeather(wx) {
     envCtrl.setWeather(wx);
     for (let i = 0; i < 6; i++) envCtrl.update(0.5, porter.state.pos);
-    weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, 0.016);
+    weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, 0.016, null, envCtrl.curWx.snowIntensity);
     refreshHudControls();
     composer.render();
   },

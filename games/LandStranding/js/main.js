@@ -23,7 +23,7 @@ import {
   findSpawnPosition
 } from './world.js';
 import { createTextureLibrary } from './textures.js';
-import { ATMO_UNIFORMS, createSkyDome, createEnvironmentController } from './atmosphere.js';
+import { ATMO_UNIFORMS, createSkyDome, createEnvironmentController, createSnowTracks } from './atmosphere.js';
 import { createWeatherFX } from './weather_fx.js';
 import { createTerrainSystem } from './terrain.js';
 import { createWaterSystem } from './water.js';
@@ -388,6 +388,7 @@ if (IS_MOBILE_PRIMARY && envCtrl.sunLight && envCtrl.sunLight.shadow) {
   envCtrl.sunLight.shadow.mapSize.set(512, 512);
 }
 const weatherFX = createWeatherFX(scene);
+const snowTracks = createSnowTracks();
 const terrainSys = createTerrainSystem(texLib, scene);
 const waterSys = createWaterSystem(texLib, scene);
 const landmarkSys = createLandmarkSystem(texLib, scene);
@@ -1643,12 +1644,13 @@ function animate() {
 
   const shelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
   envCtrl.update(dt, porter.state.pos, shelter);
+  snowTracks.update(dt, porter.state.pos, bikeSys.state, envCtrl.state.snowCover, envCtrl.curWx.snowIntensity, porter.state.grounded);
   const strike = envCtrl.consumeLightningStrike();
   if (strike) {
     const distM = weatherFX.triggerLightning(camera, porter.state.pos, strike.strength);
     audioSys.playThunder(distM, strike.strength);
   }
-  weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, dt, shelter);
+  weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, dt, shelter, envCtrl.curWx.snowIntensity);
   audioSys.update(
     porter.state.pos,
     waterSys.getWaterfallPositions(),
@@ -1839,7 +1841,7 @@ window.__LANDSTRANDING__ = {
   setWeather(wx) {
     envCtrl.setWeather(wx);
     for (let i = 0; i < 6; i++) envCtrl.update(0.5, porter.state.pos);
-    weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, 0.016);
+    weatherFX.update(camera, envCtrl.curWx.rainIntensity, porter.state.pos, 0.016, null, envCtrl.curWx.snowIntensity);
     refreshHudControls();
     composer.render();
   },

@@ -153,7 +153,7 @@ function createSculptedProfileGeo(shape, depth, bevelSize, bevelThickness, taper
 function enhanceBikePrintMaterial(mat, printUniforms) {
   // Share one unified cache key & wetnessBoost across all bike PBR materials so Three.js compiles only
   // 2 programs total (textured vs untextured) instead of 8 separate heavy atmospheric GLSL shaders!
-  enhanceMaterialWithAtmo(mat, { cacheKey: 'ls_bike_shared', wetnessBoost: 0.72 });
+  enhanceMaterialWithAtmo(mat, { cacheKey: 'ls_bike_shared', wetnessBoost: 0.72, snow: false });
   const atmoCompile = mat.onBeforeCompile;
   mat.customProgramCacheKey = () => 'ls_bike_print_shared_v3';
 

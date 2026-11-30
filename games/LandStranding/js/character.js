@@ -104,7 +104,6 @@ function createSuitFabricTextures(baseHex, accentHex, seamHex) {
   const map = new THREE.CanvasTexture(colC);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = 4;
 
   const bumpMap = new THREE.CanvasTexture(bumpC);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
@@ -248,67 +247,132 @@ function createCorduraPackTexture() {
   return map;
 }
 
-/** Build realistic weathered male skin + rugged beard stubble texture for the head mesh. */
+/** Build realistic weathered male skin texture (eyes, brows, lips, light stubble) for the head mesh. */
 function createMaleFaceTexture() {
-  const w = 256;
-  const h = 128;
+  const w = 512;
+  const h = 256;
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  c.width = 128;
+  c.height = 64;
   const ctx = c.getContext('2d');
-
-  // Natural wind-weathered Nordic/Caucasian skin base
-  ctx.fillStyle = '#c9997c';
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle warm sun/cold flush across cheeks & nose bridge (centered around u = 0.25 -> +Z front of Three.js Sphere!)
-  // Note: Three.js SphereGeometry UV u=0.25 corresponds to +Z (front) or let's wrap cleanly with face oriented via rotation!
+  ctx.scale(0.25, 0.25); // design in 512x256 space, stored at 128x64
   const cx = w * 0.5;
-  const cheekGrad = ctx.createRadialGradient(cx, h * 0.52, 6, cx, h * 0.52, 52);
-  cheekGrad.addColorStop(0, 'rgba(182, 108, 86, 0.34)');
-  cheekGrad.addColorStop(1, 'rgba(182, 108, 86, 0.0)');
-  ctx.fillStyle = cheekGrad;
+
+  ctx.fillStyle = '#c99a80';
   ctx.fillRect(0, 0, w, h);
 
-  // Dark brown tousled hair at crown/back/sides
-  ctx.fillStyle = '#2d231c';
-  ctx.fillRect(0, 0, w, h * 0.26);
-  ctx.fillRect(0, 0, w * 0.28, h * 0.72);
-  ctx.fillRect(w * 0.72, 0, w * 0.28, h * 0.72);
+  const blush = (x, y, r, col) => {
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  blush(cx - 44, h * 0.56, 34, 'rgba(190,105,88,0.30)');
+  blush(cx + 44, h * 0.56, 34, 'rgba(190,105,88,0.30)');
+  blush(cx, h * 0.52, 22, 'rgba(200,120,100,0.18)');
+  blush(cx - 30, h * 0.50, 16, 'rgba(110,80,90,0.22)');
+  blush(cx + 30, h * 0.50, 16, 'rgba(110,80,90,0.22)');
 
-  // Rugged weathered beard & jaw stubble around lower face/chin
-  const beardGrad = ctx.createLinearGradient(0, h * 0.56, 0, h * 0.94);
-  beardGrad.addColorStop(0, 'rgba(48, 36, 28, 0.0)');
-  beardGrad.addColorStop(0.28, 'rgba(48, 36, 28, 0.52)');
-  beardGrad.addColorStop(0.75, 'rgba(40, 30, 24, 0.78)');
-  beardGrad.addColorStop(1, 'rgba(38, 28, 22, 0.85)');
-  ctx.fillStyle = beardGrad;
-  ctx.fillRect(w * 0.24, h * 0.56, w * 0.52, h * 0.44);
+  // Short dark-brown hair (hood covers most of it)
+  ctx.fillStyle = '#2b211a';
+  ctx.fillRect(0, 0, w, h * 0.30);
+  ctx.fillRect(0, 0, w * 0.30, h * 0.70);
+  ctx.fillRect(w * 0.70, 0, w * 0.30, h * 0.70);
+  const hl = ctx.createLinearGradient(0, h * 0.28, 0, h * 0.38);
+  hl.addColorStop(0, 'rgba(43,33,26,0.9)');
+  hl.addColorStop(1, 'rgba(43,33,26,0)');
+  ctx.fillStyle = hl;
+  ctx.fillRect(w * 0.30, h * 0.28, w * 0.40, h * 0.10);
 
-  // Fine beard stubble speckles & skin pore texture
-  for (let i = 0; i < 620; i++) {
-    const sx = w * 0.26 + ((i * 53) % Math.floor(w * 0.48));
-    const sy = h * 0.60 + ((i * 29) % Math.floor(h * 0.36));
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(30,22,16,0.45)' : 'rgba(65,50,38,0.32)';
-    ctx.fillRect(sx, sy, 1.5, 1.5);
+  // Short dark beard: jaw, chin, cheeks and around the mouth, with sideburns joining the hair
+  ctx.fillStyle = 'rgba(38,28,22,0.88)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.86, 84, h * 0.30, 0, 0, Math.PI * 2);
+  ctx.fill();
+    // cheek line: soften top of the beard into skin
+  const bt = ctx.createLinearGradient(0, h * 0.58, 0, h * 0.68);
+  bt.addColorStop(0, 'rgba(201,154,128,0.95)');
+  bt.addColorStop(1, 'rgba(201,154,128,0)');
+  ctx.fillStyle = bt;
+  ctx.fillRect(cx - 62, h * 0.58, 124, h * 0.10);
+  // mouth patch (slightly lighter skin-brown, no lips)
+  ctx.fillStyle = 'rgba(96,62,52,0.9)';
+  ctx.beginPath(); ctx.ellipse(cx, h * 0.735, 24, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Eyes (visible through the translucent goggle lens)
+  for (const sx of [-30, 30]) {
+    const ex = cx + sx;
+    const ey = h * 0.47;
+    ctx.fillStyle = 'rgba(95,60,50,0.45)';
+    ctx.beginPath(); ctx.ellipse(ex, ey - 3, 13, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e9e4dc';
+    ctx.beginPath(); ctx.ellipse(ex, ey, 10, 4.6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#4d6b78';
+    ctx.beginPath(); ctx.arc(ex, ey, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0b0d0e';
+    ctx.beginPath(); ctx.arc(ex, ey, 2.0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(40,26,20,0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.ellipse(ex, ey, 10, 4.6, 0, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
   }
 
-  // Brow ridge shadow & subtle eye-socket shading (mostly framed by the snow goggles!)
-  ctx.fillStyle = 'rgba(72, 46, 36, 0.42)';
-  ctx.fillRect(cx - 26, h * 0.38, 20, 6);
-  ctx.fillRect(cx + 6, h * 0.38, 20, 6);
+  // Eyebrows
+  ctx.strokeStyle = '#2f2219';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  for (const sx of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * 15, h * 0.395);
+    ctx.quadraticCurveTo(cx + sx * 31, h * 0.365, cx + sx * 47, h * 0.395);
+    ctx.stroke();
+  }
 
-  // Realistic subtle mouth shadow line
-  ctx.strokeStyle = 'rgba(92, 52, 44, 0.65)';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(cx - 11, h * 0.70);
-  ctx.quadraticCurveTo(cx, h * 0.72, cx + 11, h * 0.70);
-  ctx.stroke();
+  // Nasolabial creases
+  ctx.strokeStyle = 'rgba(110,70,58,0.30)';
+  ctx.lineWidth = 2;
+  for (const sx of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * 15, h * 0.62);
+    ctx.quadraticCurveTo(cx + sx * 21, h * 0.68, cx + sx * 20, h * 0.73);
+    ctx.stroke();
+  }
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   return map;
+}
+
+/** Sculpted human head: deformed sphere with brow, cheekbones, tapered jaw and chin. Front = +X before mesh yaw. */
+function createHeadGeometry() {
+  const geo = new THREE.SphereGeometry(1, 48, 36);
+  const pos = geo.attributes.position;
+  const gauss = (v, mu, sg) => Math.exp(-((v - mu) * (v - mu)) / (2 * sg * sg));
+  for (let i = 0; i < pos.count; i++) {
+    const f = pos.getX(i), y = pos.getY(i), s = pos.getZ(i);
+    let F = f * 0.110, Y = y * 0.118, S = s * 0.094;
+    const front = Math.max(0, f);
+    if (y < 0) {
+      const t = -y;
+      S *= 1 - 0.10 * Math.pow(t, 1.8);
+      if (f > 0) F *= 1 + 0.40 * Math.pow(t, 1.1);   // keep lower face from curling under
+      if (f > 0) F += 0.020 * gauss(y, -0.70, 0.22) * front;
+      // square jaw corners
+      S += Math.sign(s) * 0.007 * gauss(y, -0.50, 0.20) * (0.35 + front);
+    }
+    if (y < -0.62) { Y = (-0.62 - (-y - 0.62) * 1.25) * 0.118; S *= 1 + 0.30 * (-y - 0.62); }
+    if (y > 0.30) S *= 1 - 0.20 * Math.pow(y - 0.30, 1.3);
+    if (f < 0) F *= 1.03;
+    F += 0.013 * gauss(y, 0.22, 0.09) * front * Math.min(1, Math.abs(s) * 4 + 0.4);
+    F -= 0.005 * gauss(y, 0.10, 0.09) * gauss(Math.abs(s), 0.33, 0.12) * front;
+    S += Math.sign(s) * 0.006 * gauss(y, -0.20, 0.14) * gauss(Math.abs(s), 0.70, 0.22) * front;
+    F += 0.004 * gauss(y, -0.22, 0.14) * gauss(Math.abs(s), 0.50, 0.15) * front;
+    if (f > 0.2) F -= 0.018 * s * s * (f - 0.2);
+    pos.setXYZ(i, F, Y, S);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /** Build an anatomically contoured LatheGeometry tube (far more lifelike than raw cylinders!). */
@@ -402,12 +466,83 @@ export function createPorter(scene, onFootstep) {
   });
 
   // Iridescent reflective amber-bronze alpine snow goggle lens
-  const goggleLensMat = new THREE.MeshStandardMaterial({
-    color: 0xc2702a,
-    emissive: new THREE.Color(0x2e1506),
+  // Mirrored gold-amber goggle lens: smooth baked environment gradient, soft glare, edge vignette,
+  // plus a physical clear-coat so the sun/IBL produce a crisp specular highlight.
+  const lensCv = document.createElement('canvas');
+  lensCv.width = 128;
+  lensCv.height = 64;
+  {
+    const g = lensCv.getContext('2d');
+    // Sky (pale warm) -> horizon (deep bronze) -> ground (dark olive) reflection
+    const gr = g.createLinearGradient(0, 0, 0, 64);
+    gr.addColorStop(0.00, '#e9d2a6');
+    gr.addColorStop(0.30, '#c98a3c');
+    gr.addColorStop(0.52, '#6a3f19');
+    gr.addColorStop(0.70, '#4a3a1c');
+    gr.addColorStop(1.00, '#242b18');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 64);
+    // Soft broad glare bloom (upper-left) + small hot core
+    const gl = g.createRadialGradient(34, 14, 2, 34, 14, 40);
+    gl.addColorStop(0, 'rgba(255,248,230,0.75)');
+    gl.addColorStop(0.35, 'rgba(255,235,200,0.28)');
+    gl.addColorStop(1, 'rgba(255,230,190,0)');
+    g.fillStyle = gl;
+    g.fillRect(0, 0, 128, 64);
+    // Thin diagonal sheen band, feathered
+    const sb = g.createLinearGradient(60, 0, 92, 0);
+    sb.addColorStop(0, 'rgba(255,255,255,0)');
+    sb.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+    sb.addColorStop(1, 'rgba(255,255,255,0)');
+    g.save();
+    g.transform(1, 0, -0.55, 1, 20, 0);
+    g.fillStyle = sb;
+    g.fillRect(40, 0, 60, 64);
+    g.restore();
+    // Crisp specular glints: bright hot core + long thin streak (sun reflection on curved lens)
+    const hot = g.createRadialGradient(30, 16, 0, 30, 16, 11);
+    hot.addColorStop(0, 'rgba(255,255,255,1)');
+    hot.addColorStop(0.35, 'rgba(255,252,240,0.85)');
+    hot.addColorStop(1, 'rgba(255,245,220,0)');
+    g.fillStyle = hot;
+    g.fillRect(0, 0, 128, 64);
+    g.save();
+    g.translate(30, 16);
+    g.rotate(-0.55);
+    const st = g.createLinearGradient(0, -2, 0, 2);
+    st.addColorStop(0, 'rgba(255,255,255,0)');
+    st.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+    st.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = st;
+    g.fillRect(-4, -2, 56, 4);
+    g.restore();
+    // Edge vignette (lens darkens toward the temples and rim)
+    const vg = g.createLinearGradient(0, 0, 128, 0);
+    vg.addColorStop(0, 'rgba(10,6,2,0.55)');
+    vg.addColorStop(0.18, 'rgba(10,6,2,0)');
+    vg.addColorStop(0.82, 'rgba(10,6,2,0)');
+    vg.addColorStop(1, 'rgba(10,6,2,0.55)');
+    g.fillStyle = vg;
+    g.fillRect(0, 0, 128, 64);
+  }
+  const lensTex = new THREE.CanvasTexture(lensCv);
+  lensTex.colorSpace = THREE.SRGBColorSpace;
+  lensTex.anisotropy = 4;
+  const goggleLensMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: lensTex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: lensTex,
     emissiveIntensity: 0.28,
-    roughness: 0.06,
-    metalness: 0.92,
+    roughness: 0.08,
+    metalness: 0.85,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    iridescence: 0.35,
+    iridescenceIOR: 1.6,
+    iridescenceThicknessRange: [180, 420],
+    specularIntensity: 1.0,
+    envMapIntensity: 1.8,
     side: THREE.DoubleSide
   });
 
@@ -437,7 +572,7 @@ export function createPorter(scene, onFootstep) {
   [
     suitBlueMat, suitDarkMat, tanGearMat, metalDarkMat, titaniumMat,
     cargoDarkMat, cargoSilverMat, rubberMat, skinMat, goggleLensMat, bbGlassMat, ropeMat, hoodMat
-  ].forEach((m, idx) => enhanceMaterialWithAtmo(m, { cacheKey: `ls_porter_v3_${idx}`, wetnessBoost: 0.78 }));
+  ].forEach((m, idx) => enhanceMaterialWithAtmo(m, { cacheKey: `ls_porter_v3_${idx}`, wetnessBoost: 0.78, snow: false }));
 
   // 2. Hierarchical Anatomical Skeleton
   // root (world pos/yaw) -> pelvisGroup (hip bounce/sway/pitch/yaw) -> upperTorsoGroup (lumbar counter-twist/lean) -> headGroup, arms, packGroup
@@ -630,32 +765,44 @@ export function createPorter(scene, onFootstep) {
   headGroup.position.set(0, 0.50, 0.005); // Neck pivot (world y = 1.53)
   upperTorsoGroup.add(headGroup);
 
-  // Anatomically sculpted male cranium & face (u=0.5 rotated squarely to +Z front!)
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.104, 20, 16), skinMat);
-  cranium.scale.set(0.88, 1.09, 0.98);
+  // Sculpted male head (front = +X in geometry space, mesh yaw -90deg puts it on +Z)
+  const cranium = new THREE.Mesh(createHeadGeometry(), skinMat);
   cranium.rotation.y = -Math.PI * 0.5;
-  cranium.position.set(0, 0.118, 0.016);
+  cranium.position.set(0, 0.112, 0.014);
   cranium.castShadow = true;
   headGroup.add(cranium);
-
-  // Sculpted masculine jawline/chin & nose bridge for authentic profile
-  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.074, 14, 10), skinMat);
-  jaw.scale.set(0.92, 0.86, 1.04);
-  jaw.rotation.y = -Math.PI * 0.5;
-  jaw.position.set(0, 0.052, 0.034);
-  headGroup.add(jaw);
 
   const skinPlainMat = new THREE.MeshStandardMaterial({
     color: 0xc29072,
     roughness: 0.72,
     metalness: 0.02
   });
-  enhanceMaterialWithAtmo(skinPlainMat, { cacheKey: 'ls_porter_v3_nose', wetnessBoost: 0.45 });
+  enhanceMaterialWithAtmo(skinPlainMat, { cacheKey: 'ls_porter_v3_nose', wetnessBoost: 0.45, snow: false });
 
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.036, 8), skinPlainMat);
-  nose.rotation.x = Math.PI * 0.44;
-  nose.position.set(0, 0.096, 0.114);
-  headGroup.add(nose);
+  // Nose: bridge, tip and nostril wings
+  const noseBridge = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0145, 0.060, 8), skinPlainMat);
+  noseBridge.rotation.x = -0.32;
+  noseBridge.position.set(0, 0.100, 0.122);
+  headGroup.add(noseBridge);
+  const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.0140, 10, 8), skinPlainMat);
+  noseTip.scale.set(0.95, 0.85, 1.1);
+  noseTip.position.set(0, 0.076, 0.138);
+  headGroup.add(noseTip);
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(0.0078, 8, 6), skinPlainMat);
+    wing.scale.set(0.8, 0.8, 0.9);
+    wing.position.set(side * 0.0125, 0.074, 0.131);
+    headGroup.add(wing);
+  }
+
+  // Ears
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 8), skinPlainMat);
+    ear.scale.set(0.35, 1.0, 0.65);
+    ear.position.set(side * 0.089, 0.108, 0.004);
+    ear.rotation.z = side * -0.12;
+    headGroup.add(ear);
+  }
 
   // Pulled-up Insulated Arctic Snow-Parka Hood wrapping back/crown/sides with WIDE OPEN FACE WINDOW at +Z!
   // SphereGeometry phi=PI/2 is +Z (front face), phi=3PI/2 is -Z (back) -> phiStart=0.82PI, phiLength=1.36PI leaves +Z wide open!
@@ -669,70 +816,53 @@ export function createPorter(scene, onFootstep) {
   headGroup.add(hoodBack);
 
   // Dark fleece-lined hood rim framing the face cleanly around cheeks & forehead (never covering face!)
-  const hoodTrim = new THREE.Mesh(new THREE.TorusGeometry(0.114, 0.018, 8, 20, Math.PI * 1.34), suitDarkMat);
-  hoodTrim.rotation.z = -Math.PI * 0.17;
-  hoodTrim.position.set(0, 0.118, 0.042);
+  const hoodTrim = new THREE.Mesh(new THREE.TorusGeometry(0.120, 0.011, 8, 28), suitDarkMat);
+  hoodTrim.scale.set(1.0, 1.16, 1.0);
+  hoodTrim.position.set(0, 0.118, 0.040);
   headGroup.add(hoodTrim);
-
-  // Forward wind-shield snow-hood storm visor brim over forehead
-  const hoodBrim = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.112, 0.124, 0.026, 16, 1, true, -0.92, 1.84),
-    suitDarkMat
-  );
-  hoodBrim.position.set(0, 0.222, 0.042);
-  hoodBrim.rotation.x = 0.28;
-  headGroup.add(hoodBrim);
 
   // Lower insulated neck gaiter tucked cleanly around throat (leaving rugged bearded jaw & chin visible!)
   const chinGuard = new THREE.Mesh(
     new THREE.CylinderGeometry(0.088, 0.098, 0.056, 14, 1, false, -1.05, 2.1),
     suitDarkMat
   );
-  chinGuard.position.set(0, 0.008, 0.018);
+  chinGuard.position.set(0, -0.060, 0.018);
   headGroup.add(chinGuard);
 
   // Wrap-Around Expedition Alpine Snow Goggles sitting cleanly OVER the brow/eyes & nose bridge!
   const goggleGroup = new THREE.Group();
-  goggleGroup.position.set(0, 0.132, 0.024);
+  goggleGroup.position.set(0, 0.136, 0.014);
   headGroup.add(goggleGroup);
 
-  const goggleFrame = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.106, 0.104, 0.062, 18, 1, true, -0.92, 1.84),
-    metalDarkMat
-  );
-  goggleFrame.position.set(0, 0, 0.008);
-  goggleGroup.add(goggleFrame);
-
-  // Top & bottom matte rubber goggle cushion rims
-  const rimTop = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.0085, 6, 18, 1.84), rubberMat);
-  rimTop.rotation.x = Math.PI * 0.5;
-  rimTop.rotation.z = -Math.PI * 0.5 + 0.92;
-  rimTop.position.set(0, 0.029, 0.008);
-  goggleGroup.add(rimTop);
-
-  const rimBot = rimTop.clone();
-  rimBot.position.set(0, -0.029, 0.008);
-  goggleGroup.add(rimBot);
-
-  // Curved reflective iridescent amber-gold polycarbonate snow-goggle lens
-  const goggleLens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.109, 0.107, 0.050, 18, 1, true, -0.84, 1.68),
-    goggleLensMat
-  );
-  goggleLens.position.set(0, 0, 0.009);
-  goggleGroup.add(goggleLens);
-
-  // Wide elastic goggle strap wrapping around outer hood with brushed titanium side buckles
+  // Elliptical arc (hugs head cross-section): x radius rx, z radius rz, arc centred on +Z
+  const gogArc = (rx, rz, hgt, arc, mat) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, hgt, 28, 1, true, -arc, arc * 2), mat);
+    m.scale.set(rx, 1, rz);
+    return m;
+  };
+  const gogRx = 0.114, gogRz = 0.138;
+  // Dark foam/rubber frame (slightly taller than the lens so it forms a border)
+  goggleGroup.add(gogArc(gogRx, gogRz, 0.068, 1.42, rubberMat));
+  // Reflective amber lens, a hair proud of the frame
+  goggleGroup.add(gogArc(gogRx + 0.004, gogRz + 0.004, 0.054, 1.34, goggleLensMat));
+  // Top & bottom frame lips
+  for (const sy of [-1, 1]) {
+    const lip = gogArc(gogRx + 0.006, gogRz + 0.006, 0.008, 1.42, metalDarkMat);
+    lip.position.y = sy * 0.032;
+    goggleGroup.add(lip);
+  }
+  // Elastic strap running around the back of the head (full ellipse, hidden behind hood)
   const goggleStrap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.133, 0.133, 0.032, 20, 1, true),
+    new THREE.CylinderGeometry(1, 1, 0.040, 28, 1, true, 1.42, Math.PI * 2 - 2.84),
     rubberMat
   );
-  goggleStrap.position.set(0, -0.002, -0.028);
+  goggleStrap.scale.set(gogRx + 0.002, 1, gogRz + 0.002);
   goggleGroup.add(goggleStrap);
 
   for (const side of [-1, 1]) {
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.038, 0.026), titaniumMat);
-    buckle.position.set(side * 0.124, 0, 0.016);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.044, 0.022), titaniumMat);
+    buckle.position.set(side * (gogRx * Math.sin(1.42) + 0.004), 0, gogRz * Math.cos(1.42));
+    buckle.rotation.y = side * 1.42;
     goggleGroup.add(buckle);
   }
 

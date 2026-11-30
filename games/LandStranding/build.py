@@ -109,7 +109,7 @@ def build():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>LandStranding — Icelandic Horizon</title>
+  <title>LifeStranding — Icelandic Horizon</title>
   <link rel="icon" href="data:," />
   <style>
 {css_text}
@@ -129,7 +129,7 @@ def build():
   <div id="title-screen">
     <div class="title-top">
       <div class="title-kicker"><span class="brand-dot"></span> BRIDGES // ICELANDIC EXPEDITION</div>
-      <h1 class="title-logo">LANDSTRANDING</h1>
+      <h1 class="title-logo">LIFESTRANDING</h1>
     </div>
     <div class="title-bottom">
       <div class="loading-wrap" id="loading-wrap">
@@ -145,7 +145,7 @@ def build():
     <div class="hud-top-left">
       <div class="brand-pill">
         <span class="brand-dot"></span>
-        <span>LANDSTRANDING // ICELANDIC SECTOR</span>
+        <span>LIFESTRANDING // ICELANDIC SECTOR</span>
       </div>
       <div class="telemetry" id="telemetry">SEED: ICELAND-01 · 13:24 · OVERCAST MIST · 0m, 0m</div>
     </div>
@@ -223,6 +223,8 @@ def build():
             <button type="button" class="active" data-wx-set="overcast">Overcast</button>
             <button type="button" data-wx-set="rain">Rain</button>
             <button type="button" data-wx-set="storm">Storm</button>
+            <button type="button" data-wx-set="snow">Snow</button>
+            <button type="button" data-wx-set="blizzard">Snow Storm</button>
             <button type="button" data-wx-set="clearing">Clearing</button>
             <button type="button" data-wx-set="clear">Clear</button>
           </div>
