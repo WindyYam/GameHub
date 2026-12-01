@@ -39,17 +39,143 @@ let _seedInt = seedFromString(DEFAULT_SEED_STR);
  * Never ends or disconnects across cell boundaries!
  */
 export function getTrunkRiverX(z, bandIdx = 0) {
+  return trunkBaseX(z, bandIdx) + trunkValleySteer(z, bandIdx);
+}
+
+// ---- Valley-following: the river seeks low ground instead of tunnelling under every mountain ----
+const TRUNK_SLICE = 32.0;
+const STEER_RANGE = 180.0;
+const _steerRawCache = new Map();
+const _steerSmoothCache = new Map();
+const _trunkRawElevCache = new Map();
+const _trunkElevCache = new Map();
+const _trunkWaterCache = new Map();
+const _STEER_W = (() => { const w = []; let s = 0; for (let k = -16; k <= 16; k++) { const g = Math.exp(-(k * k) / (2 * 6.0 * 6.0)); w.push(g); s += g; } return w.map((g) => g / s); })();
+const _WATER_W = (() => { const w = []; let s = 0; for (let k = -8; k <= 8; k++) { const g = Math.exp(-(k * k) / (2 * 4.0 * 4.0)); w.push(g); s += g; } return w.map((g) => g / s); })();
+
+function _cacheKey(bandIdx, si) { return ((bandIdx + 256) << 18) ^ (si + 131072); }
+function _cacheSet(map, key, v) { if (map.size > 65536) map.clear(); map.set(key, v); return v; }
+function _catmull(p0, p1, p2, p3, t) {
+  return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+}
+
+/** Raw lateral offset (toward the lowest base terrain) for one z-slice. Uses trunk-independent base elevation (no recursion). */
+function _steerRaw(bandIdx, si) {
+  const key = _cacheKey(bandIdx, si);
+  const c = _steerRawCache.get(key);
+  if (c !== undefined) return c;
+  const z = si * TRUNK_SLICE;
+  const bx = trunkBaseX(z, bandIdx);
+  let best = 1e9, bestO = 0;
+  for (let o = -STEER_RANGE; o <= STEER_RANGE + 0.01; o += 20.0) {
+    const cost = sampleTerrainBaseElevation(bx + o, z) + Math.abs(o) * 0.03;
+    if (cost < best) { best = cost; bestO = o; }
+  }
+  return _cacheSet(_steerRawCache, key, bestO);
+}
+function _steerSmooth(bandIdx, si) {
+  const key = _cacheKey(bandIdx, si);
+  const c = _steerSmoothCache.get(key);
+  if (c !== undefined) return c;
+  let v = 0;
+  for (let k = -16; k <= 16; k++) v += _steerRaw(bandIdx, si + k) * _STEER_W[k + 16];
+  return _cacheSet(_steerSmoothCache, key, v);
+}
+function trunkValleySteer(z, bandIdx) {
+  const zf = z / TRUNK_SLICE;
+  const si = Math.floor(zf);
+  const t = zf - si;
+  return _catmull(_steerSmooth(bandIdx, si - 1), _steerSmooth(bandIdx, si), _steerSmooth(bandIdx, si + 1), _steerSmooth(bandIdx, si + 2), t);
+}
+
+function _trunkRawElev(bandIdx, si) {
+  const key = _cacheKey(bandIdx, si);
+  const c = _trunkRawElevCache.get(key);
+  if (c !== undefined) return c;
+  const z = si * TRUNK_SLICE;
+  let m = 1e9;
+  for (let k = -1; k <= 1; k++) {
+    const zz = z + k * TRUNK_SLICE * 0.5;
+    m = Math.min(m, sampleTerrainBaseElevation(getTrunkRiverX(zz, bandIdx), zz));
+  }
+  return _cacheSet(_trunkRawElevCache, key, m);
+}
+
+/**
+ * Valley-bridging river elevation: connects upstream & downstream valley floors along a smooth chord
+ * underneath mountains so underground cave rivers flow gently at valley level instead of climbing mountain slopes!
+ */
+function _trunkElev(bandIdx, si) {
+  const key = _cacheKey(bandIdx, si);
+  const c = _trunkElevCache.get(key);
+  if (c !== undefined) return c;
+  const rawHere = _trunkRawElev(bandIdx, si);
+  let minUp = rawHere;
+  let kUp = 1;
+  let minDown = rawHere;
+  let kDown = 1;
+  for (let k = 1; k <= 64; k++) {
+    const u = _trunkRawElev(bandIdx, si - k);
+    if (u < minUp) { minUp = u; kUp = k; }
+    const d = _trunkRawElev(bandIdx, si + k);
+    if (d < minDown) { minDown = d; kDown = k; }
+  }
+  const chordY = (kDown * minUp + kUp * minDown) / (kUp + kDown);
+  const bridged = Math.min(rawHere, chordY + 0.75);
+  return _cacheSet(_trunkElevCache, key, bridged);
+}
+function _trunkWaterSlice(bandIdx, si) {
+  const key = _cacheKey(bandIdx, si);
+  const c = _trunkWaterCache.get(key);
+  if (c !== undefined) return c;
+  let v = 0;
+  for (let k = -8; k <= 8; k++) v += _trunkElev(bandIdx, si + k) * _WATER_W[k + 8];
+  return _cacheSet(_trunkWaterCache, key, Math.max(13.5, v - 0.8));
+}
+
+function trunkBaseX(z, bandIdx) {
   const baseX = bandIdx * TRUNK_SPACING + (hash2i(bandIdx, 17, _seedInt + 211) - 0.5) * 140.0;
-  const w1 = (fbm2(z * 0.00072 + bandIdx * 7.3, bandIdx * 3.1 + 1.7, 3, _seedInt + 223) - 0.5) * 440.0;
+  const w1 = (fbm2(z * 0.00072 + bandIdx * 7.3, bandIdx * 3.1 + 1.7, 3, _seedInt + 223) - 0.5) * 280.0;
   const w2 = Math.sin(z * 0.0021 + bandIdx * 2.1 + (_seedInt % 97) * 0.1) * 92.0;
   const w3 = (fbm2(z * 0.0036 - bandIdx * 4.1, 9.4, 2, _seedInt + 239) - 0.5) * 44.0;
-  return baseX + w1 + w2 + w3;
+  // Tight, lively meander bends (wavelength ~600-900m) with slowly varying amplitude so the river snakes instead of running straight.
+  // Max curvature (amp * k^2) stays far below 1/halfW so the water ribbon never folds over itself.
+  const ampMod = 0.45 + 0.9 * fbm2(z * 0.0011 + bandIdx * 2.7, 6.2, 2, _seedInt + 263);
+  const w4 = Math.sin(z * 0.0083 + bandIdx * 1.3 + (_seedInt % 89) * 0.17) * 48.0 * ampMod;
+  const w5 = Math.sin(z * 0.0157 + bandIdx * 3.7 + 1.9 + (_seedInt % 53) * 0.11) * 14.0 * ampMod;
+  return baseX + w1 + w2 + w3 + w4 + w5;
+}
+
+/**
+ * Natural varying half-width of the trunk river channel (no cave blending) - narrows into pinch points, swells into broad pools.
+ * Range ~7m..21m. Shared by terrain carving AND the water ribbon mesh so they always agree.
+ */
+export function getTrunkBaseHalfW(z, bandIdx = 0) {
+  const n = fbm2(z * 0.0021 + bandIdx * 5.3, 3.3 + bandIdx * 1.1, 3, _seedInt + 251);
+  const ripple = Math.sin(z * 0.011 + bandIdx * 2.9) * 1.6;
+  return 7.0 + 14.0 * smoothstep(0.30, 0.70, n) + ripple;
+}
+
+/** Trunk half-width that eases to the fixed cave-tunnel width wherever a mountain closes overhead. */
+export function getTrunkHalfW(z, bandIdx = 0) {
+  const base = getTrunkBaseHalfW(z, bandIdx);
+  const rc = getNearestRiverCaveForBand(bandIdx, z);
+  const rx = getTrunkRiverX(z, bandIdx);
+  const dIn = rc ? evalRiverCaveIntoDist(rc, rx, z) : -999.0;
+  return mix(base, 7.6, smoothstep(-24.0, -1.0, dIn));
 }
 
 /** Smooth continuous water surface elevation for the infinite glacial trunk river. */
 export function getTrunkWaterY(x, z) {
-  const vLow = fbm2(x * 0.0008, z * 0.0008, 3, _seedInt + 7);
-  return 14.5 + vLow * 5.8;
+  // Water surface follows the valley floor along the river (so it doesn't dive under every mountain)
+  const bandIdx = Math.round(x / TRUNK_SPACING);
+  const zf = z / TRUNK_SLICE;
+  const si = Math.floor(zf);
+  const t = zf - si;
+  return _catmull(
+    _trunkWaterSlice(bandIdx, si - 1), _trunkWaterSlice(bandIdx, si),
+    _trunkWaterSlice(bandIdx, si + 1), _trunkWaterSlice(bandIdx, si + 2), t
+  );
 }
 
 const _trunkLakeTmp = { lake: null, shoreMeters: -9999, bedDepth: 0, waterY: 16, shoreGrade: 60, isletBoost: 0 };
@@ -75,6 +201,9 @@ export function getNearestTrunkDist(x, z) {
 
 const _cellCache = new Map();
 const _neighCache = new Map();
+const _caveCellCache = new Map();
+const _caveNeighCache = new Map();
+const _riverCaveBlockCache = new Map();
 const _trunkOverCache = new Map();
 const _macroLakeCache = new Map();
 const _medLakeCache = new Map();
@@ -91,7 +220,15 @@ export function setWorldSeed(seedStr) {
   _seedInt = seedFromString(clean);
   _cellCache.clear();
   _neighCache.clear();
+  _caveCellCache.clear();
+  _caveNeighCache.clear();
+  _riverCaveBlockCache.clear();
   _trunkOverCache.clear();
+  _steerRawCache.clear();
+  _steerSmoothCache.clear();
+  _trunkRawElevCache.clear();
+  _trunkElevCache.clear();
+  _trunkWaterCache.clear();
   _macroLakeCache.clear();
   _medLakeCache.clear();
   _volcanoCache = null;
@@ -773,46 +910,37 @@ export function getCellFeatures(cx, cz) {
         yaw: Math.atan2(-nx, -nz)
       };
 
-      // Route waterfall outflow tributary smoothly downstream to CONNECT DIRECTLY into the nearest infinite trunk river!
+      // Route waterfall outflow tributary DOWNSTREAM (+Z, the same flow direction as every trunk river) and
+      // weave it into the nearest trunk. The path is built in trunk-relative coordinates: z advances monotonically,
+      // and the lateral offset from the trunk centerline decays smoothly to zero without ever changing sign.
+      // => unified flow direction, tributaries never cross the trunk or loop back on themselves, and they
+      //    always merge tangent-aligned with the trunk flow.
       const tBand = Math.round(plungeX / TRUNK_SPACING);
-      const estZ = plungeZ - nz * 240.0 + (h6 > 0.5 ? 95.0 : -95.0);
-      const confZ = estZ;
-      const confX = getTrunkRiverX(confZ, tBand);
-      const confDxDz = (getTrunkRiverX(confZ + 6.0, tBand) - getTrunkRiverX(confZ - 6.0, tBand)) / 12.0;
-      const confTlen = Math.hypot(confDxDz, 1.0);
-      const confDirX = confDxDz / confTlen;
-      const confDirZ = 1.0 / confTlen;
-      // Pick downstream merge tangent consistent with approach direction
-      const approachDot = (confX - plungeX) * confDirX + (confZ - plungeZ) * confDirZ;
-      const mergeSign = approachDot >= 0 ? 1.0 : -1.0;
-
-      // Cubic Hermite curve: exits plunge pool along (-nx, -nz) -> merges smoothly tangent-aligned into trunk river!
-      const distToConf = clamp(Math.hypot(confX - plungeX, confZ - plungeZ), 120.0, 950.0);
-      const m0x = -nx * distToConf * 0.55;
-      const m0z = -nz * distToConf * 0.55;
-      const m1x = confDirX * mergeSign * distToConf * 0.45;
-      const m1z = confDirZ * mergeSign * distToConf * 0.45;
-      // Extend slightly into trunk river center so water sheets overlap seamlessly at the confluence!
-      const endX = confX + confDirX * mergeSign * 18.0;
-      const endZ = confZ + confDirZ * mergeSign * 18.0;
-
-      const steps = 10;
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const t2 = t * t;
-        const t3 = t2 * t;
-        const h00 = 2 * t3 - 3 * t2 + 1;
-        const h10 = t3 - 2 * t2 + t;
-        const h01 = -2 * t3 + 3 * t2;
-        const h11 = t3 - t2;
-        const px = h00 * plungeX + h10 * m0x + h01 * endX + h11 * m1x;
-        const pz = h00 * plungeZ + h10 * m0z + h01 * endZ + h11 * m1z;
-        const meander = Math.sin(t * Math.PI * 2.0 + h1 * 4.0) * 18.0 * Math.sin(t * Math.PI);
-        const perpX = -(endZ - plungeZ) / Math.max(distToConf, 1.0);
-        const perpZ = (endX - plungeX) / Math.max(distToConf, 1.0);
-        const rx = px + perpX * meander;
-        const rz = pz + perpZ * meander;
-        riverPts.push({ x: rx, z: rz });
+      const confLen = 170.0 + h1 * 230.0;
+      const startZ = plungeZ;
+      const confZ = plungeZ + confLen;
+      const off0 = plungeX - getTrunkRiverX(plungeZ, tBand);
+      const phase = h7 * 6.283;
+      const wobbleCycles = 1.4 + h3 * 1.3;
+      const confHalf = getTrunkBaseHalfW(confZ, tBand);
+      const startHalf = 4.6 + h5 * 2.6;
+      const steps = 40;
+      for (let i = 0; i <= steps + 1; i++) {
+        const t = Math.min(1.0, i / steps);
+        const pz = i <= steps ? startZ + (confZ - startZ) * t : confZ + 22.0;
+        // Smooth decay of the lateral offset (zero slope at both ends), modulated by meander wobble (always > 0 => sign preserved)
+        const decay = 1.0 - smoothstep(0.0, 1.0, t);
+        const wobble = 1.0 + 0.42 * Math.sin(t * 6.283 * wobbleCycles + phase) * Math.sin(Math.PI * Math.min(1.0, t * 1.15));
+        const off = i <= steps ? off0 * decay * wobble : 0.0;
+        // Short bulge so the stream first peels away from the cliff foot along the waterfall's outward direction
+        const exitK = i <= steps ? 16.0 * Math.sin(Math.PI * clamp(t / 0.4, 0.0, 1.0)) : 0.0;
+        const rx = getTrunkRiverX(pz, tBand) + off - nx * exitK;
+        // Width varies along the stream: narrow near the plunge pool, widening toward the confluence, plus pinch/pool noise
+        const grow = smoothstep(0.0, 1.0, t);
+        const vary = 0.72 + 0.56 * fbm2(t * 5.5 + h2 * 9.0, h6 * 7.0, 2, _seedInt + 421);
+        const rw = mix(startHalf, Math.max(confHalf * 0.82, startHalf + 2.0), grow) * vary;
+        const rz = pz - nz * exitK;
+        riverPts.push({ x: rx, z: rz, w: rw });
         // Terminate tributary cleanly at the lake shore so it never crosses a glacial lake
         sampleLake(rx, rz, _wfLakeTmp);
         if (_wfLakeTmp.lake && _wfLakeTmp.shoreMeters > 4.0) {
@@ -830,7 +958,7 @@ export function getCellFeatures(cx, cz) {
     if (p.z < riverMinZ) riverMinZ = p.z;
     if (p.z > riverMaxZ) riverMaxZ = p.z;
   }
-  const riverPad = 64.0;
+  const riverPad = 120.0;
   riverMinX -= riverPad;
   riverMaxX += riverPad;
   riverMinZ -= riverPad;
@@ -1133,7 +1261,7 @@ export function getCellFeatures(cx, cz) {
 
     // Place a weathered timber footbridge if the river passes within walkable distance of the village
     if (riverPts.length >= 4) {
-      const midIdx = Math.min(4, riverPts.length - 2);
+      const midIdx = Math.min(Math.floor(riverPts.length * 0.4), riverPts.length - 2);
       const ra = riverPts[midIdx];
       const rb = riverPts[midIdx + 1];
       const mx = (ra.x + rb.x) * 0.5;
@@ -1143,7 +1271,7 @@ export function getCellFeatures(cx, cz) {
       // Span perpendicular (across) the river channel rather than along its flow tangent
       const crossYaw = Math.atan2(-rtz, rtx);
       if (!isWetInLake(mx, mz, 14.0)) {
-        bridges.push({ x: mx, z: mz, yaw: crossYaw, span: 28.0 });
+        bridges.push({ x: mx, z: mz, yaw: crossYaw, span: Math.max(28.0, (ra.w + rb.w) * 1.45 + 10.0) });
       }
     }
 
@@ -1223,6 +1351,532 @@ export function getCellFeatures(cx, cz) {
   };
   _cellCache.set(key, feat);
   return feat;
+}
+
+// ============================================================================
+// UNIFIED PROCEDURAL CAVES: SUBTERRANEAN RIVER TUNNELS + NATURAL TERRAIN CAVES
+// ============================================================================
+
+const RIVER_CAVE_BLOCK = 3200.0;
+const RIVER_CAVE_PAD = 1920.0;
+const RIVER_CAVE_SLICE = 8.0;
+const RIVER_PORTAL_RX = 11.8;
+const RIVER_PORTAL_RY = 9.0;
+
+const _rcLakeTmp = { lake: null, shoreMeters: -9999, bedDepth: 0, waterY: 16, shoreGrade: 60, isletBoost: 0 };
+
+/**
+ * Evaluate canonical river-cave cross-section (walkable side ledges + shallow wading river channel).
+ */
+export function evalRiverCaveProfile(z, bandIdx, latOffset, waterY, dIntoSpan = 20.0) {
+  const portalLock = smoothstep(2.0, 18.0, dIntoSpan);
+  const rxVar = (fbm2(z * 0.024 + bandIdx * 3.7, 4.3, 2, _seedInt + 1601) - 0.5) * 2.4;
+  const ryVar = (fbm2(z * 0.021 - bandIdx * 2.9, 8.7, 2, _seedInt + 1607) - 0.5) * 2.6;
+  const rx = RIVER_PORTAL_RX + rxVar * portalLock;
+  const ry = RIVER_PORTAL_RY + ryVar * portalLock;
+
+  const absLat = Math.abs(latOffset);
+  const chanHalf = 8.1;
+  let floorY;
+  if (absLat <= chanHalf) {
+    const u = absLat / chanHalf;
+    floorY = mix(waterY - 0.86, waterY + 0.05, u * u);
+  } else {
+    const ledgeU = clamp((absLat - chanHalf) / Math.max(rx - chanHalf, 1.0), 0.0, 1.0);
+    floorY = waterY + 0.05 + 0.60 * smoothstep(0.0, 1.0, ledgeU);
+  }
+  const archU = clamp(absLat / rx, 0.0, 0.998);
+  const ceilingY = waterY + ry * Math.sqrt(Math.max(0.0, 1.0 - archU * archU));
+  return { rx, ry, chanHalf, floorY, ceilingY };
+}
+
+function getRiverCavesInBlock(bandIdx, blockIdx) {
+  const key = `${bandIdx},${blockIdx}`;
+  const cached = _riverCaveBlockCache.get(key);
+  if (cached) return cached;
+
+  const bStart = blockIdx * RIVER_CAVE_BLOCK;
+  const bEnd = bStart + RIVER_CAVE_BLOCK;
+  const ziStart = Math.floor((bStart - RIVER_CAVE_PAD) / RIVER_CAVE_SLICE);
+  const ziEnd = Math.ceil((bEnd + RIVER_CAVE_PAD) / RIVER_CAVE_SLICE);
+
+  const rawSpans = [];
+  let inSpan = false;
+  let s0 = 0;
+  let maxOver = 0;
+
+  for (let zi = ziStart; zi <= ziEnd; zi++) {
+    const z = zi * RIVER_CAVE_SLICE;
+    const over = getTrunkCenterOverburden(z, bandIdx);
+    if (over >= 16.2) {
+      if (!inSpan) {
+        inSpan = true;
+        s0 = zi;
+        maxOver = over;
+      } else if (over > maxOver) {
+        maxOver = over;
+      }
+    } else if (inSpan) {
+      inSpan = false;
+      rawSpans.push({ zi0: s0, zi1: zi - 1, maxOver });
+    }
+  }
+  if (inSpan) rawSpans.push({ zi0: s0, zi1: ziEnd, maxOver });
+
+  // Merge spans separated by <= 32m so narrow saddle dips never create awkward thin bridges
+  const merged = [];
+  for (let i = 0; i < rawSpans.length; i++) {
+    const cur = rawSpans[i];
+    if (merged.length > 0 && cur.zi0 - merged[merged.length - 1].zi1 <= 4) {
+      const prev = merged[merged.length - 1];
+      prev.zi1 = cur.zi1;
+      prev.maxOver = Math.max(prev.maxOver, cur.maxOver);
+    } else {
+      merged.push({ zi0: cur.zi0, zi1: cur.zi1, maxOver: cur.maxOver });
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < merged.length; i++) {
+    const sp = merged[i];
+    const z0 = sp.zi0 * RIVER_CAVE_SLICE;
+    const z1 = sp.zi1 * RIVER_CAVE_SLICE;
+    if (z1 - z0 < 32.0 || sp.maxOver < 20.5) continue;
+
+    const midZ = 0.5 * (z0 + z1);
+    if (Math.floor(midZ / RIVER_CAVE_BLOCK) !== blockIdx) continue;
+
+    const rx0 = getTrunkRiverX(z0, bandIdx);
+    const rx1 = getTrunkRiverX(z1, bandIdx);
+    sampleLake(rx0, z0, _rcLakeTmp);
+    if (_rcLakeTmp.lake && _rcLakeTmp.shoreMeters > -40.0) continue;
+    sampleLake(rx1, z1, _rcLakeTmp);
+    if (_rcLakeTmp.lake && _rcLakeTmp.shoreMeters > -40.0) continue;
+
+    const s0Slope = (getTrunkRiverX(z0 + 4.0, bandIdx) - getTrunkRiverX(z0 - 4.0, bandIdx)) * 0.125;
+    const inv0 = 1.0 / Math.hypot(1.0, s0Slope);
+    const s1Slope = (getTrunkRiverX(z1 + 4.0, bandIdx) - getTrunkRiverX(z1 - 4.0, bandIdx)) * 0.125;
+    const inv1 = 1.0 / Math.hypot(1.0, s1Slope);
+
+    const wY0 = getTrunkWaterYAt(rx0, z0);
+    const wY1 = getTrunkWaterYAt(rx1, z1);
+
+    out.push({
+      id: `rc_${bandIdx}_${sp.zi0}`,
+      kind: 'river',
+      bandIdx,
+      z0,
+      z1,
+      length: z1 - z0,
+      archRx: RIVER_PORTAL_RX,
+      archRy: RIVER_PORTAL_RY,
+      portals: [
+        {
+          x: rx0, y: wY0, z: z0,
+          inX: s0Slope * inv0, inZ: inv0,
+          rx: RIVER_PORTAL_RX, ry: RIVER_PORTAL_RY,
+          isRiver: true
+        },
+        {
+          x: rx1, y: wY1, z: z1,
+          inX: -s1Slope * inv1, inZ: -inv1,
+          rx: RIVER_PORTAL_RX, ry: RIVER_PORTAL_RY,
+          isRiver: true
+        }
+      ]
+    });
+  }
+
+  if (_riverCaveBlockCache.size > 2048) _riverCaveBlockCache.clear();
+  _riverCaveBlockCache.set(key, out);
+  return out;
+}
+
+/** Return all canonical river caves on `bandIdx` overlapping `[zMin, zMax]`. */
+export function getRiverCavesInZRange(bandIdx, zMin, zMax) {
+  const b0 = Math.floor((zMin - RIVER_CAVE_PAD) / RIVER_CAVE_BLOCK);
+  const b1 = Math.floor((zMax + RIVER_CAVE_PAD) / RIVER_CAVE_BLOCK);
+  const res = [];
+  for (let b = b0; b <= b1; b++) {
+    const list = getRiverCavesInBlock(bandIdx, b);
+    for (let i = 0; i < list.length; i++) {
+      const rc = list[i];
+      if (rc.z1 >= zMin && rc.z0 <= zMax) res.push(rc);
+    }
+  }
+  return res;
+}
+
+/**
+ * Exact perpendicular signed distance into a canonical River Cave `rc` at world `(x, z)`.
+ * Near portals `z0` and `z1`, projects onto the true river-tangent portal plane `(inX, inZ)`
+ * so meandering river bends (up to 50 deg!) never skew the cliff headwall diagonally across the portal!
+ */
+export function evalRiverCaveIntoDist(rc, x, z) {
+  if (!rc) return -999.0;
+  const p0 = rc.portals[0];
+  const p1 = rc.portals[1];
+  const d0 = (x - p0.x) * p0.inX + (z - p0.z) * p0.inZ;
+  const d1 = (x - p1.x) * p1.inX + (z - p1.z) * p1.inZ;
+  if (z <= rc.z0 + 28.0 && d0 < d1) return d0;
+  if (z >= rc.z1 - 28.0 && d1 <= d0) return d1;
+  return Math.min(d0, d1, z - rc.z0, rc.z1 - z);
+}
+
+export function getNearestRiverCaveForBand(bandIdx, z) {
+  const b0 = Math.floor(z / RIVER_CAVE_BLOCK);
+  let best = null;
+  let bestDist = 1e9;
+  for (let db = -1; db <= 1; db++) {
+    const list = getRiverCavesInBlock(bandIdx, b0 + db);
+    for (let i = 0; i < list.length; i++) {
+      const rc = list[i];
+      if (z >= rc.z0 && z <= rc.z1) return rc;
+      const d = z < rc.z0 ? rc.z0 - z : z - rc.z1;
+      if (d < bestDist) {
+        bestDist = d;
+        best = rc;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Deterministic natural terrain caves (shallow cliff grottos, winding basalt lava tubes,
+ * and deep chambered subterranean caverns) for an 800m x 800m cell (cx, cz).
+ */
+export function getCellCaves(cx, cz) {
+  const key = `${cx},${cz}`;
+  const cached = _caveCellCache.get(key);
+  if (cached) return cached;
+
+  const f = getCellFeatures(cx, cz);
+  const ox = cx * CELL_SIZE;
+  const oz = cz * CELL_SIZE;
+  const isNearOrigin = Math.abs(cx) <= 1 && Math.abs(cz) <= 1;
+  const cellRoll = hash2i(cx * 13 + 5, cz * 17 - 3, _seedInt + 1701);
+  const targetCount = isNearOrigin ? 3 : (1 + Math.floor(cellRoll * 3.4)); // 1..4 natural caves per cell
+  const caves = [];
+  const volc = getVolcanoSpec();
+  const _cLakeTmp = { lake: null, shoreMeters: -9999, bedDepth: 0, waterY: 16, shoreGrade: 60, isletBoost: 0 };
+  const _cPolyTmp = { dist: 0, tx: 0, tz: 1, t: 0 };
+
+  for (let slot = 0; slot < 40 && caves.length < targetCount; slot++) {
+    const hA = hash2i(cx * 31 + slot, cz * 19 - slot * 3, _seedInt + 1709);
+    const hB = hash2i(cx * 23 - slot * 5, cz * 37 + slot, _seedInt + 1721);
+    const hC = hash2i(slot * 17 + cx, cz * 29 + slot * 7, _seedInt + 1733);
+    const hD = hash2i(slot * 11 - cz, cx * 41 + slot * 13, _seedInt + 1741);
+    const hE = hash2i(cx + slot * 23, cz - slot * 19, _seedInt + 1747);
+
+    let px, pz;
+    if (f.hasEscarpment && slot < 12) {
+      // Target the natural stepped basalt escarpment toe / lower cliff face
+      const along = (hA - 0.5) * 620.0;
+      const baseX = f.centerX + f.tx * along;
+      const baseZ = f.centerZ + f.tz * along;
+      const curveOff = sampleEscarpmentCurve(baseX, baseZ, _seedInt);
+      const toeShift = -14.0 + hB * 20.0;
+      px = baseX + f.nx * (toeShift - curveOff);
+      pz = baseZ + f.nz * (toeShift - curveOff);
+    } else {
+      // Sample natural highland massifs, ridges, volcano outer flanks & plateau rims
+      px = ox + (hA - 0.5) * 670.0;
+      pz = oz + (hB - 0.5) * 670.0;
+    }
+
+    // Keep portal safely inside cell interior (60m margin => adjacent cells never collide >= 120m!)
+    if (Math.abs(px - ox) > CELL_SIZE * 0.5 - 60.0 || Math.abs(pz - oz) > CELL_SIZE * 0.5 - 60.0) continue;
+
+    // Spacing between cave mouths in the same cell
+    let tooClose = false;
+    for (let ci = 0; ci < caves.length; ci++) {
+      if (Math.hypot(px - caves[ci].px, pz - caves[ci].pz) < 115.0) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    // Measure local macro uphill gradient -> cave bores naturally straight into the rising cliff/hillside!
+    const gStep = 9.0;
+    let hE1 = sampleMacroHeight(px + gStep, pz);
+    let hW1 = sampleMacroHeight(px - gStep, pz);
+    let hN1 = sampleMacroHeight(px, pz + gStep);
+    let hS1 = sampleMacroHeight(px, pz - gStep);
+    let gx = (hE1 - hW1) / (2.0 * gStep);
+    let gz = (hN1 - hS1) / (2.0 * gStep);
+    let gradMag = Math.hypot(gx, gz);
+    if (gradMag < 0.25) continue;
+
+    let inX = gx / gradMag;
+    let inZ = gz / gradMag;
+
+    // Walk downhill along (-inX, -inZ) so the cave portal snaps naturally to the CONCAVE CLIFF TOE
+    // where the walkable valley floor meets the rising cliff wall (never perched halfway up a steep slope!)
+    for (let step = 0; step < 12; step++) {
+      const hCur = sampleMacroHeight(px, pz);
+      const hDown = sampleMacroHeight(px - inX * 10.0, pz - inZ * 10.0);
+      const hUp = sampleMacroHeight(px + inX * 16.0, pz + inZ * 16.0);
+      if (hCur - hDown <= 2.4 || hUp - hCur < 8.5) break;
+      px -= inX * 5.0;
+      pz -= inZ * 5.0;
+    }
+
+    if (Math.abs(px - ox) > CELL_SIZE * 0.5 - 60.0 || Math.abs(pz - oz) > CELL_SIZE * 0.5 - 60.0) continue;
+    for (let ci = 0; ci < caves.length; ci++) {
+      if (Math.hypot(px - caves[ci].px, pz - caves[ci].pz) < 115.0) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    // Re-align inward axis with the rising cliff face right ahead of the toe
+    hE1 = sampleMacroHeight(px + inX * 6.0 + gStep, pz + inZ * 6.0);
+    hW1 = sampleMacroHeight(px + inX * 6.0 - gStep, pz + inZ * 6.0);
+    hN1 = sampleMacroHeight(px + inX * 6.0, pz + inZ * 6.0 + gStep);
+    hS1 = sampleMacroHeight(px + inX * 6.0, pz + inZ * 6.0 - gStep);
+    gx = (hE1 - hW1) / (2.0 * gStep);
+    gz = (hN1 - hS1) / (2.0 * gStep);
+    gradMag = Math.hypot(gx, gz);
+    if (gradMag < 0.24) continue;
+    inX = gx / gradMag;
+    inZ = gz / gradMag;
+
+    const floorY0 = sampleMacroHeight(px - inX * 3.5, pz - inZ * 3.5);
+    const hValleyFront = sampleMacroHeight(px - inX * 14.0, pz - inZ * 14.0);
+    // Ensure slope in front is naturally walkable (no sheer drop-off cliff below the cave mouth!)
+    if (floorY0 - hValleyFront > 7.4 || hValleyFront - floorY0 > 3.2) continue;
+
+    // Hydrological & landmark clearances
+    sampleLake(px, pz, _cLakeTmp);
+    if (_cLakeTmp.lake && (_cLakeTmp.shoreMeters > -28.0 || floorY0 < _cLakeTmp.waterY + 2.6)) continue;
+    sampleLake(px - inX * 16.0, pz - inZ * 16.0, _cLakeTmp);
+    if (_cLakeTmp.lake && _cLakeTmp.shoreMeters > -18.0) continue;
+
+    if (getNearestTrunkDist(px, pz) < 44.0) continue;
+    if (getNearestTrunkDist(px - inX * 14.0, pz - inZ * 14.0) < 34.0) continue;
+    if (f.riverPts && f.riverPts.length >= 2) {
+      distToPolyline2D(px, pz, f.riverPts, _cPolyTmp);
+      if (_cPolyTmp.dist < 30.0) continue;
+    }
+    if (f.waterfall && Math.hypot(px - f.waterfall.x, pz - f.waterfall.z) < 48.0) continue;
+    if (f.village) {
+      if (Math.hypot(px - f.village.x, pz - f.village.z) < 92.0) continue;
+      let hitBld = false;
+      for (let bi = 0; bi < f.village.buildings.length; bi++) {
+        if (Math.hypot(px - f.village.buildings[bi].x, pz - f.village.buildings[bi].z) < 34.0) {
+          hitBld = true;
+          break;
+        }
+      }
+      if (hitBld) continue;
+    }
+    let hitLandmark = false;
+    for (let oi = 0; oi < f.outposts.length; oi++) {
+      if (Math.hypot(px - f.outposts[oi].x, pz - f.outposts[oi].z) < 58.0) hitLandmark = true;
+    }
+    for (let hi = 0; hi < f.hotSprings.length; hi++) {
+      if (Math.hypot(px - f.hotSprings[hi].x, pz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 32.0) hitLandmark = true;
+    }
+    if (hitLandmark) continue;
+    if (Math.hypot(px - volc.x, pz - volc.z) < volc.craterR * 2.3) continue;
+
+    // Choose varied natural size & depth class (shallow grotto, medium lava tube, or deep cavern)
+    const tierPick = (caves.length === 0 && isNearOrigin)
+      ? (0.45 + hC * 0.54) // Guarantee a medium/large impressive cave first near spawn
+      : ((hC * 0.68 + (caves.length * 0.37)) % 1.0);
+
+    let sizeClass, rx0, ry0, targetLen;
+    if (tierPick < 0.34) {
+      sizeClass = 'small';
+      rx0 = 2.9 + hD * 1.5;      // 5.8m..8.8m wide grotto
+      ry0 = 2.7 + hE * 1.1;      // 2.7m..3.8m tall
+      targetLen = 15.0 + hC * 15.0; // 15m..30m deep
+    } else if (tierPick < 0.74) {
+      sizeClass = 'medium';
+      rx0 = 4.5 + hD * 2.2;      // 9.0m..13.4m wide lava tube
+      ry0 = 3.8 + hE * 1.8;      // 3.8m..5.6m tall
+      targetLen = 36.0 + hC * 42.0; // 36m..78m deep
+    } else {
+      sizeClass = 'large';
+      rx0 = 6.8 + hD * 3.4;      // 13.6m..20.4m wide volcanic cavern
+      ry0 = 5.5 + hE * 3.3;      // 5.5m..8.8m tall
+      targetLen = 82.0 + hC * 82.0; // 82m..164m deep
+    }
+
+    // Verify natural rock mass rises steeply right behind the cliff toe so no boxy artificial mound is ever needed!
+    const hCheck12 = sampleMacroHeight(px + inX * 12.0, pz + inZ * 12.0);
+    const hCheck24 = sampleMacroHeight(px + inX * Math.min(24.0, targetLen), pz + inZ * Math.min(24.0, targetLen));
+    const availH = Math.min(hCheck12 + 1.8, hCheck24 - 1.5) - floorY0 - 2.8;
+    if (availH < 2.6) continue;
+    if (ry0 > availH) {
+      const shrink = clamp(availH / ry0, 0.45, 1.0);
+      ry0 = Math.max(2.6, ry0 * shrink);
+      rx0 = Math.max(2.8, rx0 * mix(0.65, 1.0, shrink));
+      if (ry0 < 3.8) sizeClass = 'small';
+      else if (ry0 < 5.4) sizeClass = 'medium';
+    }
+
+    // March curved 3D cave spine into the mountain, verifying solid rock overburden at every step!
+    const ds = 3.5;
+    const maxSteps = Math.ceil(targetLen / ds);
+    const yaw0 = Math.atan2(inX, inZ);
+    const turnSign = hA > 0.5 ? 1.0 : -1.0;
+    const turnAmp = (sizeClass === 'small' ? 0.24 : sizeClass === 'medium' ? 0.52 : 0.68) * turnSign;
+    const turnFreq = 0.032 + hB * 0.026;
+    const floorGrade = (hE - 0.56) * 0.085; // Slight natural descent or climb (-0.048..+0.037)
+
+    const rawNodes = [];
+    let curX = px;
+    let curZ = pz;
+
+    for (let k = 0; k <= maxSteps; k++) {
+      const s = k * ds;
+      const bendGate = smoothstep(7.0, 24.0, s);
+      const meander = Math.sin(s * turnFreq + hD * 5.1) * turnAmp
+        + (fbm2(s * 0.026 + hA * 11.0, hB * 7.3, 2, _seedInt + 1759) - 0.5) * 0.48 * bendGate;
+      const yaw = yaw0 + meander * bendGate;
+      const tx = Math.sin(yaw);
+      const tz = Math.cos(yaw);
+      const nx = -tz;
+      const nz = tx;
+
+      const sGrade = Math.max(0.0, s - 5.5);
+      const floorUndul = (fbm2(s * 0.055 + hC * 8.0, hD * 4.0, 2, _seedInt + 1777) - 0.5) * 0.62 * smoothstep(4.0, 14.0, s);
+      const nodeFloorY = floorY0 + sGrade * floorGrade + floorUndul;
+
+      const swellN = fbm2(s * 0.042 + hE * 6.0, hA * 5.0, 2, _seedInt + 1783);
+      const wScale = 1.0 + (swellN - 0.46) * 0.44 * smoothstep(5.0, 18.0, s);
+      const hScale = 1.0 + (swellN - 0.44) * 0.36 * smoothstep(5.0, 18.0, s);
+      const nodeRx = rx0 * clamp(wScale, 0.76, 1.38);
+      const nodeRy = ry0 * clamp(hScale, 0.80, 1.34);
+
+      if (k >= 3) {
+        const mCenter = sampleMacroHeight(curX, curZ);
+        const mLeft = sampleMacroHeight(curX - nx * (nodeRx + 1.8), curZ - nz * (nodeRx + 1.8));
+        const mRight = sampleMacroHeight(curX + nx * (nodeRx + 1.8), curZ + nz * (nodeRx + 1.8));
+        const minRockRoof = Math.min(mCenter, mLeft, mRight);
+        if (minRockRoof < nodeFloorY + nodeRy + 3.0) break;
+        if (getNearestTrunkDist(curX, curZ) < nodeRx + 20.0) break;
+        sampleLake(curX, curZ, _cLakeTmp);
+        if (_cLakeTmp.lake && (_cLakeTmp.shoreMeters > -20.0 || nodeFloorY < _cLakeTmp.waterY + 1.5)) break;
+      }
+
+      rawNodes.push({
+        s,
+        x: curX,
+        z: curZ,
+        tx,
+        tz,
+        nx,
+        nz,
+        floorY: nodeFloorY,
+        rx: nodeRx,
+        ry: nodeRy
+      });
+
+      curX += tx * ds;
+      curZ += tz * ds;
+    }
+
+    if (rawNodes.length < 5) continue; // Minimum ~14m real cave depth
+
+    const finalLen = rawNodes[rawNodes.length - 1].s;
+    const hasPool = sizeClass !== 'small' && finalLen >= 38.0 && hB > 0.58;
+    let poolWaterY = -1e6;
+
+    // Sculpt terminal sanctuary chamber expansion + smooth rounded closed rock dome at s -> finalLen
+    let minX = px - 28.0, maxX = px + 28.0, minZ = pz - 28.0, maxZ = pz + 28.0;
+    for (let k = 0; k < rawNodes.length; k++) {
+      const nd = rawNodes[k];
+      const u = nd.s / finalLen;
+      // Swell into a natural inner chamber at u in [0.64, 0.88], then close into a rounded dome over final 6.5m
+      const chamberBell = Math.sin(clamp((u - 0.52) / 0.42, 0.0, 1.0) * Math.PI);
+      const chamberBoost = sizeClass === 'small' ? 0.14 : (sizeClass === 'medium' ? 0.28 : 0.36);
+      nd.rx *= (1.0 + chamberBell * chamberBoost);
+      nd.ry *= (1.0 + chamberBell * chamberBoost * 0.82);
+
+      // Portal mouth subtle natural bell flare
+      const mouthFlare = (1.0 - smoothstep(0.0, 5.5, nd.s)) * 0.06;
+      nd.rx = mix(nd.rx, rx0 * (1.0 + mouthFlare), 1.0 - smoothstep(0.0, 6.0, nd.s));
+      nd.ry = mix(nd.ry, ry0 * (1.0 + mouthFlare * 0.7), 1.0 - smoothstep(0.0, 6.0, nd.s));
+
+      // Subterranean shallow mineral pool in back chamber (walkable ankle/shin depth ~0.38m)
+      if (hasPool && u > 0.62 && u < 0.94) {
+        const poolMask = Math.sin(((u - 0.62) / 0.32) * Math.PI);
+        nd.floorY -= poolMask * 0.46;
+      }
+
+      const pad = nd.rx + 24.0;
+      if (nd.x - pad < minX) minX = nd.x - pad;
+      if (nd.x + pad > maxX) maxX = nd.x + pad;
+      if (nd.z - pad < minZ) minZ = nd.z - pad;
+      if (nd.z + pad > maxZ) maxZ = nd.z + pad;
+    }
+
+    if (hasPool) {
+      let minPoolFloor = 1e9;
+      for (let k = Math.floor(rawNodes.length * 0.64); k < rawNodes.length - 1; k++) {
+        if (rawNodes[k].floorY < minPoolFloor) minPoolFloor = rawNodes[k].floorY;
+      }
+      if (minPoolFloor < 1e8) poolWaterY = minPoolFloor + 0.38;
+    }
+
+    caves.push({
+      id: `lc_${cx}_${cz}_${caves.length}`,
+      kind: 'land',
+      sizeClass,
+      px,
+      pz,
+      floorY0,
+      inX,
+      inZ,
+      latX: -inZ,
+      latZ: inX,
+      rx0,
+      ry0,
+      length: finalLen,
+      ds,
+      nodes: rawNodes,
+      hasPool,
+      poolWaterY,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      portal: {
+        x: px,
+        y: floorY0,
+        z: pz,
+        inX,
+        inZ,
+        rx: rx0,
+        ry: ry0,
+        isRiver: false
+      }
+    });
+  }
+
+  _caveCellCache.set(key, caves);
+  return caves;
+}
+
+function getNeighborCaves(cx, cz) {
+  const k = ((cx + 4096) << 13) | (cz + 4096);
+  let arr = _caveNeighCache.get(k);
+  if (arr) return arr;
+  arr = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const list = getCellCaves(cx + dx, cz + dz);
+      for (let i = 0; i < list.length; i++) arr.push(list[i]);
+    }
+  }
+  if (_caveNeighCache.size > 2048) _caveNeighCache.clear();
+  _caveNeighCache.set(k, arr);
+  return arr;
 }
 
 /**
@@ -1434,8 +2088,11 @@ export function sampleWorld(x, z, out = null) {
       if (f.hasRiver && f.riverPts.length >= 2) {
         if (x >= f.riverMinX && x <= f.riverMaxX && z >= f.riverMinZ && z <= f.riverMaxZ) {
           distToPolyline2D(x, z, f.riverPts, _polyTmp);
-          const rJit = (fbm2(x * 0.08, z * 0.08, 2, _seedInt + 409) - 0.5) * 2.8;
-          const halfW = mix(6.8, 11.4, _polyTmp.t) + rJit;
+          const rJit = (fbm2(x * 0.08, z * 0.08, 2, _seedInt + 409) - 0.5) * 1.6;
+          // Interpolate the per-point varying channel half-width along the stream (shared with the water mesh)
+          const wf = clamp(_polyTmp.t, 0, 1) * (f.riverPts.length - 1);
+          const wi = Math.min(f.riverPts.length - 2, Math.floor(wf));
+          const halfW = mix(f.riverPts[wi].w, f.riverPts[wi + 1].w, wf - wi) + rJit;
           if (_polyTmp.dist < halfW * 4.6) {
             const bankF = 1.0 - smoothstep(halfW * 0.55, halfW * 1.48, _polyTmp.dist);
             const valleyF = 1.0 - smootherstep(halfW * 0.85, halfW * 4.4, _polyTmp.dist);
@@ -1490,8 +2147,7 @@ export function sampleWorld(x, z, out = null) {
     }
 
   // 2b. Continuous Infinite Glacial Trunk River: Open Valley River OR Subterranean Mountain Cave Tunnel!
-  // When a mountain rises >10m above the river, STOP slicing the mountain in half — leave the mountain & snow cap
-  // 100% intact overhead while the river flows into a real 3D sculpted vaulted volcanic cave tunnel beneath it!
+  // Uses canonical pre-validated river cave spans so mountains stay 100% intact overhead while short hills carve clean gorges!
   const tBand = Math.round(x / TRUNK_SPACING);
   const trunkCenterX = getTrunkRiverX(z, tBand);
   const rawDx = x - trunkCenterX;
@@ -1499,22 +2155,25 @@ export function sampleWorld(x, z, out = null) {
   let caveSignedD = 99.0;
   let caveWaterY = 16.0;
   let caveOverburden = 0.0;
+  let caveApronSuppress = 0.0;
 
-  if (roughDx < 130.0) {
+  if (roughDx < 170.0) {
     const dxdz = (getTrunkRiverX(z + 4.0, tBand) - getTrunkRiverX(z - 4.0, tBand)) * 0.125;
     const invSlope = 1.0 / Math.hypot(1.0, dxdz);
     caveSignedD = rawDx * invSlope;
     const perpD = Math.abs(caveSignedD);
     const tWaterY = getTrunkWaterYAt(trunkCenterX, z);
     caveWaterY = tWaterY;
-    // Measure smooth mountain overburden DIRECTLY along the river centerline -> zero lateral bank/cliff spikes!
-    const overburden = getTrunkCenterOverburden(z, tBand);
-    caveOverburden = overburden;
 
-    // Smoothly taper surface carving over 9m..22m overburden so mountain slopes blend softly into river banks
-    const openCarve = 1.0 - smootherstep(9.0, 22.0, overburden);
+    const rc = getNearestRiverCaveForBand(tBand, z);
+    const dIntoCave = rc ? evalRiverCaveIntoDist(rc, x, z) : -999.0;
+    caveOverburden = dIntoCave > -12.0 ? Math.max(0.0, 16.5 + dIntoCave * 0.85) : 0.0;
+
+    // Keep open river channel 100% carved 3.8m past the portal plane (> 3.33m LOD0 grid step!) so NO triangle ever jumps early!
+    const openCarve = rc ? (1.0 - smootherstep(3.8, 9.6, dIntoCave)) : 1.0;
     const tJit = (fbm2(x * 0.065, z * 0.065, 2, _seedInt + 467) - 0.5) * 3.8;
-    const halfW = 12.2 + tJit;
+    const portalNarrow = smoothstep(-24.0, -1.0, dIntoCave);
+    const halfW = mix(getTrunkBaseHalfW(z, tBand), 7.6, portalNarrow) + tJit * 0.6 * openCarve * (1.0 - portalNarrow * 0.85);
 
     if (openCarve > 0.001 && perpD < halfW * 5.2) {
       const bankF = (1.0 - smoothstep(halfW * 0.55, halfW * 1.48, perpD)) * openCarve;
@@ -1529,7 +2188,7 @@ export function sampleWorld(x, z, out = null) {
         h = mix(h, bedProf, bankF * 0.99);
 
         const braid = smoothstep(0.56, 0.80, fbm2(x * 0.095 + 3.7, z * 0.078 - 1.9, 3, _seedInt + 479));
-        const bar = braid * (1.0 - chanC * 0.56);
+        const bar = braid * (1.0 - chanC * 0.56) * (1.0 - portalNarrow * 0.92);
         h += bar * 0.94 * openCarve;
 
         const d = clamp((chanC * 1.55 + bankF * 0.32 - bar * 0.95) * 1.12, 0, 1.95);
@@ -1541,11 +2200,90 @@ export function sampleWorld(x, z, out = null) {
         }
       }
     }
-    if (overburden > 14.0 && perpD < 25.0) {
-      // Darken cliff rock naturally around the cave mouth rim so the basalt portal blends seamlessly into the mountain!
-      const rimMask = (1.0 - smoothstep(10.0, 24.0, perpD)) * smoothstep(14.0, 17.5, overburden) * (1.0 - smoothstep(20.0, 46.0, overburden));
-      cliffInfluence = Math.max(cliffInfluence, rimMask * 0.92);
+
+    if (rc && dIntoCave > -16.0 && perpD < rc.archRx + 14.0) {
+      // Grade riverbanks across the full 11.8m portal width down to the exact cave ledge floorY across [-14m, +4.0m]
+      // so cutting at sAx = +0.32m NEVER slices open a raised bank cross-section!
+      if (dIntoCave < 5.0) {
+        const ledgeS = smoothstep(-15.5, -2.5, dIntoCave) * (1.0 - smootherstep(3.8, 5.0, dIntoCave));
+        const ledgeLat = 1.0 - smootherstep(rc.archRx * 1.02, rc.archRx + 6.5, perpD);
+        const ledgeW = ledgeS * ledgeLat;
+        if (ledgeW > 0.001) {
+          const prof = evalRiverCaveProfile(z, tBand, perpD, tWaterY, 0.0);
+          const targetLedgeY = prof.floorY - 0.04;
+          if (h > targetLedgeY) {
+            h = mix(h, targetLedgeY, ledgeW);
+          }
+          talusScree = Math.max(talusScree, ledgeW * 0.92);
+          caveApronSuppress = Math.max(caveApronSuppress, ledgeW);
+        }
+      }
+
+      // Domed craggy basalt rockhead directly over the arch (starts at +4.0m so zero grid triangle rises before sAx=0.32!)
+      if (dIntoCave > 3.8) {
+        const browRise = smootherstep(4.0, 9.2, dIntoCave) * (1.0 - smoothstep(24.0, 40.0, dIntoCave));
+        const archDomed = Math.sqrt(Math.max(0.0, 1.0 - Math.pow(perpD / (rc.archRx * 1.28), 2.0)));
+        if (archDomed > 0.001 && browRise > 0.001) {
+          const cragTop = (ridged2(x * 0.08, z * 0.08, 2, _seedInt + 1831) - 0.4) * 2.2;
+          const minHeadwallY = tWaterY + (rc.archRy + 3.4 + cragTop) * archDomed;
+          if (h < minHeadwallY) {
+            h = mix(h, minHeadwallY, browRise);
+          }
+        }
+      }
+      const rimMask = (1.0 - smoothstep(rc.archRx * 0.90, rc.archRx + 12.0, perpD))
+        * smoothstep(-4.0, 2.2, dIntoCave) * (1.0 - smoothstep(16.0, 36.0, dIntoCave));
+      cliffInfluence = Math.max(cliffInfluence, rimMask * 0.98);
     }
+  }
+
+  // 2b-ii. Natural Random Terrain Caves: Carve-Only Cliff-Toe Recess + Domed Basalt Headwall!
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let ci = 0; ci < nearCaves.length; ci++) {
+    const lc = nearCaves[ci];
+    if (x < lc.minX || x > lc.maxX || z < lc.minZ || z > lc.maxZ) continue;
+    const dxC = x - lc.px;
+    const dzC = z - lc.pz;
+    const sP = dxC * lc.inX + dzC * lc.inZ;
+    if (sP < -18.0 || sP > 20.0) continue;
+    const latP = Math.abs(dxC * lc.latX + dzC * lc.latZ);
+    const maxW = lc.rx0 * 1.9 + 6.5;
+    if (latP > maxW) continue;
+
+    // Carve-only recess extending 3.8m past the portal plane (> 3.33m grid step!) so headwall rises strictly inside cutout!
+    if (sP < 4.8) {
+      const sIn = smoothstep(-16.5, -2.5, sP) * (1.0 - smootherstep(3.6, 4.8, sP));
+      const lIn = 1.0 - smootherstep(lc.rx0 * 1.04, lc.rx0 * 1.75 + 4.0, latP);
+      const apronW = sIn * lIn;
+      if (apronW > 0.001) {
+        const targetRecessY = lc.floorY0 - 0.04;
+        const mouthLock = smoothstep(-4.0, -0.2, sP) * (1.0 - smoothstep(lc.rx0 * 0.95, lc.rx0 * 1.25, latP));
+        const carvedTarget = mix(Math.min(h, targetRecessY), targetRecessY, mouthLock * 0.85);
+        h = mix(h, carvedTarget, apronW * 0.98);
+        caveApronSuppress = Math.max(caveApronSuppress, apronW);
+        talusScree = Math.max(talusScree, apronW * 0.72 * smoothstep(-10.0, -1.0, sP));
+      }
+      const trailM = smoothstep(-15.0, -2.0, sP) * (1.0 - smoothstep(0.1, 1.5, sP))
+        * (1.0 - smoothstep(lc.rx0 * 0.28, lc.rx0 * 0.72, latP));
+      pathMask = Math.max(pathMask, trailM * 0.72);
+    }
+
+    // Domed craggy basalt rockhead directly above the arch (starts cleanly behind sP = 3.8m!)
+    if (sP > 3.8) {
+      const browRise = smootherstep(4.0, 8.6, sP) * (1.0 - smoothstep(14.0, 21.5, sP));
+      const archDomed = Math.sqrt(Math.max(0.0, 1.0 - Math.pow(latP / (lc.rx0 * 1.30), 2.0)));
+      if (archDomed > 0.001 && browRise > 0.001) {
+        const cragTop = (ridged2(x * 0.09, z * 0.09, 2, _seedInt + 1847) - 0.4) * 1.8;
+        const minBrowH = lc.floorY0 + (lc.ry0 + 2.6 + cragTop) * archDomed;
+        if (h < minBrowH) {
+          h = mix(h, minBrowH, browRise);
+        }
+      }
+    }
+
+    const mouthCliff = smoothstep(-2.5, 1.2, sP) * (1.0 - smoothstep(9.5, 18.0, sP))
+      * (1.0 - smoothstep(lc.rx0 * 0.95, lc.rx0 + 6.5, latP));
+    cliffInfluence = Math.max(cliffInfluence, mouthCliff * 0.98);
   }
 
   // Apply village/outpost gentle ground terrace flattening
@@ -1642,7 +2380,7 @@ export function sampleWorld(x, z, out = null) {
   const hMoss = h + (fbm2(x * 0.0075 + 2.1, z * 0.0075 - 4.7, 2, _seedInt + 953) - 0.5) * 48.0;
   const altitudeMoss = (1.0 - smoothstep(115, 205, hMoss)) * slopeSuppress;
   const lakeMossClear = 1.0 - smoothstep(-8.0, 0.5, lakeShoreDist);
-  const mossClear = altitudeMoss * (1.0 - riverMask) * lakeMossClear * (1.0 - pathMask * 0.88) * (1.0 - padFlatten * 0.92);
+  const mossClear = altitudeMoss * (1.0 - riverMask) * lakeMossClear * (1.0 - pathMask * 0.88) * (1.0 - padFlatten * 0.92) * (1.0 - caveApronSuppress * 0.98);
   h += (hummock * 1.02 + (macroHummock - 0.5) * 1.15) * mossClear;
 
   // 4. Natural Geologically Grounded Volcanic Gravel & Scree (strictly along riverbanks, lake shores, talus slopes & high ridges)
@@ -1720,27 +2458,568 @@ const _tmpSample = {
 };
 
 /**
- * Check if a world position (x, curY, z) is walking/looking inside a subterranean river cave tunnel under a mountain!
- * Allows seamless exploration through river caves while keeping mountain summits solid overhead.
+ * Return up to `maxCount` nearest cave portals (both river-cave mouths and natural terrain-cave mouths)
+ * within `maxRadius` meters of `(x, z)` for pixel-accurate GPU portal arch cutouts in `terrain.js`.
+ */
+export function getActiveCavePortalsNear(x, z, maxRadius = 2200.0, maxCount = 24) {
+  const candidates = [];
+  const maxR2 = maxRadius * maxRadius;
+
+  // 1. River cave portals across nearby trunk bands
+  const centerBand = Math.round(x / TRUNK_SPACING);
+  const bandSpan = Math.ceil(maxRadius / TRUNK_SPACING) + 1;
+  for (let db = -bandSpan; db <= bandSpan; db++) {
+    const band = centerBand + db;
+    const list = getRiverCavesInZRange(band, z - maxRadius, z + maxRadius);
+    for (let i = 0; i < list.length; i++) {
+      const rc = list[i];
+      for (let p = 0; p < rc.portals.length; p++) {
+        const pt = rc.portals[p];
+        const dx = pt.x - x;
+        const dz = pt.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= maxR2) {
+          candidates.push({ portal: pt, d2 });
+        }
+      }
+    }
+  }
+
+  // 2. Natural terrain cave portals across nearby 800m cells
+  const pcx = Math.round(x / CELL_SIZE);
+  const pcz = Math.round(z / CELL_SIZE);
+  const cellSpan = Math.ceil(maxRadius / CELL_SIZE);
+  for (let dz = -cellSpan; dz <= cellSpan; dz++) {
+    for (let dx = -cellSpan; dx <= cellSpan; dx++) {
+      const list = getCellCaves(pcx + dx, pcz + dz);
+      for (let i = 0; i < list.length; i++) {
+        const pt = list[i].portal;
+        const ddx = pt.x - x;
+        const ddz = pt.z - z;
+        const d2 = ddx * ddx + ddz * ddz;
+        if (d2 <= maxR2) {
+          candidates.push({ portal: pt, d2 });
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.d2 - b.d2);
+  const count = Math.min(maxCount, candidates.length);
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) out[i] = candidates[i].portal;
+  return out;
+}
+
+/**
+ * Project a 2D point `(x, z)` onto a natural land cave's curved 3D spine.
+ */
+function projectOntoLandCave(lc, x, z, out) {
+  const dx0 = x - lc.px;
+  const dz0 = z - lc.pz;
+  const sPortal = dx0 * lc.inX + dz0 * lc.inZ;
+  const latPortal = dx0 * lc.latX + dz0 * lc.latZ;
+
+  if (sPortal <= 0.0) {
+    out.s = sPortal;
+    out.lat = latPortal;
+    out.tx = lc.inX;
+    out.tz = lc.inZ;
+    out.nx = lc.latX;
+    out.nz = lc.latZ;
+    out.baseFloorY = lc.floorY0;
+    out.rawRx = lc.rx0;
+    out.rawRy = lc.ry0;
+    out.effRx = lc.rx0;
+    out.effRy = lc.ry0;
+    const latFrac = clamp(Math.abs(latPortal) / Math.max(lc.rx0, 0.5), 0.0, 1.0);
+    out.floorY = lc.floorY0 + 0.16 * Math.pow(latFrac, 2.2) * smoothstep(-3.0, 0.0, sPortal);
+    const archU = clamp(Math.abs(latPortal) / Math.max(lc.rx0, 0.4), 0.0, 0.998);
+    out.ceilingY = lc.floorY0 + lc.ry0 * Math.sqrt(Math.max(0.0, 1.0 - archU * archU));
+    return out;
+  }
+
+  const nodes = lc.nodes;
+  let bestD2 = 1e18;
+  let bestK = 0;
+  let bestT = 0.0;
+
+  for (let k = 0; k < nodes.length - 1; k++) {
+    const a = nodes[k];
+    const b = nodes[k + 1];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const len2 = abx * abx + abz * abz || 1.0;
+    let t = ((x - a.x) * abx + (z - a.z) * abz) / len2;
+    if (k === nodes.length - 2) t = Math.max(0.0, t);
+    else t = clamp(t, 0.0, 1.0);
+    const qx = a.x + abx * t;
+    const qz = a.z + abz * t;
+    const d2 = (x - qx) * (x - qx) + (z - qz) * (z - qz);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestK = k;
+      bestT = t;
+    }
+  }
+
+  const a = nodes[bestK];
+  const b = nodes[bestK + 1];
+  const tClamped = clamp(bestT, 0.0, 1.0);
+  let tx = mix(a.tx, b.tx, tClamped);
+  let tz = mix(a.tz, b.tz, tClamped);
+  const tLen = Math.hypot(tx, tz) || 1.0;
+  tx /= tLen;
+  tz /= tLen;
+  const nx = -tz;
+  const nz = tx;
+
+  const cx = a.x + (b.x - a.x) * bestT;
+  const cz = a.z + (b.z - a.z) * bestT;
+  const s = (bestK + bestT) * lc.ds;
+  const lat = (x - cx) * nx + (z - cz) * nz;
+  const baseFloorY = mix(a.floorY, b.floorY, tClamped);
+  const rawRx = mix(a.rx, b.rx, tClamped);
+  const rawRy = mix(a.ry, b.ry, tClamped);
+
+  const capLen = Math.min(6.5, lc.length * 0.28);
+  const capStart = lc.length - capLen;
+  let effRx = rawRx;
+  let effRy = rawRy;
+  if (s > capStart) {
+    const uCap = clamp((s - capStart) / Math.max(capLen, 0.5), 0.0, 1.0);
+    const dome = Math.sqrt(Math.max(0.0, 1.0 - uCap * uCap));
+    effRx = rawRx * dome;
+    effRy = rawRy * Math.sqrt(Math.max(0.02, 1.0 - uCap * uCap * 0.90));
+  }
+
+  const latFrac = clamp(Math.abs(lat) / Math.max(effRx, 0.4), 0.0, 1.0);
+  const floorY = baseFloorY + 0.22 * Math.pow(latFrac, 2.2);
+  const archU = clamp(Math.abs(lat) / Math.max(effRx, 0.35), 0.0, 0.998);
+  const ceilingY = baseFloorY + effRy * Math.sqrt(Math.max(0.0, 1.0 - archU * archU));
+
+  out.s = s;
+  out.lat = lat;
+  out.tx = tx;
+  out.tz = tz;
+  out.nx = nx;
+  out.nz = nz;
+  out.baseFloorY = baseFloorY;
+  out.rawRx = rawRx;
+  out.rawRy = rawRy;
+  out.effRx = effRx;
+  out.effRy = effRy;
+  out.floorY = floorY;
+  out.ceilingY = ceilingY;
+  return out;
+}
+
+const _projTmp = {
+  s: 0, lat: 0, tx: 0, tz: 1, nx: -1, nz: 0,
+  baseFloorY: 0, rawRx: 4, rawRy: 4, effRx: 4, effRy: 4, floorY: 0, ceilingY: 0
+};
+
+/**
+ * Fast per-vertex & per-prop cave metadata lookup at `(x, z)` for `terrain.js`:
+ * - `nearPortal`: 1.0 if within portal arch cutout radius (activates pixel-exact portal discard in shader)
+ * - `inApron`: true if in cave mouth or approach apron (suppresses boulders/spires/bushes blocking cave mouths)
+ * - `skirtCeilY`: max underlying cave ceiling height at `(x, z)` so 64m chunk skirts never hang inside caves!
+ */
+export function sampleTerrainCaveMeta(x, z, out = null) {
+  const res = out || { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
+  res.nearPortal = 0.0;
+  res.inApron = false;
+  res.skirtCeilY = -1e6;
+
+  // 1. Check trunk river caves
+  const tBand = Math.round(x / TRUNK_SPACING);
+  const rx = getTrunkRiverX(z, tBand);
+  if (Math.abs(x - rx) < 42.0) {
+    const rc = getNearestRiverCaveForBand(tBand, z);
+    if (rc) {
+      const dxdz = (getTrunkRiverX(z + 4.0, tBand) - getTrunkRiverX(z - 4.0, tBand)) * 0.125;
+      const perpD = Math.abs(x - rx) / Math.hypot(1.0, dxdz);
+      const dIn = evalRiverCaveIntoDist(rc, x, z);
+      if (Math.abs(dIn) < 24.0 && perpD < rc.archRx + 14.0) {
+        res.nearPortal = 1.0;
+        if (perpD < rc.archRx + 5.0 && dIn < 8.0 && dIn > -16.0) res.inApron = true;
+      }
+      if (dIn > -4.0 && perpD < rc.archRx + 2.5) {
+        const wY = getTrunkWaterYAt(rx, z);
+        const prof = evalRiverCaveProfile(z, tBand, perpD, wY, Math.max(0.0, dIn));
+        if (prof.ceilingY > res.skirtCeilY) res.skirtCeilY = prof.ceilingY;
+      }
+    }
+  }
+
+  // 2. Check natural terrain caves
+  const cx = Math.round(x / CELL_SIZE);
+  const cz = Math.round(z / CELL_SIZE);
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let i = 0; i < nearCaves.length; i++) {
+    const lc = nearCaves[i];
+    if (x < lc.minX || x > lc.maxX || z < lc.minZ || z > lc.maxZ) continue;
+    const dxP = x - lc.px;
+    const dzP = z - lc.pz;
+    const sP = dxP * lc.inX + dzP * lc.inZ;
+    const latP = Math.abs(dxP * lc.latX + dzP * lc.latZ);
+
+    if (sP > -16.0 && sP < 22.0 && latP < lc.rx0 + 14.0) {
+      res.nearPortal = 1.0;
+      if (sP > -15.0 && sP < 6.0 && latP < lc.rx0 + 3.5) {
+        res.inApron = true;
+      }
+    }
+
+    projectOntoLandCave(lc, x, z, _projTmp);
+    if (_projTmp.s >= -2.0 && _projTmp.s <= lc.length + 1.0 && Math.abs(_projTmp.lat) < _projTmp.effRx + 2.2) {
+      if (_projTmp.ceilingY > res.skirtCeilY) res.skirtCeilY = _projTmp.ceilingY;
+    }
+  }
+
+  return res;
+}
+
+/**
+ * Unified 3D Cave State at `(x, curY, z)` for BOTH subterranean River Caves AND random Land Caves!
+ * Distinguishes underground cave interior from the overhead mountain surface cleanly using `curY`.
+ */
+export function sampleCaveState(x, curY, z, out = null) {
+  const sWorld = sampleWorld(x, z, _tmpSample);
+  const res = out || {
+    inCave: false,
+    inPortalZone: false,
+    kind: 'none',
+    caveId: '',
+    floorY: sWorld.height,
+    ceilingY: 1e6,
+    waterY: -1e6,
+    isWet: false,
+    darkness: 0.0,
+    portalDist: 0.0,
+    normX: 0.0,
+    normY: 1.0,
+    normZ: 0.0,
+    caveRef: null
+  };
+
+  res.inCave = false;
+  res.inPortalZone = false;
+  res.kind = 'none';
+  res.caveId = '';
+  res.floorY = sWorld.height;
+  res.ceilingY = 1e6;
+  res.waterY = -1e6;
+  res.isWet = false;
+  res.darkness = 0.0;
+  res.portalDist = 0.0;
+  res.normX = 0.0;
+  res.normY = 1.0;
+  res.normZ = 0.0;
+  res.caveRef = null;
+
+  // 1. Check Canonical River Caves
+  const tBand = Math.round(x / TRUNK_SPACING);
+  const rx = getTrunkRiverX(z, tBand);
+  if (Math.abs(x - rx) < 34.0) {
+    const rc = getNearestRiverCaveForBand(tBand, z);
+    if (rc) {
+      const dIn = evalRiverCaveIntoDist(rc, x, z);
+      if (dIn > -8.0) {
+        const dxdz = (getTrunkRiverX(z + 4.0, tBand) - getTrunkRiverX(z - 4.0, tBand)) * 0.125;
+        const invL = 1.0 / Math.hypot(1.0, dxdz);
+        const signedLat = (x - rx) * invL;
+        const absLat = Math.abs(signedLat);
+        const wY = getTrunkWaterYAt(rx, z);
+        const prof = evalRiverCaveProfile(z, tBand, signedLat, wY, Math.max(0.0, dIn));
+
+        // Vertical ownership: inside/entering tunnel (curY below arch crown + margin), NOT on mountain summit overhead!
+        const maxAcceptY = prof.rx > 0 ? (wY + prof.ry + 1.8) : (wY + 11.0);
+        if (absLat < prof.rx + 3.2 && curY < maxAcceptY) {
+          if (dIn >= -0.6) {
+            const blendIn = smoothstep(-0.6, 1.2, dIn);
+            res.inCave = true;
+            res.inPortalZone = dIn < 8.0;
+            res.kind = 'river';
+            res.caveId = rc.id;
+            res.floorY = mix(sWorld.height, prof.floorY, blendIn);
+            res.ceilingY = dIn > 0.2 ? prof.ceilingY : mix(1e6, prof.ceilingY, smoothstep(-0.4, 0.8, dIn));
+            res.waterY = wY;
+            res.isWet = wY - res.floorY > 0.14;
+            res.portalDist = Math.max(0.0, dIn);
+            res.darkness = smoothstep(2.0, 26.0, dIn);
+            res.caveRef = rc;
+            return res;
+          } else if (absLat < prof.rx + 2.0) {
+            res.inPortalZone = true;
+            res.waterY = wY;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Check Natural Random Terrain Caves
+  const cx = Math.round(x / CELL_SIZE);
+  const cz = Math.round(z / CELL_SIZE);
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let i = 0; i < nearCaves.length; i++) {
+    const lc = nearCaves[i];
+    if (x < lc.minX || x > lc.maxX || z < lc.minZ || z > lc.maxZ) continue;
+    projectOntoLandCave(lc, x, z, _projTmp);
+
+    if (_projTmp.s > -8.0 && _projTmp.s <= lc.length + 2.5 && Math.abs(_projTmp.lat) < _projTmp.rawRx + 3.0) {
+      const crownY = _projTmp.baseFloorY + _projTmp.rawRy;
+      if (curY < crownY + 1.5) {
+        if (_projTmp.s >= -0.4) {
+          const blendIn = smoothstep(-0.4, 1.1, _projTmp.s);
+          res.inCave = true;
+          res.inPortalZone = _projTmp.s < 7.0;
+          res.kind = 'land';
+          res.caveId = lc.id;
+          res.floorY = mix(sWorld.height, _projTmp.floorY, blendIn);
+          res.ceilingY = _projTmp.s > 0.2 ? _projTmp.ceilingY : 1e6;
+          res.portalDist = Math.max(0.0, _projTmp.s);
+          res.darkness = smoothstep(2.5, 22.0, _projTmp.s);
+          if (lc.hasPool && lc.poolWaterY > res.floorY + 0.05) {
+            res.waterY = lc.poolWaterY;
+            res.isWet = lc.poolWaterY - res.floorY > 0.12;
+          }
+          // Gentle analytical cave floor normal along spine
+          const sNext = Math.min(lc.length, Math.max(0.0, _projTmp.s) + 1.5);
+          const idxF = clamp(sNext / lc.ds, 0, lc.nodes.length - 1.001);
+          const k0 = Math.floor(idxF);
+          const nextFloor = mix(lc.nodes[k0].floorY, lc.nodes[k0 + 1].floorY, idxF - k0);
+          const slopeAlong = (nextFloor - _projTmp.baseFloorY) / 1.5;
+          const nLen = Math.hypot(slopeAlong, 1.0);
+          res.normX = (-_projTmp.tx * slopeAlong) / nLen;
+          res.normY = 1.0 / nLen;
+          res.normZ = (-_projTmp.tz * slopeAlong) / nLen;
+          res.caveRef = lc;
+          return res;
+        } else if (Math.abs(_projTmp.lat) < lc.rx0 + 2.2) {
+          res.inPortalZone = true;
+        }
+      }
+    }
+  }
+
+  return res;
+}
+
+/**
+ * Resolve 3D capsule-vs-cave wall & closed end-chamber collision with smooth tangential wall sliding.
+ * Prevents ever walking/riding through cave walls OR snapping onto the overhead mountain roof!
+ */
+export function resolveCaveCollision(pos, vel, radius = 0.42, clearanceH = 1.70, refY = pos.y) {
+  // 1. Check River Caves
+  const tBand = Math.round(pos.x / TRUNK_SPACING);
+  const rx = getTrunkRiverX(pos.z, tBand);
+  if (Math.abs(pos.x - rx) < 34.0) {
+    const rc = getNearestRiverCaveForBand(tBand, pos.z);
+    if (rc) {
+      const dIn = evalRiverCaveIntoDist(rc, pos.x, pos.z);
+      if (dIn > 0.1) {
+        const dxdz = (getTrunkRiverX(pos.z + 4.0, tBand) - getTrunkRiverX(pos.z - 4.0, tBand)) * 0.125;
+        const invL = 1.0 / Math.hypot(1.0, dxdz);
+        const nx = invL;
+        const nz = -dxdz * invL;
+        const signedLat = (pos.x - rx) * nx + 0.0;
+        const wY = getTrunkWaterYAt(rx, pos.z);
+        const prof = evalRiverCaveProfile(pos.z, tBand, signedLat, wY, dIn);
+        if (refY < wY + prof.ry + 1.8 && Math.abs(signedLat) < prof.rx + 4.0) {
+          const hRatio = clamp((clearanceH + 0.55) / Math.max(prof.ry, 2.5), 0.0, 0.94);
+          const maxLat = Math.max(1.6, prof.rx * Math.sqrt(1.0 - hRatio * hRatio) - radius - 0.15);
+          const absLat = Math.abs(signedLat);
+          if (absLat > maxLat) {
+            const sign = signedLat >= 0 ? 1.0 : -1.0;
+            const push = absLat - maxLat;
+            const inNx = -sign * nx;
+            const inNz = -sign * nz;
+            pos.x += inNx * push;
+            pos.z += inNz * push;
+            if (vel) {
+              const vn = vel.x * inNx + vel.z * inNz;
+              if (vn < 0) {
+                vel.x -= inNx * vn;
+                vel.z -= inNz * vn;
+              }
+            }
+          }
+          return true;
+        }
+      }
+    }
+  }
+
+  // 2. Check Natural Random Terrain Caves
+  const cx = Math.round(pos.x / CELL_SIZE);
+  const cz = Math.round(pos.z / CELL_SIZE);
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let i = 0; i < nearCaves.length; i++) {
+    const lc = nearCaves[i];
+    if (pos.x < lc.minX || pos.x > lc.maxX || pos.z < lc.minZ || pos.z > lc.maxZ) continue;
+    projectOntoLandCave(lc, pos.x, pos.z, _projTmp);
+
+    if (_projTmp.s > 0.15 && _projTmp.s <= lc.length + 3.0) {
+      const crownY = _projTmp.baseFloorY + _projTmp.rawRy;
+      if (refY < crownY + 1.5 && Math.abs(_projTmp.lat) < _projTmp.rawRx + 3.5) {
+        const hRatio = clamp((clearanceH + 0.22) / Math.max(_projTmp.rawRy, 2.0), 0.0, 0.93);
+        const maxLat = Math.max(0.75, _projTmp.rawRx * Math.sqrt(1.0 - hRatio * hRatio) - radius - 0.12);
+
+        const capLen = Math.min(6.5, lc.length * 0.28);
+        const capStart = lc.length - capLen;
+        const maxCapDepth = Math.max(0.8, capLen - radius - 0.25);
+
+        if (_projTmp.s <= capStart) {
+          const absLat = Math.abs(_projTmp.lat);
+          if (absLat > maxLat) {
+            const sign = _projTmp.lat >= 0 ? 1.0 : -1.0;
+            const push = absLat - maxLat;
+            const inNx = -sign * _projTmp.nx;
+            const inNz = -sign * _projTmp.nz;
+            pos.x += inNx * push;
+            pos.z += inNz * push;
+            if (vel) {
+              const vn = vel.x * inNx + vel.z * inNz;
+              if (vn < 0) {
+                vel.x -= inNx * vn;
+                vel.z -= inNz * vn;
+              }
+            }
+          }
+        } else {
+          // Smooth elliptical closed back-chamber dome wall
+          const dsCap = _projTmp.s - capStart;
+          const uAx = dsCap / maxCapDepth;
+          const uLat = _projTmp.lat / maxLat;
+          const ellR = Math.hypot(uAx, uLat);
+          if (ellR > 1.0) {
+            const scale = 1.0 / ellR;
+            const targetDs = dsCap * scale;
+            const targetLat = _projTmp.lat * scale;
+            const deltaS = targetDs - dsCap; // <= 0 (pushes back toward entrance)
+            const deltaLat = targetLat - _projTmp.lat;
+            const dxPush = _projTmp.tx * deltaS + _projTmp.nx * deltaLat;
+            const dzPush = _projTmp.tz * deltaS + _projTmp.nz * deltaLat;
+            pos.x += dxPush;
+            pos.z += dzPush;
+            const pLen = Math.hypot(dxPush, dzPush);
+            if (vel && pLen > 1e-4) {
+              const inNx = dxPush / pLen;
+              const inNz = dzPush / pLen;
+              const vn = vel.x * inNx + vel.z * inNz;
+              if (vn < 0) {
+                vel.x -= inNx * vn;
+                vel.z -= inNz * vn;
+              }
+            }
+          }
+        }
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Backwards-compatible unified cave state query (works seamlessly for BOTH river caves and land caves!).
  */
 export function getRiverCaveState(x, z, curY) {
-  const s = sampleWorld(x, z, _tmpSample);
-  const absD = Math.abs(s.caveSignedD);
-  if (s.caveOverburden > 16.8 && absD < 13.0 && curY < s.caveWaterY + 11.2) {
-    const archU = Math.min(absD / 13.0, 0.99);
-    const archCeil = s.caveWaterY + 10.6 * Math.sqrt(1.0 - archU * archU);
-    const chanC = 1.0 - smoothstep(0.0, 11.8, absD);
-    const floorY = mix(s.caveWaterY + 0.35, s.caveWaterY - 0.95, chanC);
-    const darkness = smoothstep(16.8, 30.0, s.caveOverburden);
-    return {
-      inCave: true,
-      floorY,
-      ceilingY: archCeil,
-      waterY: s.caveWaterY,
-      darkness
-    };
+  return sampleCaveState(x, curY, z);
+}
+
+/**
+ * Locate a scenic walkable vantage directly in front of the nearest cave or river-cave portal!
+ */
+export function findNearestCaveOverlook(fromX = 0, fromZ = 0, preferKind = 'land') {
+  const pcx = Math.round(fromX / CELL_SIZE);
+  const pcz = Math.round(fromZ / CELL_SIZE);
+
+  if (preferKind !== 'river') {
+    let bestLC = null;
+    let bestScore = -1e9;
+    for (let r = 0; r <= 3; r++) {
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+          const list = getCellCaves(pcx + dx, pcz + dz);
+          for (let i = 0; i < list.length; i++) {
+            const lc = list[i];
+            const dist = Math.hypot(lc.px - fromX, lc.pz - fromZ);
+            // Cycle nicely if player is already right at this cave (< 42m away -> pick another cave!)
+            if (dist < 42.0) continue;
+            const sizeBonus = lc.sizeClass === 'large' ? 180 : (lc.sizeClass === 'medium' ? 90 : 0);
+            const score = sizeBonus - dist * 0.45;
+            if (score > bestScore) {
+              bestScore = score;
+              bestLC = lc;
+            }
+          }
+        }
+      }
+      if (bestLC && r >= 1) break;
+    }
+    if (bestLC) {
+      const standDist = Math.max(19.0, bestLC.rx0 * 2.6);
+      const sx = bestLC.px - bestLC.inX * standDist;
+      const sz = bestLC.pz - bestLC.inZ * standDist;
+      const sy = getTerrainHeight(sx, sz);
+      const yaw = Math.atan2(bestLC.inX, bestLC.inZ);
+      const aimPitch = clamp(Math.atan2((sy + 1.6) - (bestLC.floorY0 + bestLC.ry0 * 0.45), standDist), -0.26, 0.14);
+      return {
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw,
+        aimPitch,
+        kind: 'land',
+        sizeClass: bestLC.sizeClass,
+        length: Math.round(bestLC.length),
+        caveId: bestLC.id
+      };
+    }
   }
-  return { inCave: false, floorY: s.height, ceilingY: 1e6, waterY: s.caveWaterY, darkness: 0 };
+
+  // Search nearest canonical river cave portal
+  const baseBand = Math.round(fromX / TRUNK_SPACING);
+  let bestPortal = null;
+  let bestRC = null;
+  let bestPIdx = 0;
+  let bestDist = 1e9;
+  for (let db = -2; db <= 2; db++) {
+    const band = baseBand + db;
+    const list = getRiverCavesInZRange(band, fromZ - 4800, fromZ + 4800);
+    for (let i = 0; i < list.length; i++) {
+      const rc = list[i];
+      for (let p = 0; p < rc.portals.length; p++) {
+        const pt = rc.portals[p];
+        const d = Math.hypot(pt.x - fromX, pt.z - fromZ);
+        if (d > 48.0 && d < bestDist) {
+          bestDist = d;
+          bestPortal = pt;
+          bestRC = rc;
+          bestPIdx = p;
+        }
+      }
+    }
+  }
+  if (bestPortal && bestRC) {
+    const zOut = bestPIdx === 0 ? bestRC.z0 - 28.0 : bestRC.z1 + 28.0;
+    const rxOut = getTrunkRiverX(zOut, bestRC.bandIdx);
+    const dxdz = (getTrunkRiverX(zOut + 4.0, bestRC.bandIdx) - getTrunkRiverX(zOut - 4.0, bestRC.bandIdx)) * 0.125;
+    const invL = 1.0 / Math.hypot(1.0, dxdz);
+    // Stand on the scenic gravel riverbank right beside the flowing river looking straight into the portal arch!
+    const bankHalf = getTrunkHalfW(zOut, bestRC.bandIdx) + 2.5;
+    const sx = rxOut + invL * bankHalf;
+    const sz = zOut - dxdz * invL * bankHalf;
+    const yaw = Math.atan2(bestPortal.x - sx, bestPortal.z - sz);
+    return { x: sx, y: getTerrainHeight(sx, sz), z: sz, yaw, kind: 'river' };
+  }
+
+  return findSpawnPosition();
 }
 
 export function getTerrainHeight(x, z) {

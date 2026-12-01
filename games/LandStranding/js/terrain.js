@@ -18,7 +18,9 @@ import {
   getCellFeatures,
   sampleWorld,
   getTerrainHeight,
-  getTerrainNormal
+  getTerrainNormal,
+  getActiveCavePortalsNear,
+  sampleTerrainCaveMeta
 } from './world.js';
 import { ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo } from './atmosphere.js';
 
@@ -52,7 +54,7 @@ function buildChunkGeometry(cx, cz, segs) {
   const gridN = segs + 1;
   const step = CHUNK_SIZE / segs;
   const mainVertCount = gridN * gridN;
-  const skirtVertCount = gridN * 4;
+  const skirtVertCount = gridN * 8;
   const totalVerts = mainVertCount + skirtVertCount;
 
   const positions = new Float32Array(totalVerts * 3);
@@ -66,6 +68,7 @@ function buildChunkGeometry(cx, cz, segs) {
     riverDepth: 0, riverMask: 0, flowX: 0, flowZ: 1, snow: 0, glacier: 0, wetness: 0, hummockAO: 0.5,
     caveSignedD: 99, caveWaterY: 16, caveOverburden: 0
   };
+  const tmpCaveMeta = { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
 
   for (let iz = 0; iz <= segs; iz++) {
     const lz = (iz / segs - 0.5) * CHUNK_SIZE;
@@ -91,9 +94,10 @@ function buildChunkGeometry(cx, cz, segs) {
       hydroAttr[vi * 4 + 2] = tmpSample.hummockAO;
       hydroAttr[vi * 4 + 3] = tmpSample.snow;
 
-      caveAttr[vi * 3] = tmpSample.caveSignedD;
-      caveAttr[vi * 3 + 1] = tmpSample.caveWaterY;
-      caveAttr[vi * 3 + 2] = tmpSample.caveOverburden;
+      sampleTerrainCaveMeta(wx, wz, tmpCaveMeta);
+      caveAttr[vi * 3] = tmpCaveMeta.nearPortal;
+      caveAttr[vi * 3 + 1] = 0.0;
+      caveAttr[vi * 3 + 2] = tmpCaveMeta.skirtCeilY;
     }
   }
 
@@ -134,7 +138,26 @@ function buildChunkGeometry(cx, cz, segs) {
 
   let sv = mainVertCount;
   const addSkirtStrip = (edgeIndices, reverseWinding) => {
-    const startSv = sv;
+    const startTopSv = sv;
+    // Duplicate top-edge + bottom-edge vertices so `aCave.y === 1.0` strictly on skirt quads without bleeding onto surface!
+    for (let i = 0; i < edgeIndices.length; i++) {
+      const src = edgeIndices[i];
+      positions[sv * 3] = positions[src * 3];
+      positions[sv * 3 + 1] = positions[src * 3 + 1];
+      positions[sv * 3 + 2] = positions[src * 3 + 2];
+      normals[sv * 3] = normals[src * 3];
+      normals[sv * 3 + 1] = normals[src * 3 + 1];
+      normals[sv * 3 + 2] = normals[src * 3 + 2];
+      for (let k = 0; k < 4; k++) {
+        surfAttr[sv * 4 + k] = surfAttr[src * 4 + k];
+        hydroAttr[sv * 4 + k] = hydroAttr[src * 4 + k];
+      }
+      caveAttr[sv * 3] = caveAttr[src * 3];
+      caveAttr[sv * 3 + 1] = 1.0;
+      caveAttr[sv * 3 + 2] = caveAttr[src * 3 + 2];
+      sv++;
+    }
+    const startBotSv = sv;
     for (let i = 0; i < edgeIndices.length; i++) {
       const src = edgeIndices[i];
       positions[sv * 3] = positions[src * 3];
@@ -147,16 +170,16 @@ function buildChunkGeometry(cx, cz, segs) {
         surfAttr[sv * 4 + k] = surfAttr[src * 4 + k];
         hydroAttr[sv * 4 + k] = hydroAttr[src * 4 + k];
       }
-      for (let k = 0; k < 3; k++) {
-        caveAttr[sv * 3 + k] = caveAttr[src * 3 + k];
-      }
+      caveAttr[sv * 3] = caveAttr[src * 3];
+      caveAttr[sv * 3 + 1] = 1.0;
+      caveAttr[sv * 3 + 2] = caveAttr[src * 3 + 2];
       sv++;
     }
     for (let i = 0; i < edgeIndices.length - 1; i++) {
-      const t0 = edgeIndices[i];
-      const t1 = edgeIndices[i + 1];
-      const b0 = startSv + i;
-      const b1 = startSv + i + 1;
+      const t0 = startTopSv + i;
+      const t1 = startTopSv + i + 1;
+      const b0 = startBotSv + i;
+      const b1 = startBotSv + i + 1;
       if (reverseWinding) {
         indices[ip++] = t0; indices[ip++] = t1; indices[ip++] = b0;
         indices[ip++] = t1; indices[ip++] = b1; indices[ip++] = b0;
@@ -825,7 +848,9 @@ function createFarHorizonRingGeo() {
       norm[vi * 3 + 1] = 1;
       surf[vi * 4] = 0.0;
       surf[vi * 4 + 1] = 0.45;
-      cave[vi * 3] = 99.0;
+      cave[vi * 3] = 0.0;
+      cave[vi * 3 + 1] = 0.0;
+      cave[vi * 3 + 2] = -1e6;
     }
   }
 
@@ -856,6 +881,21 @@ export function createTerrainSystem(texLib, scene) {
   let terrainShaderFast = false;
   let detailTier = 'high'; // 'high' | 'med' | 'low'
 
+  const MAX_CAVE_PORTALS = 24;
+  const uCavePortalA = Array.from({ length: MAX_CAVE_PORTALS }, () => new THREE.Vector4(0, 0, 0, 0));
+  const uCavePortalB = Array.from({ length: MAX_CAVE_PORTALS }, () => new THREE.Vector4(0, 1, 0, 0));
+  const uCavePortalCount = { value: 0 };
+
+  function syncCavePortalUniforms(px, pz) {
+    const list = getActiveCavePortalsNear(px, pz, 2400.0, MAX_CAVE_PORTALS);
+    uCavePortalCount.value = list.length;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      uCavePortalA[i].set(p.x, p.y, p.z, 1.0 / Math.max(p.rx, 0.5));
+      uCavePortalB[i].set(p.inX, p.inZ, 1.0 / Math.max(p.ry, 0.5), p.isRiver ? 1.0 : 0.0);
+    }
+  }
+
   // High-Performance Branched AAA Terrain PBR Shader (skips cliff/scree/path texture fetches where unused!)
   const terrainMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -863,7 +903,7 @@ export function createTerrainSystem(texLib, scene) {
     metalness: 0.02
   });
   terrainMat.fog = false;
-  terrainMat.customProgramCacheKey = () => (terrainShaderFast ? 'ls_iceland_terrain_v15_fast' : 'ls_iceland_terrain_v15_high');
+  terrainMat.customProgramCacheKey = () => (terrainShaderFast ? 'ls_iceland_terrain_v16_fast' : 'ls_iceland_terrain_v16_high');
 
   terrainMat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, ATMO_UNIFORMS);
@@ -875,6 +915,9 @@ export function createTerrainSystem(texLib, scene) {
     shader.uniforms.uScreeNorm = { value: texLib.scree.normalMap };
     shader.uniforms.uPathMap = { value: texLib.dirtPath.map };
     shader.uniforms.uPathNorm = { value: texLib.dirtPath.normalMap };
+    shader.uniforms.uCavePortalA = { value: uCavePortalA };
+    shader.uniforms.uCavePortalB = { value: uCavePortalB };
+    shader.uniforms.uCavePortalCount = uCavePortalCount;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -942,6 +985,9 @@ export function createTerrainSystem(texLib, scene) {
         uniform sampler2D uScreeNorm;
         uniform sampler2D uPathMap;
         uniform sampler2D uPathNorm;
+        uniform vec4 uCavePortalA[24];
+        uniform vec4 uCavePortalB[24];
+        uniform int uCavePortalCount;
 
         varying vec3 vWPos;
         varying vec3 vWNorm;
@@ -1257,13 +1303,29 @@ export function createTerrainSystem(texLib, scene) {
         '#include <color_fragment>',
         /* glsl */`
         #include <color_fragment>
-        // Pixel-accurate volcanic cave portal arch cutout where the continuous river enters/exits beneath a mountain!
-        // Uses smooth centerline overburden (vCave.z) so mountain cliff, moss, snow & glacier stay 100% solid overhead with ZERO sidewall spikes!
-        if (vCave.z > 17.5 && abs(vCave.x) < 11.8) {
-          float archU = abs(vCave.x) / 11.8;
-          float archCeil = vCave.y + 9.4 * pow(max(0.0, 1.0 - archU * archU), 0.56);
-          float archRough = (atmoNoise(vWPos.xz * 0.24 + vec2(vWPos.y * 0.22)) - 0.5) * 1.4;
-          if (vWPos.y < archCeil + archRough) discard;
+        // 1) Keep 64m terrain chunk skirts from ever hanging down through subterranean river or land caves!
+        if (vCave.y > 0.5 && vCave.z > -1000.0 && vWPos.y < vCave.z + 0.65) {
+          discard;
+        }
+        // 2) Pixel-exact 3D cave portal arch cutout for both River Caves and varied Land Caves (sealed by 3D basalt arch collar!)
+        if (vCave.x > 0.001 && uCavePortalCount > 0) {
+          for (int pi = 0; pi < 24; pi++) {
+            if (pi >= uCavePortalCount) break;
+            vec4 pA = uCavePortalA[pi];
+            vec2 dXZ = vWPos.xz - pA.xz;
+            if (dot(dXZ, dXZ) > 676.0) continue;
+            vec4 pB = uCavePortalB[pi];
+            float sAx = dXZ.x * pB.x + dXZ.y * pB.y;
+            if (sAx >= 0.32 && sAx < 15.8) {
+              float lat = dXZ.x * (-pB.y) + dXZ.y * pB.x;
+              float dy = vWPos.y - pA.y;
+              float u = lat * pA.w;
+              float v = max(0.0, dy) * pB.z;
+              float edgeRough = (atmoGNoise(vWPos.xz * 0.55 + vec2(vWPos.y * 0.45)) - 0.5) * 0.06;
+              float r2 = u * u + v * v + edgeRough;
+              if (dy > mix(-0.18, -1.05, pB.w) && r2 < 1.0) discard;
+            }
+          }
         }
         float lsRough = 0.92;
         vec3 lsWorldNorm = normalize(vWNorm);
@@ -1983,7 +2045,7 @@ export function createTerrainSystem(texLib, scene) {
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vRWorldPos, rFinalNorm);
-        gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vRWorldPos);
+        gl_FragColor.rgb = applySnowCoverN(gl_FragColor.rgb, vRWorldPos, normalize(vRWorldNorm));
         gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vRWorldPos);
         #include <tonemapping_fragment>
         `
@@ -2452,7 +2514,7 @@ export function createTerrainSystem(texLib, scene) {
   }
 
   const WHITE_COLOR = new THREE.Color(1, 1, 1);
-  const terrainBatch = new THREE.BatchedMesh(420, 300000, 1250000, terrainMat);
+  const terrainBatch = new THREE.BatchedMesh(420, 340000, 1320000, terrainMat);
   terrainBatch.perObjectFrustumCulled = true;
   terrainBatch.sortObjects = false;
   terrainBatch.frustumCulled = false;
@@ -2488,6 +2550,7 @@ export function createTerrainSystem(texLib, scene) {
     flowX: 0, flowZ: 1, snow: 0, glacier: 0, wetness: 0, hummockAO: 0.5,
     caveSignedD: 99, caveWaterY: 16, caveOverburden: 0
   };
+  const _farCaveMeta = { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
 
   function finalizeFarRing(geo, sx, sz) {
     const pos = geo.attributes.position;
@@ -2576,7 +2639,8 @@ export function createTerrainSystem(texLib, scene) {
         pos.setY(i, _farTmpSample.height - 2.0);
         surf.setXYZW(i, _farTmpSample.glacier || 0, _farTmpSample.cliff, _farTmpSample.path, _farTmpSample.scree);
         hydro.setXYZW(i, _farTmpSample.wetness, _farTmpSample.riverMask, _farTmpSample.hummockAO, _farTmpSample.snow);
-        cave.setXYZ(i, _farTmpSample.caveSignedD, _farTmpSample.caveWaterY, _farTmpSample.caveOverburden);
+        sampleTerrainCaveMeta(wx, wz, _farCaveMeta);
+        cave.setXYZ(i, _farCaveMeta.nearPortal, 0.0, _farCaveMeta.skirtCeilY);
       }
     }
 
@@ -2652,7 +2716,10 @@ export function createTerrainSystem(texLib, scene) {
       }
     }
 
+    const _propCaveMeta = { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
+
     const isInsideSettlementOrSpring = (wx, wz) => {
+      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
       for (let k = 0; k < nearbyFeatures.length; k++) {
         const f = nearbyFeatures[k];
         if (f.village && Math.hypot(wx - f.village.x, wz - f.village.z) < f.village.radius + 6) return true;
@@ -2667,6 +2734,7 @@ export function createTerrainSystem(texLib, scene) {
     };
 
     const isInsideBuildingFootprint = (wx, wz) => {
+      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
       for (let k = 0; k < nearbyFeatures.length; k++) {
         const f = nearbyFeatures[k];
         if (f.village) {
@@ -2730,7 +2798,6 @@ export function createTerrainSystem(texLib, scene) {
       const wz0 = oz + cz0;
       if (isInsideSettlementOrSpring(wx0, wz0)) continue;
       sampleWorld(wx0, wz0, tmpSample);
-      if (Math.abs(tmpSample.caveSignedD) < 18.0 && tmpSample.caveOverburden > 6.0 && tmpSample.caveOverburden < 30.0) continue;
       if (tmpSample.path > 0.22 || tmpSample.lakeDepth > 0.85) continue;
       getTerrainNormal(wx0, wz0, norm, 1.0);
 
@@ -2783,7 +2850,6 @@ export function createTerrainSystem(texLib, scene) {
           if (isInsideSettlementOrSpring(wx, wz)) continue;
           sampleWorld(wx, wz, tmpSample);
           if (tmpSample.path > 0.24 || tmpSample.lakeDepth > 0.90) continue;
-          if (Math.abs(tmpSample.caveSignedD) < 17.0 && tmpSample.caveOverburden > 6.0 && tmpSample.caveOverburden < 28.0) continue;
         }
 
         const isCrag = !inRiver && hash2i(i + b * 3, 29, 503) > 0.30;
@@ -3279,6 +3345,8 @@ export function createTerrainSystem(texLib, scene) {
 
   let lastUpdatePcx = 1e9;
   let lastUpdatePcz = 1e9;
+  let lastPortalSyncX = 1e9;
+  let lastPortalSyncZ = 1e9;
   let hasPendingChunks = true;
 
   function rebuildAll(centerX, centerZ) {
@@ -3290,11 +3358,18 @@ export function createTerrainSystem(texLib, scene) {
     farJob = null;
     lastUpdatePcx = 1e9;
     lastUpdatePcz = 1e9;
+    lastPortalSyncX = 1e9;
+    lastPortalSyncZ = 1e9;
     hasPendingChunks = true;
     update(centerX, centerZ, true);
   }
 
   function update(centerX, centerZ, syncAll = false) {
+    if (syncAll || Math.hypot(centerX - lastPortalSyncX, centerZ - lastPortalSyncZ) > 28.0) {
+      lastPortalSyncX = centerX;
+      lastPortalSyncZ = centerZ;
+      syncCavePortalUniforms(centerX, centerZ);
+    }
     // Hysteresis deadzone (0.62 * CHUNK_SIZE = ~99m) prevents chunk/LOD jitter when walking near boundaries!
     const needGridUpdate =
       syncAll ||

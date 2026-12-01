@@ -348,12 +348,17 @@ float snHash(vec2 p) {
 float snNoise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   return mix(mix(snHash(i), snHash(i + vec2(1.0, 0.0)), u.x),
              mix(snHash(i + vec2(0.0, 1.0)), snHash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 float snowMask(vec2 xz, float upN, float cover) {
-  float n = snNoise(xz * 0.08) * 0.5 + snNoise(xz * 0.35) * 0.3 + snNoise(xz * 1.6) * 0.2;
+  vec2 broad = mat2(0.80, -0.60, 0.60, 0.80) * xz;
+  vec2 mid = mat2(0.36, -0.93, 0.93, 0.36) * xz;
+  vec2 fine = mat2(-0.52, -0.85, 0.85, -0.52) * xz;
+  float n = snNoise(broad * 0.08) * 0.5
+          + snNoise(mid * 0.35 + vec2(7.1, -3.7)) * 0.3
+          + snNoise(fine * 1.6 + vec2(-11.3, 5.9)) * 0.2;
   float slope = smoothstep(0.40, 0.85, upN);
   // Phase 1 (cover 0..0.5): snow spreads until it blankets the whole ground
   float spread = clamp(cover * 2.0, 0.0, 1.0);

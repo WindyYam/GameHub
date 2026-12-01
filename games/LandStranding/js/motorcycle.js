@@ -15,7 +15,14 @@
  */
 import * as THREE from 'three';
 import { clamp, mix, smoothstep } from './noise.js';
-import { getTerrainHeight, getTerrainNormal, sampleWorld, getRiverCaveState } from './world.js';
+import {
+  getTerrainHeight,
+  getTerrainNormal,
+  sampleWorld,
+  sampleCaveState,
+  resolveCaveCollision,
+  getRiverCaveState
+} from './world.js';
 import { enhanceMaterialWithAtmo, ATMO_UNIFORMS, ATMO_GLSL_PARS } from './atmosphere.js';
 
 function createStealthBodyTextures() {
@@ -1074,16 +1081,22 @@ export function createMotorcycleSystem(scene, audioSys) {
     return y;
   }
 
-  function alignToTerrainImmediate(x, z, yaw) {
+  function alignToTerrainImmediate(x, z, yaw, refY = null) {
     sampleWorld(x, z, _tmpSample);
-    const caveInfo = getRiverCaveState(x, z, _tmpSample.height);
+    const checkY = typeof refY === 'number' ? refY : _tmpSample.height;
+    const caveInfo = sampleCaveState(x, checkY, z);
     let y = caveInfo.inCave ? caveInfo.floorY : _tmpSample.height;
     const lakeSub = _tmpSample.lakeDepth || 0;
     if (lakeSub > 0.75) y = Math.max(y, _tmpSample.lakeWaterY - 0.75);
 
     state.pos.set(x, y, z);
-    state.prevWheelAvgY = y;
-    state.lastGroundY = y;
+    if (caveInfo.inCave) {
+      resolveCaveCollision(state.pos, null, 0.72, 1.52, y);
+      const cAfter = sampleCaveState(state.pos.x, y, state.pos.z);
+      if (cAfter.inCave) state.pos.y = cAfter.floorY;
+    }
+    state.prevWheelAvgY = state.pos.y;
+    state.lastGroundY = state.pos.y;
     state.yaw = yaw;
     state.frontWheelTravel = 0;
     state.rearWheelTravel = 0;
@@ -1181,7 +1194,7 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.grounded = true;
     state.wasGrounded = true;
 
-    alignToTerrainImmediate(spawnX, spawnZ, bikeYaw);
+    alignToTerrainImmediate(spawnX, spawnZ, bikeYaw, pPos.y);
     steerPivot.rotation.y = 0;
 
     for (let i = 0; i < printMeshes.length; i++) {
@@ -1399,7 +1412,7 @@ export function createMotorcycleSystem(scene, audioSys) {
     const rightZ = -Math.sin(state.yaw);
     const exitX = state.pos.x + rightX * 1.18;
     const exitZ = state.pos.z + rightZ * 1.18;
-    porter.placeAt(exitX, exitZ, state.yaw);
+    porter.placeAt(exitX, exitZ, state.yaw, state.pos.y);
     state.speed *= 0.25;
     state.vel.multiplyScalar(0.25);
     if (audioSys && audioSys.setBikeAudio) audioSys.setBikeAudio(false, 0, false);
@@ -1593,7 +1606,12 @@ export function createMotorcycleSystem(scene, audioSys) {
 
     const nextX = state.pos.x + state.vel.x * dt;
     const nextZ = state.pos.z + state.vel.z * dt;
-    getTerrainNormal(nextX, nextZ, _groundNorm, 1.6);
+    const nextCave = sampleCaveState(nextX, state.pos.y, nextZ);
+    if (nextCave.inCave || nextCave.inPortalZone) {
+      _groundNorm.set(nextCave.normX, nextCave.normY, nextCave.normZ);
+    } else {
+      getTerrainNormal(nextX, nextZ, _groundNorm, 1.6);
+    }
 
     if (_groundNorm.y < 0.36 && state.grounded) {
       const pushDot = state.vel.x * _groundNorm.x + state.vel.z * _groundNorm.z;
@@ -1609,6 +1627,16 @@ export function createMotorcycleSystem(scene, audioSys) {
       state.pos.z = nextZ;
     }
 
+    // Smooth 3D cave wall & chamber end-cap deflection so bike never rides through cave walls or snaps onto roof!
+    const preWallVx = state.vel.x;
+    const preWallVz = state.vel.z;
+    if (resolveCaveCollision(state.pos, state.vel, 0.72, 1.52, state.pos.y)) {
+      if (state.vel.x !== preWallVx || state.vel.z !== preWallVz) {
+        const kept = Math.hypot(state.vel.x, state.vel.z);
+        state.speed = (state.speed >= 0 ? 1 : -1) * Math.min(Math.abs(state.speed), kept);
+      }
+    }
+
     const terrainCols = terrainSystem ? terrainSystem.getCollidersNear(state.pos.x, state.pos.z, 7.5) : null;
     const landmarkCols = landmarkSystem ? landmarkSystem.getCollidersNear(state.pos.x, state.pos.z, 6.0) : null;
 
@@ -1619,6 +1647,7 @@ export function createMotorcycleSystem(scene, audioSys) {
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i];
         if (c.kind === 'rock') continue;
+        if (c.baseY !== undefined && (state.pos.y < c.baseY - 2.8 || state.pos.y > c.baseY + (c.h || 3.0) + 2.0)) continue;
         if (c.kind === 'box') {
           if (c.isInterior) continue;
           const dx = state.pos.x - c.x;
@@ -1791,9 +1820,14 @@ export function createMotorcycleSystem(scene, audioSys) {
       }
     }
 
-    const isWet = caveInfo.inCave || _tmpSample.riverDepth > 0.16 || lakeSub > 0.14;
+    if (caveInfo.inCave && caveInfo.ceilingY < 1e5 && state.pos.y + 1.48 > caveInfo.ceilingY) {
+      state.pos.y = Math.max(wheelAvgY, caveInfo.ceilingY - 1.48);
+      if (state.vel.y > 0) state.vel.y = -0.3;
+    }
+
+    const isWet = (caveInfo.inCave ? caveInfo.isWet : (_tmpSample.riverDepth > 0.16)) || lakeSub > 0.14;
     if (isWet) state.surfaceType = 'water';
-    else if (state.onRock || _tmpSample.scree > 0.45 || _tmpSample.path > 0.35) state.surfaceType = 'gravel';
+    else if (caveInfo.inCave || state.onRock || _tmpSample.scree > 0.45 || _tmpSample.path > 0.35) state.surfaceType = 'gravel';
     else state.surfaceType = 'moss';
 
     const targetTerrainPitch = state.grounded

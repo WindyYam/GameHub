@@ -240,6 +240,8 @@ def build():
           <div class="btn-group">
             <button id="btn-visit-village" type="button">Village</button>
             <button id="btn-visit-waterfall" type="button">Waterfall</button>
+            <button id="btn-visit-cave" type="button">Cave</button>
+            <button id="btn-visit-river-cave" type="button">River Cave</button>
             <button id="btn-visit-lake" type="button">Glacial Lake</button>
             <button id="btn-visit-grand-lake" type="button">Grand Lake</button>
             <button id="btn-visit-volcano" type="button">Volcano</button>

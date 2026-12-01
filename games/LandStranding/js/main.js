@@ -13,13 +13,18 @@ import {
   setWorldSeed,
   getWorldSeed,
   getCellFeatures,
+  getCellCaves,
+  getRiverCavesInZRange,
   getTerrainHeight,
+  sampleCaveState,
+  resolveCaveCollision,
   getRiverCaveState,
   sampleLake,
   getActiveLakesAround,
   getOriginLakes,
   findLakeOverlook,
   findVolcanoOverlook,
+  findNearestCaveOverlook,
   findSpawnPosition
 } from './world.js';
 import { createTextureLibrary } from './textures.js';
@@ -491,10 +496,21 @@ function syncCameraImmediate() {
   const offsetZ = Math.cos(camState.smoothYaw) * cp * camState.smoothDist;
 
   camState.pos.set(lookX + offsetX, lookY + offsetY, lookZ + offsetZ);
-  const floorY = getTerrainHeight(camState.pos.x, camState.pos.z) + 0.85;
-  if (camState.pos.y < floorY) {
-    camState.smoothFloorLift = floorY - camState.pos.y;
-    camState.pos.y = floorY;
+  const syncCave = sampleCaveState(camState.pos.x, p.y, camState.pos.z);
+  if (syncCave.inCave) {
+    resolveCaveCollision(camState.pos, null, 0.42, 1.05, p.y);
+    const syncCave2 = sampleCaveState(camState.pos.x, p.y, camState.pos.z);
+    const minY = Math.max(syncCave2.floorY + 0.75, syncCave2.waterY + 0.58);
+    const maxY = syncCave2.ceilingY - 0.50;
+    const clampedY = clamp(camState.pos.y, minY, Math.max(minY, maxY));
+    camState.smoothFloorLift = clampedY - camState.pos.y;
+    camState.pos.y = clampedY;
+  } else {
+    const floorY = getTerrainHeight(camState.pos.x, camState.pos.z) + 0.85;
+    if (camState.pos.y < floorY) {
+      camState.smoothFloorLift = floorY - camState.pos.y;
+      camState.pos.y = floorY;
+    }
   }
 
   camera.position.copy(camState.pos);
@@ -1561,6 +1577,21 @@ function teleportToFeature(kind) {
     landmarkSys.update(ov.x, ov.z);
     placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
     syncCameraImmediate();
+  } else if (kind === 'cave' || kind === 'river_cave') {
+    const ov = findNearestCaveOverlook(
+      porter.state.pos.x,
+      porter.state.pos.z,
+      kind === 'river_cave' ? 'river' : 'land'
+    );
+    camState.customOverride = false;
+    placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
+    camState.yaw = ov.yaw + Math.PI;
+    camState.pitch = typeof ov.aimPitch === 'number' ? ov.aimPitch : 0.04;
+    terrainSys.update(ov.x, ov.z, true);
+    waterSys.update(ov.x, ov.z);
+    landmarkSys.update(ov.x, ov.z);
+    placePlayerOrBikeAt(ov.x, ov.z, ov.yaw);
+    syncCameraImmediate();
   }
 }
 
@@ -1580,6 +1611,10 @@ const btnVisitGrandLake = document.getElementById('btn-visit-grand-lake');
 if (btnVisitGrandLake) btnVisitGrandLake.addEventListener('click', () => teleportToFeature('grand_lake'));
 const btnVisitVolcano = document.getElementById('btn-visit-volcano');
 if (btnVisitVolcano) btnVisitVolcano.addEventListener('click', () => teleportToFeature('volcano'));
+const btnVisitCave = document.getElementById('btn-visit-cave');
+if (btnVisitCave) btnVisitCave.addEventListener('click', () => teleportToFeature('cave'));
+const btnVisitRiverCave = document.getElementById('btn-visit-river-cave');
+if (btnVisitRiverCave) btnVisitRiverCave.addEventListener('click', () => teleportToFeature('river_cave'));
 
 // 7. Resize Handler
 window.addEventListener('resize', applyRenderResolution);
@@ -1642,7 +1677,25 @@ function animate() {
   landmarkSys.update(px, pz, dt, porter.state.pos.y);
   const t2 = bOn ? performance.now() : 0;
 
-  const shelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
+  const buildingShelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
+  const porterCave = sampleCaveState(px, porter.state.pos.y, pz);
+  const shelter = (buildingShelter && buildingShelter.inside)
+    ? buildingShelter
+    : (porterCave.inCave
+      ? {
+        cx: px,
+        cz: pz,
+        roofY: porterCave.ceilingY,
+        wallTopY: porterCave.ceilingY,
+        cosY: 1.0,
+        sinY: 0.0,
+        halfW: 22.0,
+        halfL: 22.0,
+        doorOpen: 1.0,
+        inside: true,
+        isCave: true
+      }
+      : buildingShelter);
   envCtrl.update(dt, porter.state.pos, shelter);
   snowTracks.update(dt, porter.state.pos, bikeSys.state, envCtrl.state.snowCover, envCtrl.curWx.snowIntensity, porter.state.grounded);
   const strike = envCtrl.consumeLightningStrike();
@@ -1672,7 +1725,7 @@ function animate() {
       camState.yaw += diff * (1.0 - Math.exp(-3.2 * dt));
     }
 
-    const isIndoor = !!(shelter && shelter.inside);
+    const isIndoor = !!(shelter && shelter.inside && !shelter.isCave);
     if (camState.indoorBlend === undefined) camState.indoorBlend = 0.0;
     camState.indoorBlend = mix(camState.indoorBlend, isIndoor ? 1.0 : 0.0, 1.0 - Math.exp(-7.0 * dt));
     const inB = camState.indoorBlend;
@@ -1715,22 +1768,39 @@ function animate() {
     const rayX = Math.sin(camState.smoothYaw) * cp;
     const rayZ = Math.cos(camState.smoothYaw) * cp;
 
-    // Spring-arm terrain clearance: check along the camera boom so uphill terrain smoothly shortens boom instead of pitching horizon down!
+    // Spring-arm terrain & 3D cave wall clearance: smoothly pulls camera inside caves or uphill slopes without clipping!
     const rideDistBoost = bikeSys.state.riding
       ? mix(0.85, 1.85, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
       : 0.0;
     let targetDist = mix(camState.distance + rideDistBoost, Math.min(camState.distance, 2.75), inB);
-    const caveCheck = getRiverCaveState(
-      camState.target.x + rayX * targetDist,
-      camState.target.z + rayZ * targetDist,
-      porter.state.pos.y
-    );
 
-    if (!caveCheck.inCave) {
+    if (porterCave.inCave) {
+      const caveHeadroom = porterCave.ceilingY - porterCave.floorY;
+      if (caveHeadroom < 5.5) {
+        targetDist = Math.min(targetDist, clamp(caveHeadroom * 0.85, 2.2, 4.6));
+      }
+      const probe = { x: 0, y: porter.state.pos.y, z: 0 };
+      for (let s = 1; s <= 6; s++) {
+        const dTest = (s / 6) * targetDist;
+        const tx = camState.target.x + rayX * dTest;
+        const tz = camState.target.z + rayZ * dTest;
+        probe.x = tx;
+        probe.z = tz;
+        if (resolveCaveCollision(probe, null, 0.46, 1.12, porter.state.pos.y)) {
+          const moved = Math.hypot(probe.x - tx, probe.z - tz);
+          if (moved > 0.025) {
+            targetDist = Math.min(targetDist, Math.max(1.65, dTest - moved - 0.18));
+            break;
+          }
+        }
+      }
+    } else if (!porterCave.inPortalZone) {
       for (let s = 1; s <= 4; s++) {
         const dTest = (s / 4) * camState.distance;
         const tx = camState.target.x + rayX * dTest;
         const tz = camState.target.z + rayZ * dTest;
+        const tCave = sampleCaveState(tx, porter.state.pos.y, tz);
+        if (tCave.inCave || tCave.inPortalZone) continue;
         const ty = camState.target.y + sp * dTest + 0.24;
         const gH = getTerrainHeight(tx, tz) + 0.65;
         if (ty < gH && dTest > 2.2) {
@@ -1741,17 +1811,26 @@ function animate() {
       }
     }
 
-    const distAlpha = 1.0 - Math.exp(-(targetDist < camState.smoothDist ? 9.0 : 3.5) * dt);
+    const distAlpha = 1.0 - Math.exp(-(targetDist < camState.smoothDist ? 10.5 : 3.5) * dt);
     camState.smoothDist = mix(camState.smoothDist, targetDist, distAlpha);
 
-    const desiredX = camState.target.x + rayX * camState.smoothDist;
+    let desiredX = camState.target.x + rayX * camState.smoothDist;
     const desiredY = camState.target.y + sp * camState.smoothDist + mix(0.24, 0.02, inB);
-    const desiredZ = camState.target.z + rayZ * camState.smoothDist;
+    let desiredZ = camState.target.z + rayZ * camState.smoothDist;
+
+    if (porterCave.inCave) {
+      const camClampPos = { x: desiredX, y: porter.state.pos.y, z: desiredZ };
+      resolveCaveCollision(camClampPos, null, 0.42, 1.05, porter.state.pos.y);
+      desiredX = camClampPos.x;
+      desiredZ = camClampPos.z;
+    }
 
     let neededLift = 0.0;
-    const caveCam = getRiverCaveState(desiredX, desiredZ, porter.state.pos.y);
+    const caveCam = sampleCaveState(desiredX, porter.state.pos.y, desiredZ);
     if (caveCam.inCave) {
-      const clampedY = clamp(desiredY, caveCam.floorY + 1.0, caveCam.ceilingY - 1.1);
+      const minCamY = Math.max(caveCam.floorY + 0.72, caveCam.waterY + 0.58);
+      const maxCamY = Math.max(minCamY + 0.15, caveCam.ceilingY - 0.52);
+      const clampedY = clamp(desiredY, minCamY, maxCamY);
       neededLift = clampedY - desiredY;
     } else {
       let floorY = getTerrainHeight(desiredX, desiredZ) + 0.78;
@@ -1998,5 +2077,63 @@ window.__LANDSTRANDING__ = {
   getVillageBuildings() {
     const f = getCellFeatures(Math.round(porter.state.pos.x / 800), Math.round(porter.state.pos.z / 800));
     return f.village ? f.village.buildings.map((b) => ({ kind: b.kind, x: b.x, z: b.z, yaw: b.yaw, scale: b.scale || 1 })) : [];
+  },
+  getCavesSummary() {
+    const pcx = Math.round(porter.state.pos.x / 800);
+    const pcz = Math.round(porter.state.pos.z / 800);
+    const land = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const c of getCellCaves(pcx + dx, pcz + dz)) {
+          land.push({
+            id: c.id,
+            sizeClass: c.sizeClass,
+            x: Number(c.px.toFixed(2)),
+            z: Number(c.pz.toFixed(2)),
+            floorY: Number(c.floorY0.toFixed(2)),
+            inX: Number(c.inX.toFixed(3)),
+            inZ: Number(c.inZ.toFixed(3)),
+            rx: Number(c.rx0.toFixed(2)),
+            ry: Number(c.ry0.toFixed(2)),
+            length: Number(c.length.toFixed(1)),
+            hasPool: c.hasPool
+          });
+        }
+      }
+    }
+    const pBand = Math.round(porter.state.pos.x / 1600);
+    const river = [];
+    for (let db = -1; db <= 1; db++) {
+      for (const rc of getRiverCavesInZRange(pBand + db, porter.state.pos.z - 4000, porter.state.pos.z + 4000)) {
+        river.push({
+          id: rc.id,
+          bandIdx: rc.bandIdx,
+          z0: rc.z0,
+          z1: rc.z1,
+          length: rc.length,
+          portals: rc.portals
+        });
+      }
+    }
+    return {
+      land,
+      river,
+      playerCave: sampleCaveState(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
+    };
+  },
+  teleportAtElevation(x, y, z, yaw = 0) {
+    camState.customOverride = false;
+    terrainSys.update(x, z, true);
+    waterSys.update(x, z);
+    landmarkSys.update(x, z);
+    porter.placeAt(x, z, yaw, y);
+    camState.yaw = yaw + Math.PI;
+    camState.pitch = 0.08;
+    syncCameraImmediate();
+    composer.render();
+  },
+  teleportToCave(kind = 'cave') {
+    teleportToFeature(kind === 'river' ? 'river_cave' : 'cave');
+    composer.render();
   }
 };

@@ -12,7 +12,14 @@
  */
 import * as THREE from 'three';
 import { clamp, mix, smoothstep } from './noise.js';
-import { getTerrainHeight, getTerrainNormal, sampleWorld, getRiverCaveState } from './world.js';
+import {
+  getTerrainHeight,
+  getTerrainNormal,
+  sampleWorld,
+  sampleCaveState,
+  resolveCaveCollision,
+  getRiverCaveState
+} from './world.js';
 import { enhanceMaterialWithAtmo, ATMO_UNIFORMS } from './atmosphere.js';
 
 /** Build realistic matte technical Gore-Tex / expedition snow-suit fabric texture + subtle cloth weave bump map. */
@@ -1259,8 +1266,16 @@ export function createPorter(scene, onFootstep) {
     flowX: 0, flowZ: 1, snow: 0, glacier: 0, wetness: 0, hummockAO: 0.5
   };
 
-  function placeAt(x, z, yaw = state.yaw) {
-    state.pos.set(x, getTerrainHeight(x, z), z);
+  function placeAt(x, z, yaw = state.yaw, refY = null) {
+    const baseSurfY = getTerrainHeight(x, z);
+    const checkY = typeof refY === 'number' ? refY : baseSurfY;
+    const cInfo = sampleCaveState(x, checkY, z);
+    state.pos.set(x, cInfo.inCave ? cInfo.floorY : baseSurfY, z);
+    if (cInfo.inCave) {
+      resolveCaveCollision(state.pos, null, 0.40, 1.72, state.pos.y);
+      const cAfter = sampleCaveState(state.pos.x, state.pos.y, state.pos.z);
+      if (cAfter.inCave) state.pos.y = cAfter.floorY;
+    }
     state.smoothBodyY = state.pos.y;
     state.vel.set(0, 0, 0);
     state.yaw = yaw;
@@ -1369,9 +1384,14 @@ export function createPorter(scene, onFootstep) {
 
     const nextX = state.pos.x + state.vel.x * safeDt;
     const nextZ = state.pos.z + state.vel.z * safeDt;
-    getTerrainNormal(nextX, nextZ, _groundNorm, 0.7);
+    const nextCave = sampleCaveState(nextX, state.pos.y, nextZ);
+    if (nextCave.inCave || nextCave.inPortalZone) {
+      _groundNorm.set(nextCave.normX, nextCave.normY, nextCave.normZ);
+    } else {
+      getTerrainNormal(nextX, nextZ, _groundNorm, 0.7);
+    }
 
-    // Steep cliff blocking & sliding
+    // Steep cliff blocking & sliding (uses true cave floor normal when entering or walking inside caves!)
     if (_groundNorm.y < 0.48 && state.grounded) {
       const pushDot = state.vel.x * _groundNorm.x + state.vel.z * _groundNorm.z;
       if (pushDot < 0) {
@@ -1385,12 +1405,17 @@ export function createPorter(scene, onFootstep) {
       state.pos.z = nextZ;
     }
 
+    // Smooth 3D cave wall & closed end-chamber capsule pushback (prevents clipping walls or snapping onto mountain roof!)
+    resolveCaveCollision(state.pos, state.vel, 0.40, 1.72, state.pos.y);
+
     // Boulder & village building collision resolution (supports both circles and precise oriented wall boxes)
     const resolveCols = (cols) => {
       const playerR = 0.38;
       for (const c of cols) {
         if (c.rideOnly) continue;
         if (c.doorRef && c.doorRef.openProgress > 0.65) continue;
+        // Skip surface rocks/spires sitting far overhead on top of a mountain while exploring caves below!
+        if (c.baseY !== undefined && (state.pos.y < c.baseY - 2.6 || state.pos.y > c.baseY + (c.h || 2.0) + 1.8)) continue;
         if (c.kind === 'box') {
           const dx = state.pos.x - c.x;
           const dz = state.pos.z - c.z;
@@ -1435,7 +1460,7 @@ export function createPorter(scene, onFootstep) {
 
     state.pos.y += state.vel.y * safeDt;
     sampleWorld(state.pos.x, state.pos.z, _tmpSample);
-    const caveInfo = getRiverCaveState(state.pos.x, state.pos.z, state.pos.y);
+    const caveInfo = sampleCaveState(state.pos.x, state.pos.y, state.pos.z);
     let groundY = caveInfo.inCave ? caveInfo.floorY : _tmpSample.height;
     if (landmarkSystem && landmarkSystem.getFloorHeightAt) {
       const bFloor = landmarkSystem.getFloorHeightAt(state.pos.x, state.pos.z, state.pos.y);
@@ -1445,6 +1470,12 @@ export function createPorter(scene, onFootstep) {
     const lakeSubmerge = _tmpSample.lakeDepth || 0;
     if (lakeSubmerge > 1.12) {
       groundY = Math.max(groundY, _tmpSample.lakeWaterY - 1.12);
+    }
+
+    // Cave ceiling head-clearance clamp when jumping inside low grottos or near cave haunches
+    if (caveInfo.inCave && caveInfo.ceilingY < 1e5 && state.pos.y + 1.78 > caveInfo.ceilingY) {
+      state.pos.y = Math.max(groundY, caveInfo.ceilingY - 1.78);
+      if (state.vel.y > 0.0) state.vel.y = -0.35;
     }
 
     state.wasGrounded = state.grounded;
@@ -1480,10 +1511,10 @@ export function createPorter(scene, onFootstep) {
     const suspOffset = clamp(state.smoothBodyY - state.pos.y, -0.22, 0.09);
     state.smoothBodyY = state.pos.y + suspOffset;
 
-    // Classify ground surface & wading depth (rivers, caves, and glacial lake shallows)
-    const isWading = caveInfo.inCave || _tmpSample.riverDepth > 0.18 || lakeSubmerge > 0.16;
+    // Classify ground surface & wading depth (rivers, wet river/pool caves, dry rocky caves, and glacial lake shallows)
+    const isWading = (caveInfo.inCave ? caveInfo.isWet : (_tmpSample.riverDepth > 0.18)) || lakeSubmerge > 0.16;
     if (isWading) state.surfaceType = 'water';
-    else if (_tmpSample.scree > 0.45 || _tmpSample.path > 0.35) state.surfaceType = 'gravel';
+    else if (caveInfo.inCave || _tmpSample.scree > 0.45 || _tmpSample.path > 0.35) state.surfaceType = 'gravel';
     else state.surfaceType = 'moss';
 
     state.speed = Math.hypot(state.vel.x, state.vel.z);
