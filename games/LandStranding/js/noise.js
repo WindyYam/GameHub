@@ -134,8 +134,8 @@ export function worley2(x, z, seed = 0, out = null) {
   const iz = Math.floor(z);
   const fx = x - ix;
   const fz = z - iz;
-  let f1 = 8.0;
-  let f2 = 8.0;
+  let f1Sq = 64.0;
+  let f2Sq = 64.0;
 
   for (let dz = -1; dz <= 1; dz++) {
     for (let dx = -1; dx <= 1; dx++) {
@@ -145,16 +145,18 @@ export function worley2(x, z, seed = 0, out = null) {
       const oz = hash2i(cx, cz, seed + 997);
       const vx = dx + ox - fx;
       const vz = dz + oz - fz;
-      const d = Math.hypot(vx, vz);
-      if (d < f1) {
-        f2 = f1;
-        f1 = d;
-      } else if (d < f2) {
-        f2 = d;
+      const d2 = vx * vx + vz * vz;
+      if (d2 < f1Sq) {
+        f2Sq = f1Sq;
+        f1Sq = d2;
+      } else if (d2 < f2Sq) {
+        f2Sq = d2;
       }
     }
   }
 
+  const f1 = Math.sqrt(f1Sq);
+  const f2 = Math.sqrt(f2Sq);
   const res = out || { f1: 0, f2: 0, edge: 0 };
   res.f1 = f1;
   res.f2 = f2;

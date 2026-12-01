@@ -539,7 +539,13 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
   // Fast analytical clear-air path on crisp clear skies (skips volumetric raymarch completely!)
   if (uFogLowDensity < 0.00038 && uRainWetness < 0.12) {
     vec3 clearAir = uFogColor * vec3(0.92, 0.97, 1.04) + uAuroraTint * 0.024 * uAuroraStrength * uNightFactor;
-    return mix(col, clearAir, clamp(baseAir * 1.18, 0.0, 0.72));
+    vec3 res = mix(col, clearAir, clamp(baseAir * 1.18, 0.0, 0.72));
+    float edgeDissolve = smoothstep(7200.0, 12400.0, dist);
+    if (edgeDissolve > 0.001) {
+      vec3 horizSky = mix(uSkyHorizon, clearAir, 0.35);
+      res = mix(res, horizSky, edgeDissolve);
+    }
+    return res;
   }
 
   // Optimized 3-step smooth C2 ray-marched flowing volumetric cloud-fog
@@ -563,7 +569,8 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
   float cloudOpt = fogDist * (uFogLowDensity * 1.72 + uFogDensity * 0.62) * avgCloud;
   float cloudFog = (1.0 - exp(-cloudOpt)) * mix(0.93, 0.985, stormAmt);
 
-  float maxFog = mix(0.76, 0.975, clamp(uRainWetness * 0.92, 0.0, 1.0));
+  float denseWx = max(uRainWetness * 0.92, smoothstep(0.00085, 0.0026, uFogLowDensity));
+  float maxFog = mix(0.78, 0.985, clamp(denseWx, 0.0, 1.0));
   float totalFog = clamp(max(baseAir, baseAir * 0.32 + cloudFog), 0.0, maxFog);
 
   // Harmonize fog inscattering with sky storm luminance: sunlit silver crests on overcast/parting days -> brooding Nordic storm slate in gales!
@@ -580,7 +587,14 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
   // Subtle multi-hued mist tint matching live Aurora Borealis palette at night
   scatterCol += uAuroraTint * 0.024 * uAuroraStrength * uNightFactor;
 
-  return mix(col, scatterCol, totalFog);
+  vec3 fogged = mix(col, scatterCol, totalFog);
+  float edgeDissolve = smoothstep(7200.0, 12400.0, dist);
+  if (edgeDissolve > 0.001) {
+    float skyFogW = smoothstep(0.10, 0.65, uCloudCoverage + uRainWetness * 0.5);
+    vec3 horizTarget = mix(uSkyHorizon, scatterCol, clamp(totalFog * skyFogW, 0.0, 1.0));
+    fogged = mix(fogged, horizTarget, edgeDissolve);
+  }
+  return fogged;
 }
 
 vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {

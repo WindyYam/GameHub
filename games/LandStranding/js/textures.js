@@ -80,8 +80,8 @@ function tileWorley(u, v, cells, seed, out = _wRes) {
   const iy = Math.floor(y);
   const fx = x - ix;
   const fy = y - iy;
-  let f1 = 8;
-  let f2 = 8;
+  let f1Sq = 64.0;
+  let f2Sq = 64.0;
   let bestId = 0;
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
@@ -91,16 +91,18 @@ function tileWorley(u, v, cells, seed, out = _wRes) {
       const ry = tileHash(cx, cy, cells, seed + 577);
       const vx = dx + rx - fx;
       const vy = dy + ry - fy;
-      const d = Math.sqrt(vx * vx + vy * vy);
-      if (d < f1) {
-        f2 = f1;
-        f1 = d;
+      const d2 = vx * vx + vy * vy;
+      if (d2 < f1Sq) {
+        f2Sq = f1Sq;
+        f1Sq = d2;
         bestId = tileHash(cx, cy, cells, seed + 1237);
-      } else if (d < f2) {
-        f2 = d;
+      } else if (d2 < f2Sq) {
+        f2Sq = d2;
       }
     }
   }
+  const f1 = Math.sqrt(f1Sq);
+  const f2 = Math.sqrt(f2Sq);
   out.f1 = f1;
   out.f2 = f2;
   out.edge = f2 - f1;
@@ -108,7 +110,7 @@ function tileWorley(u, v, cells, seed, out = _wRes) {
   return out;
 }
 
-function makeDataTexture(rgba, size, { srgb = false, repeat = true, anisotropy = 16 } = {}) {
+function makeDataTexture(rgba, size, { srgb = false, repeat = true, anisotropy = 4 } = {}) {
   const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -121,7 +123,7 @@ function makeDataTexture(rgba, size, { srgb = false, repeat = true, anisotropy =
   return tex;
 }
 
-function heightToNormalDataTexture(heights, size, strength = 3.2) {
+function heightToNormalDataTexture(heights, size, strength = 3.2, aoMin = 0.35) {
   const rgba = new Uint8Array(size * size * 4);
   const mask = size - 1;
 
@@ -159,88 +161,126 @@ function heightToNormalDataTexture(heights, size, strength = 3.2) {
       rgba[idx] = Math.round((nx * 0.5 + 0.5) * 255);
       rgba[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
       rgba[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      rgba[idx + 3] = 255;
+      rgba[idx + 3] = Math.round(clamp(aoMin + heights[row0 + x] * (1.0 - aoMin), 0, 1) * 255);
     }
   }
   return makeDataTexture(rgba, size, { srgb: false });
 }
 
 /**
- * 1. Crisp Sunlit Icelandic Meadow Turf & Woolly Moss — 512x512 high-detail botanical ground.
- * Synthesizes fine directional grass/moss micro-blades, sunlit chartreuse-gold tips, crisp root crevices
- * & mossy micro-tufts with full sRGB PBR dynamic range (never muddy or blurry!).
+ * 0. Shared Multi-Channel Terrain Noise LUT (256x256) & Analytical Slope LUT (128x128).
+ * Replaces ~35 per-pixel procedural FBM/Ridged evaluations in shaders with 2-3 hardware-filtered taps!
+ * R: macro FBM, G: warped meso FBM, B: ridged erosion/couloir veins, A: micro grain stipple.
  */
-function createMossTextures(size = 512) {
-  const rgba = new Uint8Array(size * size * 4);
-  const hBuf = new Float32Array(size * size);
-  const wA = { f1: 0, f2: 0, edge: 0, id: 0 };
-  const wB = { f1: 0, f2: 0, edge: 0, id: 0 };
+function createTerrainNoiseLUTs() {
+  const size = 256;
+  const count = size * size;
+  const rBuf = new Float32Array(count);
+  const gBuf = new Float32Array(count);
+  const bBuf = new Float32Array(count);
+  const aBuf = new Float32Array(count);
+
+  const normalizeBuf = (buf) => {
+    let mn = 1e9;
+    let mx = -1e9;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] < mn) mn = buf[i];
+      if (buf[i] > mx) mx = buf[i];
+    }
+    const span = Math.max(mx - mn, 1e-4);
+    for (let i = 0; i < buf.length; i++) {
+      buf[i] = clamp((buf[i] - mn) / span, 0, 1);
+    }
+  };
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      // Multi-scale domain warp breaks up cellular regularity into organic woven turf & woolly moss
-      const warpU = (tileFbm(u, v, 3, 3, 71) - 0.5) * 0.19 + (tileFbm(u, v, 8, 2, 137) - 0.5) * 0.06;
-      const warpV = (tileFbm(u + 0.37, v - 0.21, 3, 3, 89) - 0.5) * 0.19 + (tileFbm(u + 0.19, v - 0.43, 8, 2, 149) - 0.5) * 0.06;
+      const wu = (u + (tileFbm(u, v, 3, 2, 3041) - 0.5) * 0.14 + 1.0) % 1.0;
+      const wv = (v + (tileFbm(u + 0.37, v - 0.21, 3, 2, 3079) - 0.5) * 0.14 + 1.0) % 1.0;
+      const idx = y * size + x;
+      rBuf[idx] = tileFbm(u, v, 4, 4, 3101);
+      gBuf[idx] = tileFbm(wu, wv, 8, 4, 3203);
+      bBuf[idx] = tileRidged(wu, wv, 6, 4, 3307);
+      aBuf[idx] = tileFbm(u, v, 24, 3, 3407) * 0.62 + tileNoise(u, v, 64, 3511) * 0.38;
+    }
+  }
+
+  normalizeBuf(rBuf);
+  normalizeBuf(gBuf);
+  normalizeBuf(bBuf);
+  normalizeBuf(aBuf);
+
+  const rgba = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    rgba[i * 4] = Math.round(rBuf[i] * 255);
+    rgba[i * 4 + 1] = Math.round(gBuf[i] * 255);
+    rgba[i * 4 + 2] = Math.round(bBuf[i] * 255);
+    rgba[i * 4 + 3] = Math.round(aBuf[i] * 255);
+  }
+
+  return {
+    noiseLUT: makeDataTexture(rgba, size, { srgb: false, repeat: true, anisotropy: 1 })
+  };
+}
+
+/**
+ * 1. Velvety Icelandic Woolly Moss (Racomitrium lanuginosum) & Turf — 512x512.
+ * Continuous plush mossy pillows & dense fibrous velvet tufts (zero polygonal cracks or harsh ripples!).
+ */
+function createMossTextures(size = 512) {
+  const rgba = new Uint8Array(size * size * 4);
+  const hBuf = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const warpU = (tileFbm(u, v, 3, 3, 71) - 0.5) * 0.14 + (tileFbm(u, v, 8, 2, 137) - 0.5) * 0.04;
+      const warpV = (tileFbm(u + 0.37, v - 0.21, 3, 3, 89) - 0.5) * 0.14 + (tileFbm(u + 0.19, v - 0.43, 8, 2, 149) - 0.5) * 0.04;
       const wu = (u + warpU + 1.0) % 1.0;
       const wv = (v + warpV + 1.0) % 1.0;
 
-      // Fine organic moss micro-tufts (higher frequency to avoid blobby polka-dot repetition at range)
-      tileWorley(wu, wv, 22, 107, wA);
-      tileWorley(wu, wv, 48, 211, wB);
-      const tuft = Math.pow(clamp(1.0 - wA.f1 * 0.92, 0, 1), 0.80);
-      const clump = Math.pow(clamp(1.0 - wB.f1 * 1.08, 0, 1), 0.84);
-      const rootCrev = clamp(wA.edge * 2.8, 0, 1);
+      // Continuous plush Racomitrium woolly moss pillows + dense fine velvet fiber tufts (zero polygonal cracks!)
+      const pillowBroad = tileFbm(wu, wv, 5, 4, 271);
+      const tuftMid = tileFbm(wu, wv, 13, 4, 293);
+      const woolCluster = tileFbm((wu + 0.17) % 1.0, (wv + 0.69) % 1.0, 28, 3, 307);
+      const microLeaf = tileFbm(u, v, 64, 2, 409);
+      const fuzzGrain = tileNoise(u, v, 192, 463);
 
-      // Four non-orthogonal fine botanical blade/moss-fiber directions (organic woven turf, zero grid!)
-      const strandA = tileNoise((u * 2.0 + v * 0.38) % 1.0, (v * 0.48 - u * 0.18 + 1.0) % 1.0, 96, 331);
-      const strandB = tileNoise((u * 0.42 - v * 0.26 + 1.0) % 1.0, (v * 2.0 + u * 0.32) % 1.0, 96, 389);
-      const strandC = tileNoise((u * 1.41 + v * 1.41) % 1.0, (v * 0.54 - u * 0.54 + 1.0) % 1.0, 88, 419);
-      const strandD = tileNoise((u * 1.35 - v * 1.25 + 2.0) % 1.0, (v * 0.62 + u * 0.48) % 1.0, 112, 443);
-      const blades = Math.max(Math.max(strandA * 0.96, strandB * 0.96), Math.max(strandC * 0.92, strandD * 0.90));
-
-      const macroFbm = tileFbm(wu, wv, 5, 4, 271);
-      const ridgedTurf = tileRidged(wu, wv, 10, 3, 293);
-      const fuzz = tileFbm(u, v, 24, 4, 307);
-      const microBud = tileNoise(u, v, 144, 409);
-      const grain = tileNoise(u, v, 224, 463);
-
+      const pillowDome = Math.pow(clamp(pillowBroad * 0.55 + tuftMid * 0.45, 0, 1), 0.85);
       const h = clamp(
-        (macroFbm * 0.20 +
-        ridgedTurf * 0.14 +
-        tuft * 0.13 +
-        clump * 0.14 +
-        blades * 0.21 +
-        fuzz * 0.10 +
-        microBud * 0.05 +
-        grain * 0.03) * (0.76 + 0.24 * rootCrev),
+        pillowDome * 0.46 +
+        woolCluster * 0.28 +
+        microLeaf * 0.18 +
+        fuzzGrain * 0.08,
         0,
         1
       );
       hBuf[y * size + x] = h;
 
-      // Cohesive vibrant Icelandic moss & turf albedo matching original sunlit art direction
-      const tipMask = clamp((h - 0.36) * 1.75, 0, 1);
-      const darkCrev = clamp(0.28 + h * 0.92, 0, 1);
-      const patchTint = wA.id * 0.30 + macroFbm * 0.50 + fuzz * 0.20;
+      // Balanced natural Icelandic olive-moss & turf sRGB albedo (works cleanly for both terrain & turf roofs)
+      const tipMask = clamp((h - 0.42) * 1.75, 0, 1);
+      const shadeAO = clamp(0.42 + Math.pow(h, 0.90) * 0.62, 0, 1);
+      const patchTint = clamp(pillowBroad * 0.52 + woolCluster * 0.32 + microLeaf * 0.16, 0, 1);
 
-      let r = mix(42, mix(96, 134, patchTint), darkCrev);
-      let g = mix(54, mix(118, 144, patchTint * 0.80), darkCrev);
-      let b = mix(20, mix(36, 48, patchTint * 0.65), darkCrev);
+      let r = mix(46, mix(112, 138, patchTint), shadeAO);
+      let g = mix(54, mix(128, 148, patchTint * 0.86), shadeAO);
+      let b = mix(28, mix(66, 80, patchTint * 0.76), shadeAO);
 
-      // Sunlit golden-olive grass blade tips & woolly moss highlights
-      const bladeTip = clamp(tipMask * (0.35 + 0.65 * blades) * (0.55 + 0.45 * microBud), 0, 1);
-      r = mix(r, 174, bladeTip * 0.52);
-      g = mix(g, 186, bladeTip * 0.50);
-      b = mix(b, 72, bladeTip * 0.40);
+      // Soft sunlit chartreuse-gold moss tips
+      const goldTips = clamp(tipMask * (0.45 + 0.55 * microLeaf), 0, 1);
+      r = mix(r, 178, goldTips * 0.42);
+      g = mix(g, 186, goldTips * 0.40);
+      b = mix(b, 122, goldTips * 0.30);
 
-      // Subtle silvery-sage Racomitrium lichen tips & dry sedge wisps
-      if (fuzz > 0.66 && h > 0.52) {
-        const lt = clamp((fuzz - 0.66) * 2.4, 0, 0.36);
-        r = mix(r, 166, lt);
-        g = mix(g, 166, lt);
-        b = mix(b, 108, lt);
+      // Subtle silvery-sage Racomitrium lichen frost on high fuzzy crests
+      if (woolCluster > 0.62 && h > 0.56) {
+        const lichenAmt = clamp((woolCluster - 0.62) * 2.1 * (h - 0.50), 0, 0.36);
+        r = mix(r, 172, lichenAmt);
+        g = mix(g, 178, lichenAmt);
+        b = mix(b, 152, lichenAmt);
       }
 
       const idx = (y * size + x) * 4;
@@ -253,59 +293,55 @@ function createMossTextures(size = 512) {
 
   return {
     map: makeDataTexture(rgba, size, { srgb: true }),
-    normalMap: heightToNormalDataTexture(hBuf, size, 5.4)
+    normalMap: heightToNormalDataTexture(hBuf, size, 2.2, 0.28)
   };
 }
 
 /**
- * 2. Weathered Columnar & Fractured Icelandic Basalt Cliff — 512x512.
- * Preserves the original crisp weathered slate-grey volcanic stone palette with organic non-repetitive facets.
+ * 2. Chiseled & Fractured Icelandic Volcanic Basalt Cliff — 512x512.
+ * Blocky fractured rock planes, 3 subtle irregular horizontal bedding joints & sparse vertical columnar fissures.
  */
 function createBasaltCliffTextures(size = 512) {
   const rgba = new Uint8Array(size * size * 4);
   const hBuf = new Float32Array(size * size);
-  const wBlock = { f1: 0, f2: 0, edge: 0, id: 0 };
-  const wFract = { f1: 0, f2: 0, edge: 0, id: 0 };
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
 
-      // Strong isotropic geological domain warp breaks directional striping or tiling
-      const wU = (tileFbm(u, v, 4, 3, 503) - 0.5) * 0.16;
-      const wV = (tileFbm(u + 0.37, v - 0.23, 4, 3, 521) - 0.5) * 0.16;
-      const uu = (u + wU + 1.0) % 1.0;
-      const vv = (v + wV + 1.0) % 1.0;
+      // Gentle low-frequency geological dip without wavy zebra distortion
+      const warpV = (tileFbm(u, v, 2, 2, 503) - 0.5) * 0.024;
+      const warpU = (tileFbm(u + 0.37, v - 0.23, 3, 2, 541) - 0.5) * 0.036;
+      const uu = (u + warpU + 1.0) % 1.0;
+      const vv = (v + warpV + 1.0) % 1.0;
 
-      // Chaotic isotropic Voronoi basalt fracture blocks (clean weathered slate-grey)
-      tileWorley(uu, vv, 7, 607, wBlock);
-      tileWorley(uu, vv, 17, 653, wFract);
-
-      const blockEdge = clamp(wBlock.edge * 4.4, 0, 1);
-      const fractEdge = clamp(wFract.edge * 3.8, 0, 1);
-      const blockStep = 0.44 + 0.56 * wBlock.id;
-
-      const ridgeA = tileRidged(uu, vv, 8, 4, 601);
-      const ridgeB = tileRidged((uu + 0.41) % 1.0, (vv + 0.19) % 1.0, 16, 4, 709);
-      const rockGrain = tileFbm(u, v, 24, 4, 811);
+      // Chunky multi-scale fractured basalt planes & anisotropic strata/columnar fissures (zero repeating horizontal lines!)
+      const blockBroad = tileFbm(uu, vv, 4, 3, 607);
+      const strataLedge = tileRidged(uu, (vv * 2.0) % 1.0, 3, 3, 577);
+      const chiselA = tileRidged(uu, vv, 7, 4, 709);
+      const chiselB = tileRidged(uu, vv, 14, 3, 757);
+      const vertCrack = tileRidged((uu * 2.0) % 1.0, vv, 5, 2, 653);
+      const rockGrain = tileFbm(u, v, 28, 3, 811);
       const microChip = tileNoise(u, v, 144, 907);
 
-      const fissureAO = Math.min(blockEdge, 0.34 + 0.66 * fractEdge);
-      const h = clamp(
-        (blockStep * 0.34 + ridgeA * 0.26 + ridgeB * 0.16 + rockGrain * 0.15 + microChip * 0.09) * (0.34 + 0.66 * fissureAO),
-        0,
-        1
-      );
+      const strataFissure = 1.0 - clamp((strataLedge - 0.72) / 0.28, 0, 1) * 0.38 * (0.45 + 0.55 * blockBroad);
+      const vertFissure = 1.0 - clamp((vertCrack - 0.76) / 0.24, 0, 1) * 0.34 * (0.45 + 0.55 * tileFbm((uu + 0.19) % 1.0, vv, 4, 2, 677));
+
+      const faceH = 0.26 + blockBroad * 0.24 + strataLedge * 0.16 + chiselA * 0.18 + chiselB * 0.10 + rockGrain * 0.06;
+      const h = clamp(faceH * Math.min(strataFissure, vertFissure) + microChip * 0.04, 0, 1);
       hBuf[y * size + x] = h;
 
-      // Weathered cool slate-grey basalt with original contrast (#242a30 fissures -> #8e969e sunlit rock faces)
-      const edgeHighlight = clamp((1.0 - wBlock.f1) * 0.32 + ridgeA * 0.22, 0, 1);
-      const base = mix(34, 128, Math.pow(h, 0.88)) + edgeHighlight * 20;
-      const mineralTint = (wBlock.id - 0.5) * 14.0;
-      const r = base - 1.5 + mineralTint * 0.50;
-      const g = base + 0.5 + mineralTint * 0.20;
-      const b = base + 4.5 - mineralTint * 0.30;
+      // Deep fissure (24,27,32) -> primary weathered basalt (54,58,65) -> dry chipped rock edges (94,99,106)
+      const tH = Math.pow(h, 0.92);
+      let r = mix(24, mix(54, 94, tH), clamp(h * 1.18, 0, 1));
+      let g = mix(27, mix(58, 99, tH), clamp(h * 1.18, 0, 1));
+      let b = mix(32, mix(65, 106, tH), clamp(h * 1.18, 0, 1));
+
+      const tuffWarm = clamp((tileFbm(u + 0.2, v - 0.1, 4, 3, 859) - 0.52) * 1.8, 0, 0.45);
+      r = mix(r, r * 1.10 + 4, tuffWarm);
+      g = mix(g, g * 1.02 + 1, tuffWarm);
+      b = mix(b, b * 0.92 - 2, tuffWarm);
 
       const idx = (y * size + x) * 4;
       rgba[idx] = clamp(Math.round(r), 0, 255);
@@ -317,98 +353,102 @@ function createBasaltCliffTextures(size = 512) {
 
   return {
     map: makeDataTexture(rgba, size, { srgb: true }),
-    normalMap: heightToNormalDataTexture(hBuf, size, 6.8)
+    normalMap: heightToNormalDataTexture(hBuf, size, 3.8, 0.32)
   };
 }
 
 /**
- * 3. Weathered Icelandic Volcanic Cobbles, River Stones & Scree Gravel — 512x512.
- * High-contrast multi-toned grey river cobbles & fractured scree with crisp normal relief.
+ * 3. Volcanic Black Sandur & Angular Basalt Shingle — 512x512.
+ * Compacted dark charcoal volcanic sand with half-buried angular basalt chips & dark river shingle (ZERO white polka dots!).
  */
 function createScreeTextures(size = 512) {
   const rgba = new Uint8Array(size * size * 4);
   const hBuf = new Float32Array(size * size);
   const wA = { f1: 0, f2: 0, edge: 0, id: 0 };
   const wB = { f1: 0, f2: 0, edge: 0, id: 0 };
-  const wC = { f1: 0, f2: 0, edge: 0, id: 0 };
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      tileWorley(u, v, 12, 1103, wA);
-      tileWorley(u, v, 28, 1201, wB);
-      tileWorley(u, v, 56, 1277, wC);
-      const ash = tileFbm(u, v, 16, 4, 1307);
-      const grit = tileNoise(u, v, 160, 1361);
+      const wu = (u + (tileFbm(u, v, 6, 2, 1087) - 0.5) * 0.08 + 1.0) % 1.0;
+      const wv = (v + (tileFbm(u + 0.29, v - 0.17, 6, 2, 1093) - 0.5) * 0.08 + 1.0) % 1.0;
 
-      const stoneA = clamp(1.0 - wA.f1 * 1.22, 0, 1) * clamp(wA.edge * 4.2, 0, 1);
-      const stoneB = clamp(1.0 - wB.f1 * 1.22, 0, 1) * clamp(wB.edge * 3.6, 0, 1);
-      const stoneC = clamp(1.0 - wC.f1 * 1.18, 0, 1);
+      tileWorley(wu, wv, 18, 1103, wA);
+      tileWorley(wu, wv, 38, 1201, wB);
+      const sandBase = tileFbm(u, v, 16, 4, 1307);
+      const fineGrit = tileNoise(u, v, 144, 1361);
 
-      const h = clamp(stoneA * 0.48 + stoneB * 0.28 + stoneC * 0.14 + ash * 0.06 + grit * 0.04, 0, 1);
+      // Flat-topped half-buried angular shingle chips resting on dark volcanic sand
+      const chipA = clamp((0.55 - wA.f1) * 2.4, 0, 1) * clamp(wA.edge * 3.6, 0, 1);
+      const chipB = clamp((0.52 - wB.f1) * 2.2, 0, 1) * clamp(wB.edge * 3.2, 0, 1);
+      const chipHeight = Math.max(chipA * 0.78, chipB * 0.58);
+      const h = clamp(sandBase * 0.28 + chipHeight * 0.60 + fineGrit * 0.12, 0, 1);
       hBuf[y * size + x] = h;
 
-      // Multi-toned weathered grey basalt cobbles & pebbles (#262a2e crevices -> #929aa0 lit pebbles)
-      const stoneVar = mix(0.68, 1.32, wA.id);
-      const warmTint = (wB.id - 0.5) * 10.0;
-      const c = mix(32, 118, Math.pow(h, 0.88)) * stoneVar;
+      // Cohesive natural dark volcanic basalt shingle tones (34..110 — never stark white speckles!)
+      const isChip = clamp(chipHeight * 1.45, 0, 1);
+      const chipShade = mix(56, 98, wA.id * 0.65 + wB.id * 0.35) + (fineGrit - 0.5) * 14.0;
+      const sandShade = mix(34, 52, sandBase * 0.65 + fineGrit * 0.35);
+      const c = mix(sandShade, chipShade, isChip);
+      const mineralTint = (wB.id - 0.5) * 6.0;
+
       const idx = (y * size + x) * 4;
-      rgba[idx] = clamp(Math.round(c - 1 + warmTint * 0.5), 0, 255);
-      rgba[idx + 1] = clamp(Math.round(c + 0.5 + warmTint * 0.2), 0, 255);
-      rgba[idx + 2] = clamp(Math.round(c + 4.0 - warmTint * 0.4), 0, 255);
+      rgba[idx] = clamp(Math.round(c - 1.5 + mineralTint * 0.5), 0, 255);
+      rgba[idx + 1] = clamp(Math.round(c + 0.5 + mineralTint * 0.2), 0, 255);
+      rgba[idx + 2] = clamp(Math.round(c + 4.0 - mineralTint * 0.4), 0, 255);
       rgba[idx + 3] = clamp(Math.round(h * 255), 0, 255);
     }
   }
 
   return {
     map: makeDataTexture(rgba, size, { srgb: true }),
-    normalMap: heightToNormalDataTexture(hBuf, size, 5.8)
+    normalMap: heightToNormalDataTexture(hBuf, size, 3.8, 0.42)
   };
 }
 
 /**
- * 4. Damp Volcanic Peat, Mud & Pebble Footpath — 512x512.
- * Rich earthy dark umber-charcoal soil with embedded volcanic pebbles.
+ * 4. Compacted Icelandic Volcanic Peat & Fine Grit Footpath — 512x512.
+ * Rich damp umber-peat loam with subtle mud undulations and low-contrast embedded volcanic grit.
  */
 function createDirtPathTextures(size = 512) {
   const rgba = new Uint8Array(size * size * 4);
   const hBuf = new Float32Array(size * size);
-  const wGrit = { f1: 0, f2: 0, edge: 0, id: 0 };
-  const wPeb = { f1: 0, f2: 0, edge: 0, id: 0 };
+  const wGritA = { f1: 0, f2: 0, edge: 0, id: 0 };
+  const wGritB = { f1: 0, f2: 0, edge: 0, id: 0 };
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const mud = tileFbm(u, v, 8, 4, 1409);
-      tileWorley(u, v, 20, 1511, wPeb);
-      tileWorley(u, v, 48, 1559, wGrit);
+      tileWorley(u, v, 34, 1511, wGritA);
+      tileWorley(u, v, 68, 1559, wGritB);
       const micro = tileNoise(u, v, 144, 1583);
 
-      const peb = clamp(1.0 - wPeb.f1 * 1.45, 0, 1);
-      const grit = clamp(1.0 - wGrit.f1 * 1.3, 0, 1);
-      const h = clamp(mud * 0.50 + peb * 0.28 + grit * 0.14 + micro * 0.08, 0, 1);
+      const gritA = clamp((0.46 - wGritA.f1) * 2.2, 0, 1);
+      const gritB = clamp((0.46 - wGritB.f1) * 2.0, 0, 1);
+      const h = clamp(mud * 0.56 + gritA * 0.22 + gritB * 0.12 + micro * 0.10, 0, 1);
       hBuf[y * size + x] = h;
 
-      // Earthy damp Icelandic brown-peat soil with dark grey volcanic stones
-      const isPebble = clamp((peb - 0.38) * 3.0, 0, 1);
-      const soilR = mix(24, 68, h);
-      const soilG = mix(19, 54, h);
-      const soilB = mix(13, 35, h);
-      const rockC = mix(24, 52, wPeb.id);
+      // Damp volcanic umber-peat soil (40,32,24 -> 86,72,54) with subtle dark basalt grit
+      const isGrit = clamp(Math.max(gritA, gritB * 0.7) * 1.1, 0, 0.65);
+      const soilR = mix(40, 86, h);
+      const soilG = mix(32, 72, h);
+      const soilB = mix(24, 54, h);
+      const rockC = mix(42, 66, wGritA.id);
 
       const idx = (y * size + x) * 4;
-      rgba[idx] = clamp(Math.round(mix(soilR, rockC, isPebble * 0.72)), 0, 255);
-      rgba[idx + 1] = clamp(Math.round(mix(soilG, rockC + 1, isPebble * 0.72)), 0, 255);
-      rgba[idx + 2] = clamp(Math.round(mix(soilB, rockC + 3, isPebble * 0.72)), 0, 255);
+      rgba[idx] = clamp(Math.round(mix(soilR, rockC, isGrit)), 0, 255);
+      rgba[idx + 1] = clamp(Math.round(mix(soilG, rockC + 1, isGrit)), 0, 255);
+      rgba[idx + 2] = clamp(Math.round(mix(soilB, rockC + 3, isGrit)), 0, 255);
       rgba[idx + 3] = clamp(Math.round(h * 255), 0, 255);
     }
   }
 
   return {
     map: makeDataTexture(rgba, size, { srgb: true }),
-    normalMap: heightToNormalDataTexture(hBuf, size, 3.8)
+    normalMap: heightToNormalDataTexture(hBuf, size, 3.2, 0.40)
   };
 }
 
@@ -890,6 +930,7 @@ function createFloraTextures() {
 }
 
 export function createTextureLibrary() {
+  const luts = createTerrainNoiseLUTs();
   const moss = createMossTextures(512);
   const basaltCliff = createBasaltCliffTextures(512);
   const scree = createScreeTextures(512);
@@ -902,6 +943,7 @@ export function createTextureLibrary() {
   const flora = createFloraTextures();
 
   return {
+    noiseLUT: luts.noiseLUT,
     moss,
     basaltCliff,
     scree,

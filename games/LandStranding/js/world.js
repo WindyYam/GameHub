@@ -201,6 +201,8 @@ export function getNearestTrunkDist(x, z) {
 
 const _cellCache = new Map();
 const _neighCache = new Map();
+const _escarpCache = new Map();
+const _escarpNeighCache = new Map();
 const _caveCellCache = new Map();
 const _caveNeighCache = new Map();
 const _riverCaveBlockCache = new Map();
@@ -220,6 +222,8 @@ export function setWorldSeed(seedStr) {
   _seedInt = seedFromString(clean);
   _cellCache.clear();
   _neighCache.clear();
+  _escarpCache.clear();
+  _escarpNeighCache.clear();
   _caveCellCache.clear();
   _caveNeighCache.clear();
   _riverCaveBlockCache.clear();
@@ -805,6 +809,56 @@ export function getTrunkCenterOverburden(z, bandIdx = 0) {
   return mix(sampleTrunkOverSlice(bandIdx, zi), sampleTrunkOverSlice(bandIdx, zi + 1), frac);
 }
 
+function getCellEscarpment(cx, cz) {
+  const k = ((cx + 4096) << 13) | (cz + 4096);
+  let esc = _escarpCache.get(k);
+  if (esc) return esc;
+
+  const h0 = hash2i(cx, cz, _seedInt + 11);
+  const h1 = hash2i(cx, cz, _seedInt + 29);
+  const h2 = hash2i(cx, cz, _seedInt + 47);
+  const h3 = hash2i(cx, cz, _seedInt + 71);
+  const h4 = hash2i(cx, cz, _seedInt + 97);
+
+  const originX = cx * CELL_SIZE;
+  const originZ = cz * CELL_SIZE;
+  const isOriginCell = cx === 0 && cz === 0;
+
+  // Stepped Basalt Escarpment (~76% of all cells; always present near origin valley)
+  const hasEscarpment = isOriginCell || h0 > 0.24;
+  // Normal (nx, nz) points FROM the mossy valley UP onto the basalt escarpment plateau
+  const angle = (h1 - 0.5) * Math.PI * 2.0;
+  const nx = Math.cos(angle);
+  const nz = Math.sin(angle);
+  const tx = -nz; // Tangent along escarpment wall
+  const tz = nx;
+
+  // Offset escarpment center slightly to one side so a generous mossy valley lies in front of it
+  const centerX = originX + nx * (70 + (h2 - 0.5) * 110) + tx * ((h3 - 0.5) * 140);
+  const centerZ = originZ + nz * (70 + (h2 - 0.5) * 110) + tz * ((h3 - 0.5) * 140);
+  const cliffHeight = 72 + h4 * 56; // 72m..128m dramatic Icelandic basalt cliff walls
+
+  esc = { hasEscarpment, centerX, centerZ, nx, nz, tx, tz, cliffHeight };
+  if (_escarpCache.size > 4096) _escarpCache.clear();
+  _escarpCache.set(k, esc);
+  return esc;
+}
+
+function getNeighborEscarpments(cx, cz) {
+  const k = ((cx + 4096) << 13) | (cz + 4096);
+  let arr = _escarpNeighCache.get(k);
+  if (arr) return arr;
+  arr = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      arr.push(getCellEscarpment(cx + dx, cz + dz));
+    }
+  }
+  if (_escarpNeighCache.size > 4096) _escarpNeighCache.clear();
+  _escarpNeighCache.set(k, arr);
+  return arr;
+}
+
 function getNeighborCells(cx, cz) {
   const k = ((cx + 4096) << 13) | (cz + 4096);
   let arr = _neighCache.get(k);
@@ -855,19 +909,7 @@ export function getCellFeatures(cx, cz) {
   const originZ = cz * CELL_SIZE;
   const isOriginCell = cx === 0 && cz === 0;
 
-  // 1. Stepped Basalt Escarpment (~76% of all cells; always present near origin valley)
-  const hasEscarpment = isOriginCell || h0 > 0.24;
-  // Normal (nx, nz) points FROM the mossy valley UP onto the basalt escarpment plateau
-  const angle = (h1 - 0.5) * Math.PI * 2.0;
-  const nx = Math.cos(angle);
-  const nz = Math.sin(angle);
-  const tx = -nz; // Tangent along escarpment wall
-  const tz = nx;
-
-  // Offset escarpment center slightly to one side so a generous mossy valley lies in front of it
-  const centerX = originX + nx * (70 + (h2 - 0.5) * 110) + tx * ((h3 - 0.5) * 140);
-  const centerZ = originZ + nz * (70 + (h2 - 0.5) * 110) + tz * ((h3 - 0.5) * 140);
-  const cliffHeight = 72 + h4 * 56; // 72m..128m dramatic Icelandic basalt cliff walls
+  const { hasEscarpment, centerX, centerZ, nx, nz, tx, tz, cliffHeight } = getCellEscarpment(cx, cz);
 
   // 2. Waterfall & Hydrologically Connected Tributary Stream merging seamlessly into the Infinite Trunk River!
   const hasRiver = isOriginCell || h2 > 0.26;
@@ -1879,6 +1921,267 @@ function getNeighborCaves(cx, cz) {
   return arr;
 }
 
+const _geoState = {
+  h: 0,
+  cliffInfluence: 0,
+  talusScree: 0,
+  wfSprayWet: 0,
+  rangePresence: 0,
+  glacierTrough: 0,
+  riverMask: 0,
+  riverDepth: 0,
+  flowX: 0,
+  flowZ: 1,
+  pathMask: 0,
+  lakeMask: 0,
+  lakeDepth: 0,
+  lakeWaterY: 16.0,
+  lakeShoreDist: -9999.0,
+  volcanoHeat: 0.0
+};
+
+function evalContinentalBase(x, z, s) {
+  const valleyLow = fbm2(x * 0.0014, z * 0.0014, 4, _seedInt + 7);
+  const broadRidge = ridged2(x * 0.0016 + 4.2, z * 0.0016 - 2.1, 4, _seedInt + 23);
+  const steepCrag = ridged2(x * 0.013 - 1.7, z * 0.013 + 3.9, 4, _seedInt + 37);
+  const medSwell = fbm2(x * 0.0085, z * 0.0085, 4, _seedInt + 41);
+  const rollingMound = (fbm2(x * 0.022 + 2.3, z * 0.022 - 3.7, 3, _seedInt + 59) - 0.5) * 3.6;
+
+  const rangeNoise = warpedFbm2(x * 0.00014 + 3.1, z * 0.00014 - 5.4, 0.56, 3, _seedInt + 811);
+  const valleyOpenGuard = smoothstep(1100.0, 2200.0, Math.hypot(x, z));
+  const rangePresence = smoothstep(0.60, 0.82, rangeNoise) * valleyOpenGuard;
+
+  const massifField = warpedFbm2(x * 0.00028 - 4.7, z * 0.00028 + 2.3, 0.48, 3, _seedInt + 823);
+  const massifGuard = smoothstep(850.0, 1750.0, Math.hypot(x, z));
+  const massifPresence = smoothstep(0.64, 0.88, massifField) * massifGuard;
+  const massifShape = fbm2(x * 0.0014 + 1.3, z * 0.0014 - 2.9, 3, _seedInt + 829);
+  const massifRidge = ridged2(x * 0.0012 - 3.4, z * 0.0012 + 1.8, 3, _seedInt + 833);
+  const highlandMassifH =
+    Math.pow(massifPresence, 1.28) * (105.0 + Math.pow(massifShape * 0.55 + massifRidge * 0.45, 1.15) * 105.0);
+
+  const rangeRoll = fbm2(x * 0.00072 - 1.9, z * 0.00072 + 4.3, 4, _seedInt + 839);
+  const rangeCrest = ridged2(x * 0.00058 + 2.1, z * 0.00058 - 3.7, 3, _seedInt + 853);
+  const broadMountainH =
+    Math.pow(rangePresence, 1.35) * 305.0 +
+    rangePresence * Math.pow(rangeRoll * 0.60 + rangeCrest * 0.40, 1.18) * 205.0;
+
+  const glacierTrough =
+    (1.0 - smoothstep(0.16, 0.50, ridged2(x * 0.00095 + 6.2, z * 0.00095 - 2.8, 3, _seedInt + 877))) *
+    smoothstep(0.26, 0.72, rangePresence);
+
+  const ridgeCapped = Math.min(Math.pow(broadRidge, 1.55), 0.74);
+  const broadPlateau = sampleBroadPlateau(x, z);
+  const h =
+    12.5 +
+    valleyLow * 16.0 +
+    ridgeCapped * 24.0 +
+    broadPlateau.height +
+    highlandMassifH +
+    broadMountainH -
+    glacierTrough * 22.0 +
+    (medSwell - 0.5) * 10.0 +
+    rollingMound;
+
+  s.h = h;
+  s.cliffInfluence = Math.max(
+    smoothstep(0.50, 0.78, broadRidge) * smoothstep(0.42, 0.74, steepCrag),
+    broadPlateau.rimCliff * 0.88
+  );
+  s.talusScree = glacierTrough * smoothstep(115.0, 175.0, h) * 0.55;
+  s.wfSprayWet = 0;
+  s.rangePresence = rangePresence;
+  s.glacierTrough = glacierTrough;
+  s.riverMask = 0;
+  s.riverDepth = 0;
+  s.flowX = 0;
+  s.flowZ = 1;
+  s.pathMask = 0;
+  s.lakeMask = 0;
+  s.lakeDepth = 0;
+  s.lakeWaterY = 16.0;
+  s.lakeShoreDist = -9999.0;
+  s.volcanoHeat = 0.0;
+}
+
+function evalEscarpmentContribution(x, z, f, waterfall, s) {
+  const relX = x - f.centerX;
+  const relZ = z - f.centerZ;
+  const distCell = Math.hypot(relX, relZ);
+  const cellMask = 1.0 - smoothstep(420, 760, distCell);
+  if (cellMask <= 0.001) return;
+
+  const curve = sampleEscarpmentCurve(x, z, _seedInt);
+  const signedD = relX * f.nx + relZ * f.nz + curve;
+
+  const talusU = clamp((signedD + 86.0) / 88.0, 0, 1);
+  const fanRib = (fbm2(x * 0.044, z * 0.044, 3, _seedInt + 209) - 0.5) * 5.2 * talusU * (1.0 - talusU * 0.35);
+  const talusH = Math.pow(talusU, 2.3) * (f.cliffHeight * 0.38) + fanRib;
+
+  const lowerTier = smootherstep(-8.0, 13.0, signedD);
+  const midTier = smootherstep(10.0, 28.0, signedD);
+  const upperTier = smootherstep(24.0, 46.0, signedD);
+  const strataBench = Math.sin(lowerTier * Math.PI * 4.0) * 2.1 * lowerTier * (1.0 - lowerTier);
+  const mesaRaw = fbm2(x * 0.024, z * 0.024, 3, _seedInt + 227);
+  const mesaSteps = (Math.floor(mesaRaw * 5.0) + smoothstep(0.18, 0.82, (mesaRaw * 5.0) % 1)) * 2.2;
+  const crownCrag = ridged2(x * 0.036, z * 0.036, 3, _seedInt + 251);
+  const plateauHill = (fbm2(x * 0.0055, z * 0.0055, 3, _seedInt + 263) - 0.5) * 14.0 * smoothstep(20, 65, signedD);
+
+  const wallH = f.cliffHeight * 0.62;
+  let escarpH =
+    talusH +
+    lowerTier * (wallH * 0.56) +
+    midTier * (wallH * 0.28) +
+    upperTier * (wallH * 0.16) +
+    strataBench +
+    smoothstep(-5.0, 22.0, signedD) * (mesaSteps + (crownCrag - 0.5) * 4.0) +
+    plateauHill;
+
+  if (waterfall) {
+    const wRelX = x - waterfall.x;
+    const wRelZ = z - waterfall.z;
+    const alongWf = Math.abs(wRelX * f.tx + wRelZ * f.tz);
+    const wfCleft = Math.exp(-Math.pow(alongWf / 12.0, 2)) * smoothstep(-6, 46, signedD) * 12.0;
+    const plungeD = Math.hypot(x - waterfall.plungeX, z - waterfall.plungeZ);
+    const plungeBasin = (1.0 - smoothstep(10, 28, plungeD)) * 5.2;
+    escarpH -= (wfCleft + plungeBasin);
+    s.wfSprayWet = Math.max(s.wfSprayWet, (1.0 - smoothstep(16, 62, plungeD)) * 0.90);
+  }
+
+  s.h += escarpH * cellMask;
+
+  const steepBand = smoothstep(-9.0, 11.0, signedD) * (1.0 - smoothstep(32.0, 68.0, signedD) * 0.35);
+  const screeChutes =
+    smoothstep(0.50, 0.78, ridged2(x * 0.065, z * 0.065, 3, _seedInt + 283)) *
+    smoothstep(-62, -4, signedD) *
+    (1.0 - lowerTier * 0.65);
+  s.cliffInfluence = Math.max(s.cliffInfluence, (steepBand + screeChutes * 0.42) * cellMask);
+  s.talusScree = Math.max(s.talusScree, screeChutes * 0.85 * cellMask);
+}
+
+function applyLakeBasin(x, z, s) {
+  const lk = sampleLake(x, z, _sampleWorldLakeTmp);
+  if (lk.lake && lk.shoreMeters > -lk.shoreGrade) {
+    const sm = lk.shoreMeters;
+    const wY = lk.waterY;
+    s.lakeWaterY = wY;
+    s.lakeShoreDist = sm;
+
+    if (sm > 0.0) {
+      s.h = wY - lk.bedDepth;
+      s.lakeDepth = lk.bedDepth;
+      s.lakeMask = smoothstep(0.0, 2.5, sm);
+      s.riverMask *= (1.0 - smoothstep(0.0, 4.0, sm));
+      s.riverDepth *= (1.0 - smoothstep(0.0, 4.0, sm));
+    } else {
+      const uShore = clamp(-sm / lk.shoreGrade, 0.0, 1.0);
+      const riverKeep = clamp(s.riverMask * 1.35, 0.0, 1.0);
+      let hDry = Math.max(s.h, mix(wY + smoothstep(0.0, 0.35, uShore) * 2.2, wY - 1.15, riverKeep));
+      if (lk.isletBoost > 0.0) {
+        hDry = Math.max(hDry, wY + lk.isletBoost);
+      }
+      const shoreProfile = smootherstep(0.0, 1.0, uShore);
+      const gentleCurve = Math.pow(uShore, 1.15);
+      s.h = mix(wY, hDry, mix(shoreProfile, gentleCurve, 0.35));
+    }
+
+    const beachBand = smoothstep(-15.0, 1.5, sm);
+    s.talusScree = Math.max(s.talusScree, beachBand * 0.96);
+    s.wfSprayWet = Math.max(s.wfSprayWet, smoothstep(-5.5, 0.6, sm) * 0.96);
+    if (sm > -3.5) {
+      s.pathMask *= (1.0 - smoothstep(-3.5, 0.2, sm));
+    }
+  }
+}
+
+function applyVolcanoCone(x, z, s) {
+  const volc = getVolcanoSpec();
+  const vdx = x - volc.x;
+  const vdz = z - volc.z;
+  if (Math.abs(vdx) < volc.baseR && Math.abs(vdz) < volc.baseR) {
+    const vd = Math.hypot(vdx, vdz);
+    if (vd < volc.baseR) {
+      const flankNoise = (ridged2(x * 0.018 + 3.1, z * 0.018 - 5.4, 3, _seedInt + 2029) - 0.35) * 26.0;
+      const coneT = smoothstep(volc.baseR, volc.craterR, vd);
+      const coneShape = Math.pow(coneT, 1.32);
+      const rimRidge = smoothstep(volc.craterR * 1.45, volc.craterR, vd) * (fbm2(x * 0.032, z * 0.032, 2, _seedInt + 2039) - 0.5) * 14.0;
+      const targetConeH = volc.peakH + flankNoise * (1.0 - coneT * 0.45) + rimRidge;
+      s.h = mix(s.h, Math.max(s.h, targetConeH), coneShape);
+
+      if (vd < volc.craterR) {
+        const bowlT = 1.0 - smoothstep(volc.craterR * 0.28, volc.craterR, vd);
+        s.h = mix(s.h, volc.craterFloorH, bowlT);
+      }
+      const ashMask = smoothstep(volc.baseR * 0.88, volc.craterR * 1.15, vd);
+      s.cliffInfluence = Math.max(s.cliffInfluence, ashMask * 0.94);
+      s.talusScree = Math.max(s.talusScree, ashMask * 0.90);
+      s.volcanoHeat = smoothstep(volc.craterR * 2.2, volc.craterR * 0.9, vd);
+      s.pathMask *= (1.0 - ashMask);
+    }
+  }
+}
+
+function finalizeSurfaceMasks(x, z, s, res, padFlatten, hummockAO) {
+  const slopeSuppress = 1.0 - smoothstep(0.32, 0.82, s.cliffInfluence);
+  const hMoss = s.h + (fbm2(x * 0.0075 + 2.1, z * 0.0075 - 4.7, 2, _seedInt + 953) - 0.5) * 48.0;
+  const altitudeMoss = (1.0 - smoothstep(130, 225, hMoss)) * slopeSuppress;
+  const lakeMossClear = 1.0 - smoothstep(-8.0, 0.5, s.lakeShoreDist);
+
+  const subtleScreePocket = smoothstep(0.79, 0.94, fbm2(x * 0.032 + 11.4, z * 0.032 - 6.2, 3, _seedInt + 521)) * 0.38;
+  const highRidgeScree = smoothstep(120.0, 210.0, hMoss) * 0.46;
+
+  const scree = clamp(
+    subtleScreePocket +
+    highRidgeScree +
+    s.talusScree +
+    s.riverMask * 0.96 +
+    s.lakeMask * 0.98 +
+    smoothstep(0.68, 0.96, s.cliffInfluence) * 0.50,
+    0,
+    1
+  );
+  const moss = clamp(
+    altitudeMoss * lakeMossClear * (1.0 - scree * 0.72) * (1.0 - s.pathMask * 0.80) * (1.0 - padFlatten * 0.32),
+    0,
+    1
+  );
+
+  const snowMacroWarp = (warpedFbm2(x * 0.0016 + 5.1, z * 0.0016 - 3.4, 0.58, 3, _seedInt + 967) - 0.5) * 124.0;
+  const snowMidWarp   = (fbm2(x * 0.0072 - 2.7, z * 0.0072 + 6.3, 3, _seedInt + 971) - 0.5) * 74.0;
+  const snowFineWarp  = (fbm2(x * 0.024 + 8.1, z * 0.024 - 1.9, 3, _seedInt + 983) - 0.5) * 42.0;
+  const gullyField    = 1.0 - ridged2(x * 0.014 + 1.4, z * 0.014 - 4.2, 3, _seedInt + 977);
+  const gullyShift    = (gullyField - 0.48) * 96.0;
+  const hSnow         = s.h + snowMacroWarp + snowMidWarp + snowFineWarp + gullyShift;
+
+  const rangeGate = smoothstep(0.20, 0.58, s.rangePresence);
+  const bigMountainGate = mix(0.45, 1.0, rangeGate);
+
+  const alpineSnow = smoothstep(285.0, 412.0, hSnow) * bigMountainGate * (1.0 - smoothstep(0.40, 0.85, s.cliffInfluence) * 0.58);
+  const highIceCap = smoothstep(338.0, 435.0, hSnow) * rangeGate * smoothstep(0.26, 0.72, fbm2(x * 0.006, z * 0.006, 2, _seedInt + 991)) * 0.88;
+  const valleyGlacier = s.glacierTrough * smoothstep(246.0, 328.0, hSnow) * (1.0 - smoothstep(0.50, 0.86, s.cliffInfluence) * 0.72);
+  const glacier = clamp(Math.max(highIceCap, valleyGlacier), 0, 1);
+  const snow = clamp(Math.max(alpineSnow, glacier * 0.45) * (1.0 - s.volcanoHeat), 0, 1);
+  const mossFinal = clamp(moss * (1.0 - snow * 0.96) * (1.0 - glacier * 0.98) * (1.0 - s.volcanoHeat), 0, 1);
+  const wetness = clamp(s.riverMask * 0.96 + s.wfSprayWet + s.pathMask * 0.32 + glacier * 0.40 + (1.0 - altitudeMoss) * 0.15, 0, 1);
+
+  res.height = s.h;
+  res.moss = mossFinal;
+  res.cliff = s.cliffInfluence;
+  res.path = s.pathMask;
+  res.scree = scree;
+  res.riverDepth = s.riverDepth;
+  res.riverMask = s.riverMask;
+  res.lakeDepth = s.lakeDepth;
+  res.lakeMask = s.lakeMask;
+  res.lakeWaterY = s.lakeWaterY;
+  res.lakeShoreDist = s.lakeShoreDist;
+  res.flowX = s.flowX;
+  res.flowZ = s.flowZ;
+  res.snow = snow;
+  res.glacier = glacier;
+  res.wetness = wetness;
+  res.hummockAO = hummockAO;
+}
+
 /**
  * Unified Pure Procedural Icelandic Terrain & Surface Sampler at world (x, z).
  */
@@ -1892,56 +2195,10 @@ export function sampleWorld(x, z, out = null) {
   const cz = Math.round(z / CELL_SIZE);
 
   // 1. Broad Icelandic Highland Valley & Occasional Colossal, Gently-Sloped Mountain Ranges (2.5km..4.5km wide!)
-  const valleyLow = fbm2(x * 0.0014, z * 0.0014, 4, _seedInt + 7);
-  const broadRidge = ridged2(x * 0.0016 + 4.2, z * 0.0016 - 2.1, 4, _seedInt + 23);
-  const steepCrag = ridged2(x * 0.013 - 1.7, z * 0.013 + 3.9, 4, _seedInt + 37);
-  const medSwell = fbm2(x * 0.0085, z * 0.0085, 4, _seedInt + 41);
-  const rollingMound = (fbm2(x * 0.022 + 2.3, z * 0.022 - 3.7, 3, _seedInt + 59) - 0.5) * 3.6;
-
-  // Continent-scale broad Icelandic mountain range / shield volcano field (spaced far apart with vast plateaus between!)
-  const rangeNoise = warpedFbm2(x * 0.00014 + 3.1, z * 0.00014 - 5.4, 0.56, 3, _seedInt + 811);
-  // Keep spawn valley & surrounding plateau open while letting vast mountain ranges rise in the distance
-  const valleyOpenGuard = smoothstep(1100.0, 2200.0, Math.hypot(x, z));
-  const rangePresence = smoothstep(0.60, 0.82, rangeNoise) * valleyOpenGuard;
-
-  // Mid-to-tall broad Icelandic highland massifs (distinct 120m..235m+ volcanic mountains spaced far apart)
-  const massifField = warpedFbm2(x * 0.00028 - 4.7, z * 0.00028 + 2.3, 0.48, 3, _seedInt + 823);
-  const massifGuard = smoothstep(850.0, 1750.0, Math.hypot(x, z));
-  const massifPresence = smoothstep(0.64, 0.88, massifField) * massifGuard;
-  const massifShape = fbm2(x * 0.0014 + 1.3, z * 0.0014 - 2.9, 3, _seedInt + 829);
-  const massifRidge = ridged2(x * 0.0012 - 3.4, z * 0.0012 + 1.8, 3, _seedInt + 833);
-  const highlandMassifH =
-    Math.pow(massifPresence, 1.28) * (105.0 + Math.pow(massifShape * 0.55 + massifRidge * 0.45, 1.15) * 105.0);
-
-  // Broad, gentle, monumental Icelandic volcanic shield & mountain range spine (10°..20° slopes, peaking 350..510m+!)
-  const rangeRoll = fbm2(x * 0.00072 - 1.9, z * 0.00072 + 4.3, 4, _seedInt + 839);
-  const rangeCrest = ridged2(x * 0.00058 + 2.1, z * 0.00058 - 3.7, 3, _seedInt + 853);
-  const broadMountainH =
-    Math.pow(rangePresence, 1.35) * 305.0 +
-    rangePresence * Math.pow(rangeRoll * 0.60 + rangeCrest * 0.40, 1.18) * 205.0;
-
-  // Subtle wide U-shaped glacier drainage troughs carved gently into the flanks of these giant mountain ranges
-  const glacierTrough =
-    (1.0 - smoothstep(0.16, 0.50, ridged2(x * 0.00095 + 6.2, z * 0.00095 - 2.8, 3, _seedInt + 877))) *
-    smoothstep(0.26, 0.72, rangePresence);
-
-  const ridgeCapped = Math.min(Math.pow(broadRidge, 1.55), 0.74);
-  const broadPlateau = sampleBroadPlateau(x, z);
-  let h =
-    12.5 +
-    valleyLow * 16.0 +
-    ridgeCapped * 24.0 +
-    broadPlateau.height +
-    highlandMassifH +
-    broadMountainH -
-    glacierTrough * 22.0 +
-    (medSwell - 0.5) * 10.0 +
-    rollingMound;
-  let cliffInfluence = Math.max(
-    smoothstep(0.50, 0.78, broadRidge) * smoothstep(0.42, 0.74, steepCrag),
-    broadPlateau.rimCliff * 0.88
-  );
-  let talusScree = glacierTrough * smoothstep(115.0, 175.0, h) * 0.55;
+  evalContinentalBase(x, z, _geoState);
+  let h = _geoState.h;
+  let cliffInfluence = _geoState.cliffInfluence;
+  let talusScree = _geoState.talusScree;
   let wfSprayWet = 0;
   let padFlatten = 0;
   let padTargetY = h;
@@ -1958,61 +2215,15 @@ export function sampleWorld(x, z, out = null) {
     const f = neighbors[ni];
 
       if (f.hasEscarpment) {
-        const relX = x - f.centerX;
-        const relZ = z - f.centerZ;
-        const distCell = Math.hypot(relX, relZ);
-        const cellMask = 1.0 - smoothstep(420, 760, distCell);
-        if (cellMask > 0.001) {
-          const curve = sampleEscarpmentCurve(x, z, _seedInt);
-          const signedD = relX * f.nx + relZ * f.nz + curve;
-
-          // Concave olive-moss talus apron rising ~38% of cliff height
-          const talusU = clamp((signedD + 86.0) / 88.0, 0, 1);
-          const fanRib = (fbm2(x * 0.044, z * 0.044, 3, _seedInt + 209) - 0.5) * 5.2 * talusU * (1.0 - talusU * 0.35);
-          const talusH = Math.pow(talusU, 2.3) * (f.cliffHeight * 0.38) + fanRib;
-
-          // Multi-tiered flat-topped stepped basalt cliff wall (matching real Icelandic table cliffs!)
-          const lowerTier = smootherstep(-8.0, 13.0, signedD);
-          const midTier = smootherstep(10.0, 28.0, signedD);
-          const upperTier = smootherstep(24.0, 46.0, signedD);
-          const strataBench = Math.sin(lowerTier * Math.PI * 4.0) * 2.1 * lowerTier * (1.0 - lowerTier);
-          const mesaRaw = fbm2(x * 0.024, z * 0.024, 3, _seedInt + 227);
-          const mesaSteps = (Math.floor(mesaRaw * 5.0) + smoothstep(0.18, 0.82, (mesaRaw * 5.0) % 1)) * 2.2;
-          const crownCrag = ridged2(x * 0.036, z * 0.036, 3, _seedInt + 251);
-          const plateauHill = (fbm2(x * 0.0055, z * 0.0055, 3, _seedInt + 263) - 0.5) * 14.0 * smoothstep(20, 65, signedD);
-
-          const wallH = f.cliffHeight * 0.62;
-          let escarpH =
-            talusH +
-            lowerTier * (wallH * 0.56) +
-            midTier * (wallH * 0.28) +
-            upperTier * (wallH * 0.16) +
-            strataBench +
-            smoothstep(-5.0, 22.0, signedD) * (mesaSteps + (crownCrag - 0.5) * 4.0) +
-            plateauHill;
-
-          // Recessed gorge cleft & plunge basin where cell waterfall plunges!
-          if (f.waterfall) {
-            const wRelX = x - f.waterfall.x;
-            const wRelZ = z - f.waterfall.z;
-            const alongWf = Math.abs(wRelX * f.tx + wRelZ * f.tz);
-            const wfCleft = Math.exp(-Math.pow(alongWf / 12.0, 2)) * smoothstep(-6, 46, signedD) * 12.0;
-            const plungeD = Math.hypot(x - f.waterfall.plungeX, z - f.waterfall.plungeZ);
-            const plungeBasin = (1.0 - smoothstep(10, 28, plungeD)) * 5.2;
-            escarpH -= (wfCleft + plungeBasin);
-            wfSprayWet = Math.max(wfSprayWet, (1.0 - smoothstep(16, 62, plungeD)) * 0.90);
-          }
-
-          h += escarpH * cellMask;
-
-          const steepBand = smoothstep(-9.0, 11.0, signedD) * (1.0 - smoothstep(32.0, 68.0, signedD) * 0.35);
-          const screeChutes =
-            smoothstep(0.50, 0.78, ridged2(x * 0.065, z * 0.065, 3, _seedInt + 283)) *
-            smoothstep(-62, -4, signedD) *
-            (1.0 - lowerTier * 0.65);
-          cliffInfluence = Math.max(cliffInfluence, (steepBand + screeChutes * 0.42) * cellMask);
-          talusScree = Math.max(talusScree, screeChutes * 0.85 * cellMask);
-        }
+        _geoState.h = h;
+        _geoState.cliffInfluence = cliffInfluence;
+        _geoState.talusScree = talusScree;
+        _geoState.wfSprayWet = wfSprayWet;
+        evalEscarpmentContribution(x, z, f, f.waterfall, _geoState);
+        h = _geoState.h;
+        cliffInfluence = _geoState.cliffInfluence;
+        talusScree = _geoState.talusScree;
+        wfSprayWet = _geoState.wfSprayWet;
       }
 
       // Gently level natural terrace pads for villages, outposts, and geothermal hot springs
@@ -2291,80 +2502,25 @@ export function sampleWorld(x, z, out = null) {
     h = mix(h, padTargetY, padFlatten);
   }
 
+  _geoState.h = h;
+  _geoState.cliffInfluence = cliffInfluence;
+  _geoState.talusScree = talusScree;
+  _geoState.wfSprayWet = wfSprayWet;
+  _geoState.riverMask = riverMask;
+  _geoState.riverDepth = riverDepth;
+  _geoState.flowX = flowX;
+  _geoState.flowZ = flowZ;
+  _geoState.pathMask = pathMask;
+
   // 2c. Glacial Lake Basins (several hundred meters to several kilometers!)
-  // Sculpt smooth glacial-shingle shallows, deep sapphire troughs, fjord-wall shores & occasional rocky islets!
-  let lakeMask = 0.0;
-  let lakeDepth = 0.0;
-  let lakeWaterY = 16.0;
-  let lakeShoreDist = -9999.0;
-  const lk = sampleLake(x, z, _sampleWorldLakeTmp);
-  if (lk.lake && lk.shoreMeters > -lk.shoreGrade) {
-    const sm = lk.shoreMeters;
-    const wY = lk.waterY;
-    lakeWaterY = wY;
-    lakeShoreDist = sm;
-
-    if (sm > 0.0) {
-      // Submerged glacial lakebed: gentle turquoise pebble shelf -> deep cobalt/sapphire trough
-      h = wY - lk.bedDepth;
-      lakeDepth = lk.bedDepth;
-      lakeMask = smoothstep(0.0, 2.5, sm);
-      // Harmonize river overlaps cleanly inside lake basins
-      riverMask *= (1.0 - smoothstep(0.0, 4.0, sm));
-      riverDepth *= (1.0 - smoothstep(0.0, 4.0, sm));
-    } else {
-      // Dry shoreline & surrounding fjord/valley grading: strictly >= waterY, meeting waterY smoothly at sm = 0
-      // Preserve intersecting river channels so rivers flow smoothly into the lake instead of getting dammed
-      const uShore = clamp(-sm / lk.shoreGrade, 0.0, 1.0);
-      const riverKeep = clamp(riverMask * 1.35, 0.0, 1.0);
-      let hDry = Math.max(h, mix(wY + smoothstep(0.0, 0.35, uShore) * 2.2, wY - 1.15, riverKeep));
-      if (lk.isletBoost > 0.0) {
-        hDry = Math.max(hDry, wY + lk.isletBoost);
-      }
-      const shoreProfile = smootherstep(0.0, 1.0, uShore);
-      const gentleCurve = Math.pow(uShore, 1.15);
-      h = mix(wY, hDry, mix(shoreProfile, gentleCurve, 0.35));
-    }
-
-    // Authentic Icelandic wet dark volcanic shingle/cobble shoreline beach & submerged glacial silt bed
-    const beachBand = smoothstep(-15.0, 1.5, sm);
-    talusScree = Math.max(talusScree, beachBand * 0.96);
-    wfSprayWet = Math.max(wfSprayWet, smoothstep(-5.5, 0.6, sm) * 0.96);
-    if (sm > -3.5) {
-      pathMask *= (1.0 - smoothstep(-3.5, 0.2, sm));
-    }
-  }
+  applyLakeBasin(x, z, _geoState);
 
   // Suppress footpaths inside rivers or steep cliffs
-  pathMask *= (1.0 - riverMask) * (1.0 - lakeMask) * (1.0 - smoothstep(0.30, 0.70, cliffInfluence));
-  h -= pathMask * 0.11;
+  _geoState.pathMask *= (1.0 - _geoState.riverMask) * (1.0 - _geoState.lakeMask) * (1.0 - smoothstep(0.30, 0.70, _geoState.cliffInfluence));
+  _geoState.h -= _geoState.pathMask * 0.11;
 
   // 2d. Towering Stratovolcano Cone & Sunken Caldera Basin
-  let volcanoHeat = 0.0;
-  const volc = getVolcanoSpec();
-  const vdx = x - volc.x;
-  const vdz = z - volc.z;
-  if (Math.abs(vdx) < volc.baseR && Math.abs(vdz) < volc.baseR) {
-    const vd = Math.hypot(vdx, vdz);
-    if (vd < volc.baseR) {
-      const flankNoise = (ridged2(x * 0.018 + 3.1, z * 0.018 - 5.4, 3, _seedInt + 2029) - 0.35) * 26.0;
-      const coneT = smoothstep(volc.baseR, volc.craterR, vd);
-      const coneShape = Math.pow(coneT, 1.32);
-      const rimRidge = smoothstep(volc.craterR * 1.45, volc.craterR, vd) * (fbm2(x * 0.032, z * 0.032, 2, _seedInt + 2039) - 0.5) * 14.0;
-      const targetConeH = volc.peakH + flankNoise * (1.0 - coneT * 0.45) + rimRidge;
-      h = mix(h, Math.max(h, targetConeH), coneShape);
-
-      if (vd < volc.craterR) {
-        const bowlT = 1.0 - smoothstep(volc.craterR * 0.28, volc.craterR, vd);
-        h = mix(h, volc.craterFloorH, bowlT);
-      }
-      const ashMask = smoothstep(volc.baseR * 0.88, volc.craterR * 1.15, vd);
-      cliffInfluence = Math.max(cliffInfluence, ashMask * 0.94);
-      talusScree = Math.max(talusScree, ashMask * 0.90);
-      volcanoHeat = smoothstep(volc.craterR * 2.2, volc.craterR * 0.9, vd);
-      pathMask *= (1.0 - ashMask);
-    }
-  }
+  applyVolcanoCone(x, z, _geoState);
 
   // 3. Tactile Bulbous Icelandic Eldhraun Pillow-Moss Hummocks
   const wx = x + (fbm2(x * 0.14, z * 0.14, 2, _seedInt + 301) - 0.5) * 2.6;
@@ -2376,75 +2532,75 @@ export function sampleWorld(x, z, out = null) {
   const hummock = Math.pow(puffA, 0.68) * 0.78 + Math.pow(puffB, 0.82) * 0.34;
   const macroHummock = fbm2(x * 0.11 - 2.3, z * 0.11 + 5.7, 3, _seedInt + 349);
 
-  const slopeSuppress = 1.0 - smoothstep(0.32, 0.82, cliffInfluence);
-  const hMoss = h + (fbm2(x * 0.0075 + 2.1, z * 0.0075 - 4.7, 2, _seedInt + 953) - 0.5) * 48.0;
-  const altitudeMoss = (1.0 - smoothstep(115, 205, hMoss)) * slopeSuppress;
-  const lakeMossClear = 1.0 - smoothstep(-8.0, 0.5, lakeShoreDist);
-  const mossClear = altitudeMoss * (1.0 - riverMask) * lakeMossClear * (1.0 - pathMask * 0.88) * (1.0 - padFlatten * 0.92) * (1.0 - caveApronSuppress * 0.98);
-  h += (hummock * 1.02 + (macroHummock - 0.5) * 1.15) * mossClear;
+  const slopeSuppress = 1.0 - smoothstep(0.32, 0.82, _geoState.cliffInfluence);
+  const hMossPre = _geoState.h + (fbm2(x * 0.0075 + 2.1, z * 0.0075 - 4.7, 2, _seedInt + 953) - 0.5) * 48.0;
+  const altitudeMossPre = (1.0 - smoothstep(115, 205, hMossPre)) * slopeSuppress;
+  const lakeMossClearPre = 1.0 - smoothstep(-8.0, 0.5, _geoState.lakeShoreDist);
+  const mossClear = altitudeMossPre * (1.0 - _geoState.riverMask) * lakeMossClearPre * (1.0 - _geoState.pathMask * 0.88) * (1.0 - padFlatten * 0.92) * (1.0 - caveApronSuppress * 0.98);
+  _geoState.h += (hummock * 1.02 + (macroHummock - 0.5) * 1.15) * mossClear;
 
-  // 4. Natural Geologically Grounded Volcanic Gravel & Scree (strictly along riverbanks, lake shores, talus slopes & high ridges)
-  const subtleScreePocket = smoothstep(0.76, 0.92, fbm2(x * 0.032 + 11.4, z * 0.032 - 6.2, 3, _seedInt + 521)) * 0.46;
-  const highRidgeScree = smoothstep(105.0, 195.0, hMoss) * 0.52;
-
-  const scree = clamp(
-    subtleScreePocket +
-    highRidgeScree +
-    talusScree +
-    riverMask * 0.96 +
-    lakeMask * 0.98 +
-    smoothstep(0.68, 0.96, cliffInfluence) * 0.50,
-    0,
-    1
-  );
-  const moss = clamp(
-    altitudeMoss * lakeMossClear * (1.0 - scree * 0.72) * (1.0 - pathMask * 0.80) * (1.0 - padFlatten * 0.32),
-    0,
-    1
-  );
-  // 5. Higher, Geologically Organic Snowline & Glaciers (ZERO straight horizontal line!)
-  // Multi-scale domain-warped elevation shift: macro climate/aspect + mid couloir bays + fine drift pockets + gully snow tongues!
-  const snowMacroWarp = (warpedFbm2(x * 0.0016 + 5.1, z * 0.0016 - 3.4, 0.58, 3, _seedInt + 967) - 0.5) * 124.0;
-  const snowMidWarp   = (fbm2(x * 0.0072 - 2.7, z * 0.0072 + 6.3, 3, _seedInt + 971) - 0.5) * 74.0;
-  const snowFineWarp  = (fbm2(x * 0.024 + 8.1, z * 0.024 - 1.9, 3, _seedInt + 983) - 0.5) * 42.0;
-  // Concave gullies/couloirs trap snow fingers far lower; convex wind-blasted rock ridges blow bare much higher!
-  const gullyField    = 1.0 - ridged2(x * 0.014 + 1.4, z * 0.014 - 4.2, 3, _seedInt + 977);
-  const gullyShift    = (gullyField - 0.48) * 96.0;
-  const hSnow         = h + snowMacroWarp + snowMidWarp + snowFineWarp + gullyShift;
-
-  const rangeGate = smoothstep(0.20, 0.58, rangePresence);
-  const bigMountainGate = mix(0.45, 1.0, rangeGate);
-
-  // Higher alpine snowline: ragged scattered patches & couloir streaks ~255..320m, broken snowfields ~320..405m, heavy alpine cap 410m+
-  const alpineSnow = smoothstep(285.0, 412.0, hSnow) * bigMountainGate * (1.0 - smoothstep(0.40, 0.85, cliffInfluence) * 0.58);
-  // Sweeping Icelandic ice-cap bowls (>338m) & broad outlet glaciers flowing down carved mountain troughs (>246m)!
-  const highIceCap = smoothstep(338.0, 435.0, hSnow) * rangeGate * smoothstep(0.26, 0.72, fbm2(x * 0.006, z * 0.006, 2, _seedInt + 991)) * 0.88;
-  const valleyGlacier = glacierTrough * smoothstep(246.0, 328.0, hSnow) * (1.0 - smoothstep(0.50, 0.86, cliffInfluence) * 0.72);
-  const glacier = clamp(Math.max(highIceCap, valleyGlacier), 0, 1);
-  const snow = clamp(Math.max(alpineSnow, glacier * 0.45) * (1.0 - volcanoHeat), 0, 1);
-  const mossFinal = clamp(moss * (1.0 - snow * 0.96) * (1.0 - glacier * 0.98) * (1.0 - volcanoHeat), 0, 1);
-  const wetness = clamp(riverMask * 0.96 + wfSprayWet + pathMask * 0.32 + glacier * 0.40 + (1.0 - altitudeMoss) * 0.15, 0, 1);
-
-  res.height = h;
-  res.moss = mossFinal;
-  res.cliff = cliffInfluence;
-  res.path = pathMask;
-  res.scree = scree;
-  res.riverDepth = riverDepth;
-  res.riverMask = riverMask;
-  res.lakeDepth = lakeDepth;
-  res.lakeMask = lakeMask;
-  res.lakeWaterY = lakeWaterY;
-  res.lakeShoreDist = lakeShoreDist;
-  res.flowX = flowX;
-  res.flowZ = flowZ;
-  res.snow = snow;
-  res.glacier = glacier;
-  res.wetness = wetness;
-  res.hummockAO = clamp(hummock * 0.8 + macroHummock * 0.25, 0, 1);
+  // 4 & 5. Scree, Moss, Organic Snowline & Glaciers
+  finalizeSurfaceMasks(x, z, _geoState, res, padFlatten, clamp(hummock * 0.8 + macroHummock * 0.25, 0, 1));
   res.caveSignedD = caveSignedD;
   res.caveWaterY = caveWaterY;
   res.caveOverburden = caveOverburden;
+  return res;
+}
+
+/**
+ * Lightweight far-horizon sampler (r >= 1400m) for the outer terrain ring.
+ * Matches continental geology, escarpments, lakes, volcano, snow & glaciers without generating distant villages or caves.
+ */
+export function sampleFarWorld(x, z, out = null) {
+  const res = out || {
+    height: 0, moss: 0, cliff: 0, path: 0, scree: 0,
+    riverDepth: 0, riverMask: 0, lakeDepth: 0, lakeMask: 0, lakeWaterY: 16, lakeShoreDist: -9999,
+    flowX: 0, flowZ: 1, snow: 0, glacier: 0, wetness: 0, hummockAO: 0.5,
+    caveSignedD: 99, caveWaterY: 16, caveOverburden: 0
+  };
+
+  evalContinentalBase(x, z, _geoState);
+  const cx = Math.round(x / CELL_SIZE);
+  const cz = Math.round(z / CELL_SIZE);
+  const escs = getNeighborEscarpments(cx, cz);
+  for (let ni = 0; ni < 9; ni++) {
+    const f = escs[ni];
+    if (f.hasEscarpment) {
+      evalEscarpmentContribution(x, z, f, null, _geoState);
+    }
+  }
+
+  // Match open lowland trunk-river valleys across the 1200..1540m chunk-to-far handoff without carving cave ridges
+  const tBand = Math.round(x / TRUNK_SPACING);
+  const trunkCenterX = getTrunkRiverX(z, tBand);
+  const rawDx = x - trunkCenterX;
+  const roughDx = Math.abs(rawDx);
+  if (roughDx < 170.0) {
+    const tWaterY = getTrunkWaterYAt(trunkCenterX, z);
+    if (_geoState.h < tWaterY + 28.0) {
+      const dxdz = (getTrunkRiverX(z + 4.0, tBand) - getTrunkRiverX(z - 4.0, tBand)) * 0.125;
+      const perpD = Math.abs(rawDx / Math.hypot(1.0, dxdz));
+      const halfW = getTrunkBaseHalfW(z, tBand);
+      if (perpD < halfW * 5.2) {
+        const bankF = 1.0 - smoothstep(halfW * 0.55, halfW * 1.48, perpD);
+        const gorgeF = 1.0 - smoothstep(halfW * 0.95, halfW * 5.0, perpD);
+        _geoState.h = mix(_geoState.h, Math.min(_geoState.h, tWaterY + 2.8), gorgeF * 0.82);
+        _geoState.talusScree = Math.max(_geoState.talusScree, gorgeF * 0.95);
+        if (bankF > 0.001) {
+          const chanC = 1.0 - smoothstep(0.0, halfW * 0.85, perpD);
+          _geoState.h = mix(_geoState.h, mix(tWaterY + 0.42, tWaterY - 1.25, chanC), bankF * 0.99);
+          _geoState.riverMask = Math.max(_geoState.riverMask, bankF);
+        }
+      }
+    }
+  }
+
+  applyLakeBasin(x, z, _geoState);
+  applyVolcanoCone(x, z, _geoState);
+  finalizeSurfaceMasks(x, z, _geoState, res, 0.0, 0.5);
+  res.caveSignedD = 99.0;
+  res.caveWaterY = 16.0;
+  res.caveOverburden = 0.0;
   return res;
 }
 
