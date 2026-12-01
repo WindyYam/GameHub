@@ -1840,7 +1840,7 @@ export function createWaterSystem(texLib, scene) {
         }
         vec3 caveAtmo = applyIcelandAtmo(gl_FragColor.rgb, vCWorldPos);
         // Prevent bright daytime sky-fog from washing out dark cave interiors while matching mountainside fog on outer collar!
-        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x);
+        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x) * uInsideBuilding;
         gl_FragColor.rgb = mix(caveAtmo, mix(gl_FragColor.rgb, caveAtmo * 0.12, 0.28), deepRecess * 0.94);
         #include <tonemapping_fragment>
         `

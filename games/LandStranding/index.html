@@ -119,6 +119,8 @@ canvas {
   position: absolute;
   top: 18px;
   right: 20px;
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
   z-index: 25;
   pointer-events: auto;
   display: flex;
@@ -579,6 +581,8 @@ body.touch-active .hud-bottom-left {
 #title-screen {
   position: fixed;
   inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -7141,7 +7145,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
       if (sn > 0.12) {
         state.snowCover = Math.min(1, state.snowCover + dt * 0.022 * sn);
       } else {
-        const melt = 0.004 + curWx.rainIntensity * 0.05 + (1.0 - curWx.cloudCoverage) * 0.012;
+        const melt = 0.002 + curWx.rainIntensity * 0.025 + (1.0 - curWx.cloudCoverage) * 0.006;
         state.snowCover = Math.max(0, state.snowCover - dt * melt);
       }
       ATMO_UNIFORMS.uSnowCover.value = state.snowCover;
@@ -13411,7 +13415,7 @@ function createWaterSystem(texLib, scene) {
         }
         vec3 caveAtmo = applyIcelandAtmo(gl_FragColor.rgb, vCWorldPos);
         // Prevent bright daytime sky-fog from washing out dark cave interiors while matching mountainside fog on outer collar!
-        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x);
+        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x) * uInsideBuilding;
         gl_FragColor.rgb = mix(caveAtmo, mix(gl_FragColor.rgb, caveAtmo * 0.12, 0.28), deepRecess * 0.94);
         #include <tonemapping_fragment>
         `

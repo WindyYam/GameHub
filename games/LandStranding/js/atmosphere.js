@@ -1842,7 +1842,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
       if (sn > 0.12) {
         state.snowCover = Math.min(1, state.snowCover + dt * 0.022 * sn);
       } else {
-        const melt = 0.004 + curWx.rainIntensity * 0.05 + (1.0 - curWx.cloudCoverage) * 0.012;
+        const melt = 0.002 + curWx.rainIntensity * 0.025 + (1.0 - curWx.cloudCoverage) * 0.006;
         state.snowCover = Math.max(0, state.snowCover - dt * melt);
       }
       ATMO_UNIFORMS.uSnowCover.value = state.snowCover;
