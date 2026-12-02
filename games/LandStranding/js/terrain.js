@@ -999,15 +999,14 @@ export function createTerrainSystem(texLib, scene) {
           '#include <begin_vertex>',
           /* glsl */`
           #include <begin_vertex>
-          // Snow as real geometry: raise up-facing terrain by snow depth (suppressed smoothly by analytical cliff mask)
+          // Snow as real geometry: raise up-facing terrain by snow depth
           if (uSnowCover > 0.01) {
             vec4 snWp = vec4(transformed, 1.0);
             #ifdef USE_BATCHING
               snWp = batchingMatrix * snWp;
             #endif
             snWp = modelMatrix * snWp;
-            float vRockSuppress = clamp(aSurf.y * 0.88, 0.0, 0.82);
-            float vSnowUp = normalize(objectNormal).y * (1.0 - vRockSuppress * 0.72);
+            float vSnowUp = normalize(objectNormal).y;
             float snM = snowMask(snWp.xz, vSnowUp, uSnowCover) * snowOpen(snWp.xyz);
             transformed.y += snM * snowDepth(uSnowCover) * (1.0 - 0.9 * snowTrack(snWp.xz));
           }
@@ -1303,7 +1302,7 @@ export function createTerrainSystem(texLib, scene) {
               col = mix(col, vec3(0.62, 0.76, 0.84), smoothstep(0.20, 0.60, glacierRaw));
             }
             col *= mix(0.78, 1.04, sampleCloudShadow(wp.xz));
-            lsSnowUpY = wn.y * (1.0 - clamp(vSurf.y * 0.88, 0.0, 0.82) * 0.72);
+            lsSnowUpY = wn.y;
             diffuseColor.rgb = col;
           } else {
             vec3 wp = vWPos;
@@ -1658,10 +1657,9 @@ export function createTerrainSystem(texLib, scene) {
             float minRough = mix(0.34, 0.68, smoothstep(0.20, 0.55, slope));
             lsRough = clamp(sqrt(lsRough * lsRough + normVar), minRough, 0.97);
 
-            float rockSlopeSuppress = clamp(vSurf.y * 0.88, 0.0, 0.82);
-            float blendedUpY = min(wn.y, lsWorldNorm.y * 0.55 + wn.y * 0.45);
-            lsSnowUpY = blendedUpY * (1.0 - rockSlopeSuppress * 0.72);
-            lsSnowUpY = mix(lsSnowUpY, min(lsSnowUpY, 0.34), smoothstep(0.62, 0.92, cliffMask * (1.0 - cliffMossMask)));
+            float thickCover = smoothstep(0.35, 0.85, uSnowCover);
+            float microUpY = min(wn.y, lsWorldNorm.y * 0.55 + wn.y * 0.45);
+            lsSnowUpY = mix(microUpY, wn.y, thickCover);
 
             diffuseColor.rgb = col;
           }

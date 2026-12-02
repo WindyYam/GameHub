@@ -5862,7 +5862,8 @@ float snowMask(vec2 xz, float upN, float cover) {
   float n = snNoise(broad * 0.08) * 0.5
           + snNoise(mid * 0.35 + vec2(7.1, -3.7)) * 0.3
           + snNoise(fine * 1.6 + vec2(-11.3, 5.9)) * 0.2;
-  float slope = smoothstep(0.40, 0.85, upN);
+  float thick = clamp(cover * 2.0 - 1.0, 0.0, 1.0);
+  float slope = smoothstep(mix(0.40, 0.28, thick), mix(0.85, 0.62, thick), upN + (n - 0.5) * 0.14);
   // Phase 1 (cover 0..0.5): snow spreads until it blankets the whole ground
   float spread = clamp(cover * 2.0, 0.0, 1.0);
   return smoothstep(0.02, 0.40, spread * 1.35 - n * 0.75) * slope;
@@ -5951,7 +5952,8 @@ vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
   snowCol *= 0.88 + 0.12 * atmoNoise(worldPos.xz * 7.0);
   // Compressed snow in footprints / ruts is darker and bluer
   snowCol = mix(snowCol, snowCol * vec3(0.62, 0.70, 0.84), tr);
-  return mix(col, snowCol, m * 0.94);
+  float thick = clamp(uSnowCover * 2.0 - 1.0, 0.0, 1.0);
+  return mix(col, snowCol, m * mix(0.94, 0.99, thick));
 }
 
 // Fallback for meshes without a smooth varying normal: derivative normal, wide slope band to avoid per-triangle checkering
@@ -9283,15 +9285,14 @@ function createTerrainSystem(texLib, scene) {
           '#include <begin_vertex>',
           /* glsl */`
           #include <begin_vertex>
-          // Snow as real geometry: raise up-facing terrain by snow depth (suppressed smoothly by analytical cliff mask)
+          // Snow as real geometry: raise up-facing terrain by snow depth
           if (uSnowCover > 0.01) {
             vec4 snWp = vec4(transformed, 1.0);
             #ifdef USE_BATCHING
               snWp = batchingMatrix * snWp;
             #endif
             snWp = modelMatrix * snWp;
-            float vRockSuppress = clamp(aSurf.y * 0.88, 0.0, 0.82);
-            float vSnowUp = normalize(objectNormal).y * (1.0 - vRockSuppress * 0.72);
+            float vSnowUp = normalize(objectNormal).y;
             float snM = snowMask(snWp.xz, vSnowUp, uSnowCover) * snowOpen(snWp.xyz);
             transformed.y += snM * snowDepth(uSnowCover) * (1.0 - 0.9 * snowTrack(snWp.xz));
           }
@@ -9587,7 +9588,7 @@ function createTerrainSystem(texLib, scene) {
               col = mix(col, vec3(0.62, 0.76, 0.84), smoothstep(0.20, 0.60, glacierRaw));
             }
             col *= mix(0.78, 1.04, sampleCloudShadow(wp.xz));
-            lsSnowUpY = wn.y * (1.0 - clamp(vSurf.y * 0.88, 0.0, 0.82) * 0.72);
+            lsSnowUpY = wn.y;
             diffuseColor.rgb = col;
           } else {
             vec3 wp = vWPos;
@@ -9942,10 +9943,9 @@ function createTerrainSystem(texLib, scene) {
             float minRough = mix(0.34, 0.68, smoothstep(0.20, 0.55, slope));
             lsRough = clamp(sqrt(lsRough * lsRough + normVar), minRough, 0.97);
 
-            float rockSlopeSuppress = clamp(vSurf.y * 0.88, 0.0, 0.82);
-            float blendedUpY = min(wn.y, lsWorldNorm.y * 0.55 + wn.y * 0.45);
-            lsSnowUpY = blendedUpY * (1.0 - rockSlopeSuppress * 0.72);
-            lsSnowUpY = mix(lsSnowUpY, min(lsSnowUpY, 0.34), smoothstep(0.62, 0.92, cliffMask * (1.0 - cliffMossMask)));
+            float thickCover = smoothstep(0.35, 0.85, uSnowCover);
+            float microUpY = min(wn.y, lsWorldNorm.y * 0.55 + wn.y * 0.45);
+            lsSnowUpY = mix(microUpY, wn.y, thickCover);
 
             diffuseColor.rgb = col;
           }

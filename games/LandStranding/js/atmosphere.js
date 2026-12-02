@@ -359,7 +359,8 @@ float snowMask(vec2 xz, float upN, float cover) {
   float n = snNoise(broad * 0.08) * 0.5
           + snNoise(mid * 0.35 + vec2(7.1, -3.7)) * 0.3
           + snNoise(fine * 1.6 + vec2(-11.3, 5.9)) * 0.2;
-  float slope = smoothstep(0.40, 0.85, upN);
+  float thick = clamp(cover * 2.0 - 1.0, 0.0, 1.0);
+  float slope = smoothstep(mix(0.40, 0.28, thick), mix(0.85, 0.62, thick), upN + (n - 0.5) * 0.14);
   // Phase 1 (cover 0..0.5): snow spreads until it blankets the whole ground
   float spread = clamp(cover * 2.0, 0.0, 1.0);
   return smoothstep(0.02, 0.40, spread * 1.35 - n * 0.75) * slope;
@@ -448,7 +449,8 @@ vec3 applySnowCoverN(vec3 col, vec3 worldPos, vec3 nrm) {
   snowCol *= 0.88 + 0.12 * atmoNoise(worldPos.xz * 7.0);
   // Compressed snow in footprints / ruts is darker and bluer
   snowCol = mix(snowCol, snowCol * vec3(0.62, 0.70, 0.84), tr);
-  return mix(col, snowCol, m * 0.94);
+  float thick = clamp(uSnowCover * 2.0 - 1.0, 0.0, 1.0);
+  return mix(col, snowCol, m * mix(0.94, 0.99, thick));
 }
 
 // Fallback for meshes without a smooth varying normal: derivative normal, wide slope band to avoid per-triangle checkering
