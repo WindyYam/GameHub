@@ -214,8 +214,8 @@ const planarLakePass = {
           r.render(reflSkyScene, reflCam);
         }
 
-        // Tighten far plane for terrain/object reflection pass after sky dome is rendered
-        reflCam.far = Math.min(camera.far, Math.max(2600.0, visLake.boundR * 2.4 + 1800.0));
+        // Preserve full camera far plane so distant snow peaks behind far lakes render cleanly into reflRT
+        reflCam.far = camera.far;
         reflCam.updateProjectionMatrix();
 
         // Step 1b: Apply Lengyel's oblique near-plane clip (y >= waterY - 0.14) so underwater terrain never blocks the mirror camera!
@@ -1106,7 +1106,7 @@ function applyQualitySettings(rebuildDetail = true) {
     );
   }
   if (waterSys) {
-    waterSys.setReflMaxDist(qualityState.preset === 'high' ? 1200.0 : 420.0);
+    waterSys.setReflMaxDist(qualityState.preset === 'high' ? 10500.0 : 5200.0);
   }
 
   if (envCtrl.sunLight) {

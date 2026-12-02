@@ -1188,8 +1188,77 @@ function buildLakeGeometry(lake) {
   return geo;
 }
 
+// Shared analytical environment reflection (Nordic sky + drifting clouds + sun halo + aurora + mountain-ridge silhouettes)
+// Used by distant rivers and elevation-mismatched / out-of-frustum lake fallback rays so far water never flattens to empty sky.
+const WATER_REFL_GLSL = /* glsl */`
+  vec3 evalWaterEnvReflection(vec3 rd, vec3 worldPos, float valleyBankWeight, float shoreProx) {
+    float elev = clamp(rd.y, 0.0, 1.0);
+    float hMix = pow(clamp(1.0 - elev, 0.0, 1.0), 2.1);
+    vec3 sky = mix(uSkyZenith, uSkyHorizon, hMix);
+
+    float sunCos = max(dot(rd, uSunDir), 0.0);
+    float sunGlow = (pow(sunCos, 6.0) * 0.42 + pow(sunCos, 42.0) * 0.58) * (1.0 - uCloudCoverage * 0.52);
+    sky += uSunColor * sunGlow * (1.0 - uNightFactor * 0.92);
+
+    vec2 drift = uWindDir * (uTime * 0.011);
+    vec2 cUv = rd.xz * (1.0 / (max(elev, 0.025) + 0.22)) * 0.90 + drift;
+    float cN = atmoGNoise(cUv * 1.05) * 0.65 + atmoGNoise(cUv * 2.4 - drift * 0.5) * 0.35;
+    float thresh = mix(0.72, 0.24, uCloudCoverage);
+    float cDens = smoothstep(thresh, thresh + 0.38, cN) * smoothstep(0.0, 0.055, elev);
+    vec3 cDark = mix(vec3(0.46, 0.55, 0.68), vec3(0.10, 0.13, 0.16), smoothstep(0.12, 0.78, uCloudDarkness));
+    vec3 cBright = mix(vec3(0.96, 0.96, 0.94), vec3(0.82, 0.86, 0.90), smoothstep(0.12, 0.78, uCloudDarkness)) * uSunColor;
+    vec3 cloudCol = mix(cDark, cBright, smoothstep(0.28, 0.80, cN));
+    vec3 cloudNight = mix(vec3(0.015, 0.022, 0.034), vec3(0.055, 0.075, 0.105), cN);
+    cloudCol = mix(cloudCol, cloudNight, uNightFactor);
+    sky = mix(sky, cloudCol, cDens * clamp(0.45 + uCloudCoverage * 0.52, 0.0, 0.92));
+
+    if (uAuroraStrength > 0.01 && uNightFactor > 0.1) {
+      float aurWarp = atmoGNoise(rd.xz * 2.4 + vec2(uAuroraTime * 0.04, -uAuroraTime * 0.03)) * 2.8;
+      float aurWaveA = sin(rd.x * 3.8 + rd.z * 2.6 + uAuroraTime * 0.28 + aurWarp);
+      float aurWaveB = sin(rd.x * 6.4 - rd.z * 3.4 - uAuroraTime * 0.22 + aurWarp * 1.2);
+      float aurCurtain = max(exp(-aurWaveA * aurWaveA * 4.5), exp(-aurWaveB * aurWaveB * 6.0) * 0.72)
+                       * smoothstep(0.02, 0.20, elev) * (1.0 - smoothstep(0.38, 0.92, elev));
+      vec3 aurLow = mix(vec3(0.10, 0.96, 0.46), vec3(0.88, 0.24, 0.72), uAuroraProfile.z * 0.45);
+      vec3 aurHigh = mix(vec3(0.14, 0.68, 0.94), vec3(0.92, 0.12, 0.26), uAuroraProfile.w * 0.72);
+      vec3 aurCol = mix(aurLow, aurHigh, smoothstep(0.10, 0.48, elev));
+      sky += aurCol * aurCurtain * uAuroraStrength * uNightFactor * 0.32;
+    }
+
+    // Soft grazing horizon glow only very close to elev=0 so clouds & ridges remain crisp down low
+    sky = mix(sky, uSkyHorizon, (1.0 - smoothstep(0.0, 0.022, elev)) * 0.55);
+
+    // Distant volcanic ridge / mossy valley-wall silhouette so secondary & distant waters reflect surrounding terrain depth
+    if (valleyBankWeight > 0.01) {
+      vec2 pRidge = rd.xz * 2.25 + worldPos.xz * 0.00024;
+      float rA = atmoGNoise(pRidge);
+      float rB = atmoGNoise(pRidge * 2.55 + vec2(4.7, -3.1));
+      float mtRidge = (0.038 + pow(rA, 1.32) * 0.118 + rB * 0.044 + shoreProx * 0.065) * valleyBankWeight;
+      float mtMask = 1.0 - smoothstep(mtRidge - 0.012, mtRidge + 0.012, elev);
+      if (mtMask > 0.004) {
+        float hFrac = clamp(elev / max(mtRidge, 0.001), 0.0, 1.0);
+        float sunFace = dot(normalize(vec2(-rd.z, rd.x) + vec2(1e-5)), uSunDir.xz) * 0.5 + 0.5;
+        vec3 rockDark = vec3(0.036, 0.044, 0.052);
+        vec3 mossTint = vec3(0.095, 0.145, 0.062);
+        vec3 ridgeCol = mix(mossTint, rockDark, smoothstep(0.32, 0.85, hFrac) * 0.65 + (1.0 - rB) * 0.30);
+        float snowLine = mix(0.76, 0.40, clamp(uSnowCover, 0.0, 1.0));
+        float snowMask = smoothstep(snowLine - 0.12, snowLine + 0.08, hFrac) * smoothstep(0.08, 0.14, mtRidge);
+        vec3 snowCol = vec3(0.74, 0.80, 0.88) * mix(vec3(0.62, 0.70, 0.82), uSunColor, 0.55);
+        ridgeCol = mix(ridgeCol, snowCol, snowMask);
+        float dayLit = mix(0.45, 1.15, sunFace) * mix(0.62, 1.0, 1.0 - uCloudDarkness * 0.55);
+        ridgeCol *= dayLit * mix(0.07, 1.0, 1.0 - uNightFactor);
+        // Atmospheric aerial haze on reflected peaks (heavier under clouds/valley fog)
+        float hazeAmt = clamp(0.24 + uCloudCoverage * 0.28 + uValleyFog * 0.25 - shoreProx * 0.14, 0.10, 0.68);
+        ridgeCol = mix(ridgeCol, uSkyHorizon, hazeAmt);
+        sky = mix(sky, ridgeCol, mtMask * clamp(valleyBankWeight, 0.0, 1.0));
+      }
+    }
+
+    return sky;
+  }
+`;
+
 export function createWaterSystem(texLib, scene) {
-  let reflMaxDist = 1200.0;
+  let reflMaxDist = 10500.0;
   const root = new THREE.Group();
   scene.add(root);
 
@@ -1241,6 +1310,7 @@ export function createWaterSystem(texLib, scene) {
       varying float vTunnelDark;
       varying float vLakeFade;
       ${ATMO_GLSL_PARS}
+      ${WATER_REFL_GLSL}
 
       void main() {
         // Soft natural bank feathering & smooth river-to-lake transition (zero jagged or straight cut edges!)
@@ -1250,13 +1320,16 @@ export function createWaterSystem(texLib, scene) {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
 
-        // Smooth liquid normal ripples (low-frequency silky flow, ZERO grainy sand-like glitter!)
+        // Dual-domain flowing + wind-driven river ripples so both close reaches and far canyon curves stay reflective & liquid!
         vec2 flowUvA = vec2(vUv.x * 1.45, vUv.y * 0.72 - uTime * 0.54);
         vec2 flowUvB = vec2(vUv.x * 2.65 + 0.37, vUv.y * 1.35 - uTime * 0.84);
         vec3 nA = texture2D(uNormalA, flowUvA).xyz * 2.0 - 1.0;
         vec3 nB = texture2D(uNormalB, flowUvB).xyz * 2.0 - 1.0;
-        float rippleDamp = mix(0.13, 0.05, smoothstep(14.0, 120.0, camDist));
-        vec3 n = normalize(vec3((nA.x + nB.x * 0.65) * rippleDamp, 1.0, (nA.y + nB.y * 0.65) * rippleDamp));
+        vec3 nWorld = texture2D(uNormalA, vWorldPos.xz * 0.022 - uWindDir * (uWindTime * 0.042)).xyz * 2.0 - 1.0;
+        float farMix = smoothstep(45.0, 320.0, camDist);
+        float rippleDamp = mix(0.15, 0.10, smoothstep(20.0, 220.0, camDist));
+        vec2 ripGrad = mix(nA.xy + nB.xy * 0.65, (nA.xy * 0.45 + nWorld.xy * 0.85), farMix);
+        vec3 n = normalize(vec3(ripGrad.x * rippleDamp, 1.0, ripGrad.y * rippleDamp));
 
         // Cool translucent shallow glacial blue-grey river water (properly dark & moonlit at night!)
         float dayFactor = 1.0 - uNightFactor;
@@ -1265,28 +1338,28 @@ export function createWaterSystem(texLib, scene) {
         vec3 shallowBed = vec3(0.046, 0.062, 0.068) * mix(0.07, 1.0, dayFactor);
         vec3 waterCol = mix(deepWater, shallowBed, shallow);
 
-        // Physically calibrated Icelandic glacial river reflection (linear PBR space!):
-        // Dark glassy translucent slate-blue water close-up with crisp ripples -> luminous silver-blue sky sheen at grazing valley angles!
+        // Shared Nordic sky + cloud + valley-rim reflection (gives far rivers lively reflections instead of flat dark bands!)
         vec3 reflDir = reflect(-viewDir, n);
+        if (reflDir.y < 0.004) {
+          reflDir = normalize(vec3(reflDir.x, abs(reflDir.y) * 0.50 + 0.004, reflDir.z));
+        }
         float cosT = clamp(dot(n, viewDir), 0.0, 1.0);
-        float fresnel = 0.04 + 0.72 * pow(1.0 - cosT, 3.8);
-        vec3 dayZenith = mix(uSkyZenith * 0.65, vec3(0.11, 0.145, 0.185), uCloudCoverage * 0.75);
-        vec3 skyZen = mix(dayZenith, uSkyZenith * 0.45, uNightFactor);
-        vec3 skyHor = mix(uSkyHorizon * 0.54, uSkyHorizon * 0.38, uNightFactor);
-        vec3 reflSky = mix(skyHor, skyZen, smoothstep(0.03, 0.48, max(reflDir.y, 0.0)));
-        reflSky += uAuroraTint * 0.20 * uAuroraStrength * uNightFactor * 0.45;
-        // Pronounced flowing ripple luminance variation so water reads liquid & alive (never flat white!)
-        float ripMod = 0.68 + 0.48 * clamp((nA.x + nB.y) * 1.65 + 0.5, 0.0, 1.0);
+        float fresnel = 0.045 + 0.90 * pow(1.0 - cosT, 4.0);
+        float bankProx = 1.0 - smoothstep(0.08, 0.72, depthClean);
+        vec3 reflSky = evalWaterEnvReflection(reflDir, vWorldPos, 0.78, bankProx);
+        float ripMod = mix(0.76, 1.22, clamp((ripGrad.x + ripGrad.y) * 0.85 + 0.5, 0.0, 1.0));
         reflSky *= ripMod;
 
-        // Sun specular by day + crisp cool lunar glint by night (masked by mountain terrain shadow)!
+        // Sun broad sheen + crisp sparkling glint + lunar reflection masked by mountain terrain shadows!
         float rTerrainShadow = sampleTerrainShadow(vWorldPos);
-        vec3 halfSun = normalize(viewDir + normalize(vec3(uSunDir.x, max(uSunDir.y, 0.38), uSunDir.z)));
-        float sunSpec = pow(max(dot(n, halfSun), 0.0), 64.0) * 0.22 * dayFactor * rTerrainShadow;
-        vec3 halfMoon = normalize(viewDir + normalize(vec3(uMoonDir.x, max(uMoonDir.y, 0.25), uMoonDir.z)));
-        float moonSpec = pow(max(dot(n, halfMoon), 0.0), 96.0) * 0.14 * uNightFactor * (1.0 - uCloudCoverage * 0.65) * rTerrainShadow;
+        vec3 halfSun = normalize(viewDir + normalize(vec3(uSunDir.x, max(uSunDir.y, 0.12), uSunDir.z)));
+        float sunNdotH = max(dot(n, halfSun), 0.0);
+        float sunSpec = (pow(sunNdotH, 32.0) * 0.14 + pow(sunNdotH, 160.0) * 0.58) * dayFactor * (1.0 - uCloudCoverage * 0.45) * rTerrainShadow;
+        vec3 halfMoon = normalize(viewDir + normalize(vec3(uMoonDir.x, max(uMoonDir.y, 0.18), uMoonDir.z)));
+        float moonSpec = pow(max(dot(n, halfMoon), 0.0), 110.0) * 0.24 * uNightFactor * (1.0 - uCloudCoverage * 0.65) * rTerrainShadow;
 
-        vec3 col = mix(waterCol, reflSky, clamp(fresnel * 0.85, 0.10, 0.76)) + uSunColor * sunSpec + vec3(0.55, 0.70, 0.92) * moonSpec;
+        float reflWeight = clamp(fresnel * mix(0.88, 0.96, farMix), 0.14, 0.88);
+        vec3 col = mix(waterCol, reflSky, reflWeight) + uSunColor * sunSpec + vec3(0.55, 0.70, 0.92) * moonSpec;
 
         // Crisp broken whitewater riffles & shallow bank ripples (true physical moonlit foam brightness at night!)
         vec2 foamUvA = vec2(vUv.x * 2.2, vUv.y * 0.82 - uTime * 0.78);
@@ -2048,6 +2121,7 @@ export function createWaterSystem(texLib, scene) {
       varying float vShoreDist;
       varying float vLakeScale;
       ${ATMO_GLSL_PARS}
+      ${WATER_REFL_GLSL}
 
       // GGX Normal Distribution for realistic sun glitter road & crisp mirror disc reflections
       float lakeGGX(float NdotH, float rough) {
@@ -2088,8 +2162,8 @@ export function createWaterSystem(texLib, scene) {
       // 5-Scale Non-Repeating Organic Wind-Driven Lake Ripples (returns xy = normal slope, z = crest height)
       // Golden-angle rotated, domain-warped multi-octave procedural gradient noise -> ZERO repetition at any distance!
       vec3 lakeMultiScaleNoise(vec2 pos, vec2 wDir, vec2 wPerp, float t, float camDist) {
-        float fMid  = 1.0 - smoothstep(140.0, 1250.0, camDist);
-        float fNear = 1.0 - smoothstep(45.0, 360.0, camDist);
+        float fMid  = 1.0 - smoothstep(240.0, 2200.0, camDist);
+        float fNear = 1.0 - smoothstep(65.0, 520.0, camDist);
         float fFine = 1.0 - smoothstep(16.0, 115.0, camDist);
 
         // Anisotropic stretch perpendicular to wind so ripples look like authentic wind-driven water wavelets (never isotropic blobs!)
@@ -2171,40 +2245,11 @@ export function createWaterSystem(texLib, scene) {
         return acc * rainAmt;
       }
 
-      // Analytical Nordic sky + storm clouds + sun halo + aurora fallback (for distant elevation-mismatched plateau tarns)
-      vec3 lakeEvalSkyFallback(vec3 rd) {
-        float elev = clamp(rd.y, 0.0, 1.0);
-        float hMix = pow(clamp(1.0 - elev, 0.0, 1.0), 2.1);
-        vec3 sky = mix(uSkyZenith, uSkyHorizon, hMix);
-
-        float sunCos = max(dot(rd, uSunDir), 0.0);
-        float sunGlow = (pow(sunCos, 6.0) * 0.42 + pow(sunCos, 42.0) * 0.55) * (1.0 - uCloudCoverage * 0.52);
-        sky += uSunColor * sunGlow * (1.0 - uNightFactor * 0.92);
-
-        vec2 drift = uWindDir * (uTime * 0.011);
-        vec2 cUv = rd.xz * (1.0 / (max(elev, 0.03) + 0.24)) * 0.90 + drift;
-        float cN = atmoGNoise(cUv * 1.05) * 0.65 + atmoGNoise(cUv * 2.4 - drift * 0.5) * 0.35;
-        float thresh = mix(0.72, 0.24, uCloudCoverage);
-        float cDens = smoothstep(thresh, thresh + 0.38, cN) * smoothstep(0.0, 0.10, elev);
-        vec3 cDark = mix(vec3(0.46, 0.55, 0.68), vec3(0.10, 0.13, 0.16), smoothstep(0.12, 0.78, uCloudDarkness));
-        vec3 cBright = mix(vec3(0.96, 0.96, 0.94), vec3(0.82, 0.86, 0.90), smoothstep(0.12, 0.78, uCloudDarkness)) * uSunColor;
-        vec3 cloudCol = mix(cDark, cBright, smoothstep(0.28, 0.80, cN));
-        vec3 cloudNight = mix(vec3(0.015, 0.022, 0.034), vec3(0.055, 0.075, 0.105), cN);
-        cloudCol = mix(cloudCol, cloudNight, uNightFactor);
-        sky = mix(sky, cloudCol, cDens * clamp(0.45 + uCloudCoverage * 0.52, 0.0, 0.92));
-
-        if (uAuroraStrength > 0.01 && uNightFactor > 0.1) {
-          float aurWarp = atmoGNoise(rd.xz * 2.4 + vec2(uAuroraTime * 0.04, -uAuroraTime * 0.03)) * 2.8;
-          float aurWaveA = sin(rd.x * 3.8 + rd.z * 2.6 + uAuroraTime * 0.28 + aurWarp);
-          float aurWaveB = sin(rd.x * 6.4 - rd.z * 3.4 - uAuroraTime * 0.22 + aurWarp * 1.2);
-          float aurCurtain = max(exp(-aurWaveA * aurWaveA * 4.5), exp(-aurWaveB * aurWaveB * 6.0) * 0.72)
-                           * smoothstep(0.02, 0.20, elev) * (1.0 - smoothstep(0.38, 0.92, elev));
-          vec3 aurLow = mix(vec3(0.10, 0.96, 0.46), vec3(0.88, 0.24, 0.72), uAuroraProfile.z * 0.45);
-          vec3 aurHigh = mix(vec3(0.14, 0.68, 0.94), vec3(0.92, 0.12, 0.26), uAuroraProfile.w * 0.72);
-          vec3 aurCol = mix(aurLow, aurHigh, smoothstep(0.10, 0.48, elev));
-          sky += aurCol * aurCurtain * uAuroraStrength * uNightFactor * 0.32;
-        }
-        return mix(sky, uSkyHorizon, 1.0 - smoothstep(0.0, 0.085, elev));
+      // Analytical Nordic sky + storm clouds + sun halo + aurora + mountain-ridge fallback (for distant/secondary lakes)
+      vec3 lakeEvalSkyFallback(vec3 rd, vec3 wp, float shoreDist, float camDist) {
+        float bankWeight = mix(0.68, 0.94, clamp(1.0 - camDist / 10000.0, 0.0, 1.0));
+        float shoreProx = 1.0 - smoothstep(10.0, 140.0, shoreDist);
+        return evalWaterEnvReflection(rd, wp, bankWeight, shoreProx);
       }
 
       void main() {
@@ -2284,13 +2329,15 @@ export function createWaterSystem(texLib, scene) {
         vec2 rainN = camDist < 45.0 ? lakeRainRipples(vWorldPos.xz, t, smoothstep(0.45, 0.98, uRainWetness) * (1.0 - camDist / 45.0)) : vec2(0.0);
         vec2 playerN = camDist < 65.0 ? lakePlayerRipples(vWorldPos, t) : vec2(0.0);
 
-        vec2 texGrad = (nSwell.xy * 0.38 * (0.42 + 0.58 * farDetail)
-                      + nWaveA.xy * 0.46 * (0.24 + 0.76 * midDetail)
+        float gustDistBoost = mix(0.45, 1.25, gustMask);
+        vec2 texGrad = (nSwell.xy * 0.44 * (0.58 + 0.42 * farDetail)
+                      + nWaveA.xy * 0.48 * (0.36 + 0.64 * midDetail)
                       + nWaveB.xy * 0.34 * (0.14 + 0.86 * midDetail)
-                      + nMicro.xy * 0.16 * nearDetail) * 0.20;
+                      + nMicro.xy * 0.16 * nearDetail) * 0.22;
 
         const float rippleNormalScale = 0.20;
-        vec2 gradSurf = ((msNoise.xy * 1.15 + texGrad) * waveActivity + rainN + playerN) * rippleNormalScale;
+        float distWaveAmp = mix(1.0, gustDistBoost, smoothstep(220.0, 1600.0, camDist));
+        vec2 gradSurf = ((msNoise.xy * 1.15 + texGrad) * waveActivity * distWaveAmp + rainN + playerN) * rippleNormalScale;
 
         vec3 nSurf = normalize(vec3(gradSurf.x, 1.0, gradSurf.y));
         vec3 nRefl = normalize(vec3(gradSurf.x * 0.80, 1.0, gradSurf.y * 0.80));
@@ -2302,9 +2349,9 @@ export function createWaterSystem(texLib, scene) {
         // 2. Single-Tap Rippled Planar Mirror Reflection (liquid undulating reflections, ZERO ghosting!)
         vec3 reflWorld = reflect(-viewDir, nRefl);
         if (reflWorld.y < 0.004) {
-          reflWorld = normalize(vec3(reflWorld.x, abs(reflWorld.y) * 0.30 + 0.005, reflWorld.z));
+          reflWorld = normalize(vec3(reflWorld.x, abs(reflWorld.y) * 0.52 + 0.004, reflWorld.z));
         }
-        vec3 reflCol = lakeEvalSkyFallback(reflWorld);
+        vec3 reflCol = lakeEvalSkyFallback(reflWorld, vWorldPos, vShoreDist, camDist);
         float planeMatch = (1.0 - smoothstep(2.5, 9.0, abs(vWorldPos.y - uReflPlaneY))) * uHasRefl;
 
         if (planeMatch > 0.01 && vReflCoord.w > 0.001) {
@@ -2320,10 +2367,10 @@ export function createWaterSystem(texLib, scene) {
           reflCol = mix(reflCol, planarCol, clamp(inBounds * planeMatch, 0.0, 1.0));
         }
 
-        // Organic ripple-slope sky-light vs shaded-trough contrast (vivid natural liquid texture even under overcast skies!)
+        // Organic ripple-slope sky-light vs shaded-trough contrast + wind-gust slick sheen on far fjords
         float rippleLight = dot(nSurf, normalize(vec3(viewDir.x * 0.35 + uSunDir.x * 0.45, 0.86, viewDir.z * 0.35 + uSunDir.z * 0.45)));
-        float rippleContrast = mix(0.78, 1.22, clamp(0.5 + (rippleLight - 0.84) * 3.4 + msNoise.z * 0.25, 0.0, 1.0));
-        reflCol *= mix(1.0, rippleContrast, 0.70);
+        float rippleContrast = mix(0.76, 1.24, clamp(0.5 + (rippleLight - 0.84) * 3.8 + msNoise.z * 0.28, 0.0, 1.0));
+        reflCol *= mix(1.0, rippleContrast, 0.72) * mix(1.06, 0.90, gustMask * smoothstep(250.0, 2200.0, camDist) * 0.55);
 
         // 3. Iconic Glacial Rock-Flour Blue Optical Volume + Sun Caustics + Wave-Crest SSS!
         float dayFactor = 1.0 - uNightFactor;
@@ -2339,7 +2386,7 @@ export function createWaterSystem(texLib, scene) {
 
         vec3 glacialBase = mix(shallowTurquoise, midGlacialBlue, smoothstep(0.35, 4.8, waterDepth));
         glacialBase = mix(glacialBase, deepSapphire, smoothstep(3.8, 19.0, waterDepth));
-        glacialBase *= mix(0.86, 1.16, clamp(0.5 + msNoise.z * 0.46 + (nWaveA.y + nWaveB.y) * 0.24, 0.0, 1.0));
+        glacialBase *= mix(0.80, 1.22, clamp(0.5 + msNoise.z * 0.54 + (nWaveA.y + nWaveB.y) * 0.28, 0.0, 1.0));
 
         float sunElevBoost = 0.62 + 0.66 * smoothstep(0.0, 0.52, max(uSunDir.y, 0.0));
         vec3 dayIrradiance = mix(vec3(0.62, 0.74, 0.84), uSunColor * 1.24, 0.50 + 0.36 * clearSkyFactor) * sunElevBoost * mix(0.68, 1.15, cloudShadow) * mix(0.65, 1.0, terrainShadow);
@@ -2360,10 +2407,11 @@ export function createWaterSystem(texLib, scene) {
         float sssMask = sssDir * crestHeight * smoothstep(0.30, 2.2, waterDepth) * sunAbove * mix(0.45, 1.0, clearSkyFactor) * cloudShadow;
         glacialLit += vec3(0.050, 0.52, 0.66) * uSunColor * sssMask * 1.05;
 
-        // 4. Physically Calibrated Schlick Fresnel Blending
+        // 4. Physically Calibrated Schlick Fresnel Blending (luminous reflections across both mid-steep overlooks and far grazing lakes)
         float NdotV = clamp(dot(nSurf, viewDir), 0.0, 1.0);
-        float fresnel = 0.032 + 0.968 * pow(1.0 - NdotV, 4.2);
-        float reflMix = clamp(fresnel * mix(0.92, 0.84, uCloudCoverage * 0.35), 0.08, 0.88);
+        float fresnel = 0.055 + 0.945 * pow(1.0 - NdotV, 3.6);
+        float reflMax = mix(0.88, 0.95, smoothstep(350.0, 2400.0, camDist));
+        float reflMix = clamp(fresnel * mix(0.95, 0.88, uCloudCoverage * 0.28), 0.12, reflMax);
         vec3 col = mix(glacialLit, reflCol, reflMix);
 
         // 5. ASTONISHING 3-Tier Rippled Physical Sun Reflection (Organic Dancing Glitter + Sun Column + Diamond Sparkles!)
@@ -2495,6 +2543,7 @@ export function createWaterSystem(texLib, scene) {
     _frustum.setFromProjectionMatrix(_projScreenMat);
 
     let bestLake = null;
+    let bestScore = Infinity;
     let bestDist = Infinity;
     const cx = camera.position.x;
     const cz = camera.position.z;
@@ -2502,9 +2551,12 @@ export function createWaterSystem(texLib, scene) {
     for (const entry of activeLakes.values()) {
       const bs = entry.geo.boundingSphere;
       if (!bs || !_frustum.intersectsSphere(bs)) continue;
-      // Edge-to-camera distance (0 if camera is right above the lake!)
+      // Edge-to-camera distance weighted gently by visual scale so huge far lakes still win planar reflections over tiny corner ponds
       const d = Math.max(0.0, Math.hypot(entry.lake.cx - cx, entry.lake.cz - cz) - entry.lake.avgR);
-      if (d < bestDist) {
+      if (d > reflMaxDist) continue;
+      const score = d / (1.0 + Math.min(entry.lake.avgR, 1400.0) * 0.0010);
+      if (score < bestScore) {
+        bestScore = score;
         bestDist = d;
         bestLake = entry.lake;
       }
