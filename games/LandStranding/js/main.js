@@ -1693,7 +1693,8 @@ function animate() {
         halfL: 22.0,
         doorOpen: 1.0,
         inside: true,
-        isCave: true
+        isCave: true,
+        caveBounds: porterCave.caveRef
       }
       : buildingShelter);
   envCtrl.update(dt, porter.state.pos, shelter);

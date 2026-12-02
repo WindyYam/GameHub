@@ -1503,12 +1503,25 @@ function getRiverCavesInBlock(bandIdx, blockIdx) {
     const wY0 = getTrunkWaterYAt(rx0, z0);
     const wY1 = getTrunkWaterYAt(rx1, z1);
 
+    let minX = Math.min(rx0, rx1);
+    let maxX = Math.max(rx0, rx1);
+    for (let z = z0; z <= z1; z += RIVER_CAVE_SLICE) {
+      const rx = getTrunkRiverX(z, bandIdx);
+      if (rx < minX) minX = rx;
+      if (rx > maxX) maxX = rx;
+    }
+    const padX = RIVER_PORTAL_RX + 16.0;
+
     out.push({
       id: `rc_${bandIdx}_${sp.zi0}`,
       kind: 'river',
       bandIdx,
       z0,
       z1,
+      minX: minX - padX,
+      maxX: maxX + padX,
+      minZ: z0 - 6.0,
+      maxZ: z1 + 6.0,
       length: z1 - z0,
       archRx: RIVER_PORTAL_RX,
       archRy: RIVER_PORTAL_RY,

@@ -1314,7 +1314,7 @@ export function createWaterSystem(texLib, scene) {
         col *= mix(1.0, 0.08, darkT);
 
         vec3 atmoWater = applyIcelandAtmo(col, vWorldPos);
-        col = mix(atmoWater, col, darkT * 0.94);
+        col = mix(atmoWater, col, darkT * sampleActiveCaveShelter(vWorldPos) * 0.94);
         float bankAlpha = smoothstep(0.0, 0.32, depthClean);
         float alpha = bankAlpha * clamp(vLakeFade, 0.0, 1.0) * mix(0.84, 0.98, clamp(foam + fresnel * 0.5, 0.0, 1.0));
         gl_FragColor = vec4(col, alpha);
@@ -1839,8 +1839,8 @@ export function createWaterSystem(texLib, scene) {
           gl_FragColor.rgb = mix(gl_FragColor.rgb, applySnowCoverN(gl_FragColor.rgb, vCWorldPos, cFinalNorm), snFade);
         }
         vec3 caveAtmo = applyIcelandAtmo(gl_FragColor.rgb, vCWorldPos);
-        // Prevent bright daytime sky-fog from washing out dark cave interiors while matching mountainside fog on outer collar!
-        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x) * uInsideBuilding;
+        // Suppress daytime sky-fog inside deep cave recesses ONLY when the player is sheltered inside that cave!
+        float deepRecess = smoothstep(1.2, 14.0, vCaveMat.x) * sampleActiveCaveShelter(vCWorldPos);
         gl_FragColor.rgb = mix(caveAtmo, mix(gl_FragColor.rgb, caveAtmo * 0.12, 0.28), deepRecess * 0.94);
         #include <tonemapping_fragment>
         `

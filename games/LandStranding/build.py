@@ -225,6 +225,7 @@ def build():
             <button type="button" data-wx-set="storm">Storm</button>
             <button type="button" data-wx-set="snow">Snow</button>
             <button type="button" data-wx-set="blizzard">Snow Storm</button>
+            <button type="button" data-wx-set="valleyfog">Valley Fog</button>
             <button type="button" data-wx-set="clearing">Clearing</button>
             <button type="button" data-wx-set="clear">Clear</button>
           </div>

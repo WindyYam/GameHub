@@ -14,6 +14,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.76,
     fogDensity: 0.00105,
     fogLowDensity: 0.00118,
+    valleyFog: 0.0,
     rainIntensity: 0.0,
     snowIntensity: 0.0,
     wetness: 0.36,
@@ -27,6 +28,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.90,
     fogDensity: 0.00155,
     fogLowDensity: 0.00195,
+    valleyFog: 0.0,
     rainIntensity: 0.78,
     snowIntensity: 0.0,
     wetness: 0.92,
@@ -40,6 +42,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.97,
     fogDensity: 0.00245,
     fogLowDensity: 0.00335,
+    valleyFog: 0.0,
     rainIntensity: 1.0,
     snowIntensity: 0.0,
     wetness: 1.0,
@@ -53,6 +56,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.62,
     fogDensity: 0.00135,
     fogLowDensity: 0.00160,
+    valleyFog: 0.0,
     rainIntensity: 0.0,
     snowIntensity: 0.62,
     wetness: 0.12,
@@ -66,6 +70,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.80,
     fogDensity: 0.00290,
     fogLowDensity: 0.00380,
+    valleyFog: 0.0,
     rainIntensity: 0.0,
     snowIntensity: 1.0,
     wetness: 0.10,
@@ -73,12 +78,27 @@ export const WEATHER_PRESETS = {
     sunGain: 0.46,
     ambientGain: 1.08
   },
+  valleyfog: {
+    name: 'Valley Fog',
+    cloudCoverage: 0.46,
+    cloudDarkness: 0.32,
+    fogDensity: 0.00028,
+    fogLowDensity: 0.00560,
+    valleyFog: 1.0,
+    rainIntensity: 0.0,
+    snowIntensity: 0.0,
+    wetness: 0.22,
+    windStrength: 0.38,
+    sunGain: 1.28,
+    ambientGain: 1.04
+  },
   clearing: {
     name: 'Parting Clouds',
     cloudCoverage: 0.42,
     cloudDarkness: 0.28,
     fogDensity: 0.00058,
     fogLowDensity: 0.00066,
+    valleyFog: 0.0,
     rainIntensity: 0.0,
     snowIntensity: 0.0,
     wetness: 0.16,
@@ -92,6 +112,7 @@ export const WEATHER_PRESETS = {
     cloudDarkness: 0.04,
     fogDensity: 0.00024,
     fogLowDensity: 0.00025,
+    valleyFog: 0.0,
     rainIntensity: 0.0,
     snowIntensity: 0.0,
     wetness: 0.02,
@@ -286,6 +307,7 @@ export const ATMO_UNIFORMS = {
   uFogDensity: { value: 0.00072 },
   uFogLowDensity: { value: 0.00115 },
   uFogHeightFalloff: { value: 0.022 },
+  uValleyFog: { value: 0.0 },
   uCloudCoverage: { value: 0.86 },
   uCloudDarkness: { value: 0.88 },
   uCloudSteps: { value: 4.0 },
@@ -299,6 +321,8 @@ export const ATMO_UNIFORMS = {
   uNightFactor: { value: 0.0 },
   uIndoorDarkness: { value: 0.0 },
   uInsideBuilding: { value: 0.0 },
+  uInsideCave: { value: 0.0 },
+  uCaveShelterBounds: { value: new THREE.Vector4(1e9, -1e9, 1e9, -1e9) },
   uAuroraStrength: { value: 0.0 },
   uAuroraTime: { value: 0.0 },
   uAuroraProfile: { value: new THREE.Vector4(0.72, 0.34, 0.58, 0.46) },
@@ -384,11 +408,14 @@ uniform vec3 uFogLowColor;
 uniform float uFogDensity;
 uniform float uFogLowDensity;
 uniform float uFogHeightFalloff;
+uniform float uValleyFog;
 uniform float uCloudCoverage;
 uniform float uCloudDarkness;
 uniform float uRainWetness;
 uniform float uNightFactor;
 uniform float uInsideBuilding;
+uniform float uInsideCave;
+uniform vec4 uCaveShelterBounds; // minX, maxX, minZ, maxZ of active sheltered cave
 uniform float uAuroraStrength;
 uniform float uAuroraTime;
 uniform vec4 uAuroraProfile;
@@ -519,14 +546,42 @@ float sampleFlowingCloudFog(vec3 p) {
 
   float thresh = mix(0.44, 0.30, clamp(uRainWetness * 0.85, 0.0, 1.0));
   float cloudShape = smoothstep(thresh, thresh + 0.42, rawCloud);
+  float macroPool = atmoGNoise(p.xz * 0.00085 - flowMacro * 0.0005 + warp * 0.65);
+  float valleyPatch = smoothstep(0.22, 0.78, rawCloud * 0.58 + macroPool * 0.42);
+  cloudShape = mix(cloudShape, mix(0.14, 1.28, valleyPatch), uValleyFog);
 
-  float valleyBand = exp(-max(p.y - 10.0, 0.0) * 0.020);
+  float localTop = mix(10.0, 74.0 + (macroPool - 0.5) * 44.0, uValleyFog);
+  float valleyBand = exp(-max(p.y - localTop, 0.0) * mix(0.020, 0.042, uValleyFog));
   float mtSpread = mix(88.0, 175.0, smoothstep(0.35, 1.0, uRainWetness));
   float mtD = (p.y - 178.0) / mtSpread;
-  float mountainBand = exp(-(mtD * mtD)) * (0.30 + 0.78 * uCloudCoverage);
-  float strataWeight = clamp(valleyBand * 1.18 + mountainBand * 1.02 + mix(0.16, 0.34, uRainWetness), 0.0, 1.42);
+  float mountainBand = exp(-(mtD * mtD)) * (0.30 + 0.78 * uCloudCoverage) * (1.0 - uValleyFog);
+  float baseStrata = mix(0.16, 0.34, uRainWetness) * (1.0 - uValleyFog);
+  float strataWeight = clamp(valleyBand * 1.18 + mountainBand * 1.02 + baseStrata, 0.0, 1.42);
 
   return cloudShape * strataWeight;
+}
+
+// Continuous billowing non-uniform valley fog (zero horizontal sin/shelf banding): returns vec2(density, topLit)
+vec2 sampleValleyLayerFog(vec3 p) {
+  vec2 flow = uWindDir * uCloudFlowDist;
+  float w1 = atmoGNoise(p.xz * 0.0018 - flow * 0.0022 + vec2(1.7, -3.9)) - 0.5;
+  float w2 = atmoGNoise(p.xz * 0.0018 - flow * 0.0022 + vec2(-4.2, 2.3)) - 0.5;
+  vec2 warp = vec2(w1, w2) * 0.85;
+
+  // Multi-scale 3D billowing horizontal distribution flowing with the wind
+  float macroPool = atmoGNoise(p.xz * 0.0013 - flow * 0.0018 + warp);
+  float midBank   = atmoGNoise(p.xz * 0.0042 - flow * 0.0066 + warp * 1.4 + vec2(p.y * 0.008, -p.y * 0.006));
+  float billow3D  = atmoGNoise(p.xz * 0.0095 - flow * 0.0155 + vec2(p.y * 0.016, -p.y * 0.013) + warp * 0.7);
+  float field     = macroPool * 0.46 + midBank * 0.36 + billow3D * 0.18;
+
+  // Undulating soft fog top per valley basin (no narrow stripes or periodic sine layers)
+  float ceilingY  = 64.0 + (macroPool - 0.5) * 46.0 + (midBank - 0.5) * 26.0 + (billow3D - 0.5) * 14.0;
+  float heightFade = 1.0 - smoothstep(ceilingY - 30.0, ceilingY + 28.0, p.y);
+  float patchMask  = smoothstep(0.24, 0.72, field);
+
+  float dens = heightFade * patchMask * mix(0.62, 1.38, billow3D) * 1.45;
+  float lit  = clamp(smoothstep(18.0, 96.0, p.y) * 0.58 + billow3D * 0.28 + (1.0 - smoothstep(0.2, 1.2, dens)) * 0.18, 0.0, 1.0);
+  return vec2(dens, lit);
 }
 
 vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
@@ -539,7 +594,7 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
   float baseAir = (1.0 - exp(-fogDist * uFogDensity * mix(0.36, 0.52, stormAmt))) * mix(0.44, 0.66, stormAmt);
 
   // Fast analytical clear-air path on crisp clear skies (skips volumetric raymarch completely!)
-  if (uFogLowDensity < 0.00038 && uRainWetness < 0.12) {
+  if (uFogLowDensity < 0.00038 && uRainWetness < 0.12 && uValleyFog < 0.01) {
     vec3 clearAir = uFogColor * vec3(0.92, 0.97, 1.04) + uAuroraTint * 0.024 * uAuroraStrength * uNightFactor;
     vec3 res = mix(col, clearAir, clamp(baseAir * 1.18, 0.0, 0.72));
     float edgeDissolve = smoothstep(7200.0, 12400.0, dist);
@@ -550,26 +605,66 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
     return res;
   }
 
-  // Optimized 3-step smooth C2 ray-marched flowing volumetric cloud-fog
-  float marchLen = min(dist, 1650.0);
   vec3 rayDir = toFrag / max(dist, 0.001);
-  float cloudAccum = 0.0;
-  float litAccum = 0.0;
-  float stepLen = marchLen / 3.0;
-  for (int i = 0; i < 3; i++) {
-    float t = (float(i) + 0.5) * stepLen;
-    vec3 p = cameraPosition + rayDir * t;
-    float dCloud = sampleFlowingCloudFog(p);
-    float hLit = smoothstep(14.0, 185.0, p.y) * 0.58 + dCloud * 0.42;
-    cloudAccum += dCloud;
-    litAccum += dCloud * hLit;
+  float cloudFog = 0.0;
+  float avgLit = 0.5;
+  if (uValleyFog < 0.999) {
+    // Optimized 3-step smooth C2 ray-marched flowing volumetric cloud-fog
+    float marchLen = min(dist, 1650.0);
+    float cloudAccum = 0.0;
+    float litAccum = 0.0;
+    float stepLen = marchLen / 3.0;
+    for (int i = 0; i < 3; i++) {
+      float t = (float(i) + 0.5) * stepLen;
+      vec3 p = cameraPosition + rayDir * t;
+      float dCloud = sampleFlowingCloudFog(p);
+      float hLit = smoothstep(14.0, 185.0, p.y) * 0.58 + dCloud * 0.42;
+      cloudAccum += dCloud;
+      litAccum += dCloud * hLit;
+    }
+    float avgCloud = cloudAccum / 3.0;
+    avgLit = litAccum / max(cloudAccum, 0.001);
+    float cloudOpt = fogDist * (uFogLowDensity * 1.72 + uFogDensity * 0.62) * avgCloud;
+    cloudFog = (1.0 - exp(-cloudOpt)) * mix(0.93, 0.985, stormAmt);
   }
-  float avgCloud = cloudAccum / 3.0;
-  float avgLit = litAccum / max(cloudAccum, 0.001);
 
-  // Dominant non-uniform flowing volumetric cloud-mist optical thickness!
-  float cloudOpt = fogDist * (uFogLowDensity * 1.72 + uFogDensity * 0.62) * avgCloud;
-  float cloudFog = (1.0 - exp(-cloudOpt)) * mix(0.93, 0.985, stormAmt);
+  if (uValleyFog > 0.001) {
+    float FOG_MAX_Y = 138.0;
+    float startT = min(22.0, dist);
+    float yA = cameraPosition.y + rayDir.y * startT;
+    float yB = worldPos.y;
+    float tA = startT;
+    float tB = dist;
+    if (yA > FOG_MAX_Y && yB > FOG_MAX_Y) {
+      tB = tA;
+    } else if (abs(yB - yA) > 0.001) {
+      float tCross = dist * (FOG_MAX_Y - cameraPosition.y) / (yB - yA);
+      if (yB > yA) tB = clamp(tCross, startT, dist);
+      else         tA = clamp(tCross, startT, dist);
+    }
+    float span = min(max(tB - tA, 0.0), 3200.0);
+    float vTrans = 1.0;
+    float vLitSum = 0.0;
+    float vWeightSum = 0.0;
+    if (span > 1.0) {
+      float stepDt = span / 16.0;
+      for (int vi = 0; vi < 16; vi++) {
+        float t = tA + (float(vi) + 0.5) * stepDt;
+        vec3 p = cameraPosition + rayDir * t;
+        vec2 vf = sampleValleyLayerFog(p);
+        float ext = vf.x * uFogLowDensity * 1.65 * stepDt;
+        float stepAlpha = 1.0 - exp(-ext);
+        vLitSum += vTrans * stepAlpha * vf.y;
+        vWeightSum += vTrans * stepAlpha;
+        vTrans *= (1.0 - stepAlpha);
+        if (vTrans < 0.02) break;
+      }
+    }
+    float valleyCloudFog = 1.0 - vTrans;
+    float valleyAvgLit = vWeightSum > 0.001 ? (vLitSum / vWeightSum) : 0.5;
+    cloudFog = mix(cloudFog, valleyCloudFog, uValleyFog);
+    avgLit = mix(avgLit, valleyAvgLit, uValleyFog);
+  }
 
   float denseWx = max(uRainWetness * 0.92, smoothstep(0.00085, 0.0026, uFogLowDensity));
   float maxFog = mix(0.78, 0.985, clamp(denseWx, 0.0, 1.0));
@@ -582,6 +677,10 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
   vec3 cloudBelly = mix(uFogColor * 0.86, stormSlate * 0.92, 0.50);
   vec3 cloudCrest = mix(stormSlate * mix(1.16, 1.01, uCloudDarkness), vec3(0.87, 0.91, 0.95) * uSunColor, sunBreak);
   vec3 cloudCol = mix(cloudBelly, cloudCrest, clamp(avgLit, 0.0, 1.0));
+  if (uValleyFog > 0.001) {
+    vec3 valleyMistCol = uFogLowColor * mix(0.90, 1.06, clamp(avgLit, 0.0, 1.0));
+    cloudCol = mix(cloudCol, valleyMistCol, uValleyFog);
+  }
 
   float cloudMix = clamp(cloudFog / max(totalFog, 0.001), 0.0, 1.0);
   vec3 scatterCol = mix(airCol, cloudCol, cloudMix);
@@ -597,6 +696,14 @@ vec3 applyIcelandAtmo(vec3 col, vec3 worldPos) {
     fogged = mix(fogged, horizTarget, edgeDissolve);
   }
   return fogged;
+}
+
+// 1 when player is sheltered inside the cave containing worldPos, 0 otherwise (so distant caves always receive fog)
+float sampleActiveCaveShelter(vec3 worldPos) {
+  if (uInsideCave <= 0.001) return 0.0;
+  return uInsideCave
+    * step(uCaveShelterBounds.x, worldPos.x) * step(worldPos.x, uCaveShelterBounds.y)
+    * step(uCaveShelterBounds.z, worldPos.z) * step(worldPos.z, uCaveShelterBounds.w);
 }
 
 vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {
@@ -1631,13 +1738,14 @@ export function createEnvironmentController(scene, renderer, skyDome) {
 
   // Meteorologically reasonable Markov weather transition graph (no abrupt clear <-> storm jumps!)
   const WEATHER_TRANSITIONS = {
-    clear:    [['clearing', 0.72], ['clear', 0.28]],
-    clearing: [['overcast', 0.58], ['clear', 0.42]],
-    overcast: [['rain', 0.34], ['snow', 0.20], ['clearing', 0.30], ['overcast', 0.16]],
-    rain:     [['overcast', 0.44], ['storm', 0.36], ['rain', 0.20]],
-    storm:    [['rain', 0.78], ['overcast', 0.22]],
-    snow:     [['overcast', 0.34], ['blizzard', 0.30], ['clearing', 0.16], ['snow', 0.20]],
-    blizzard: [['snow', 0.82], ['overcast', 0.18]]
+    clear:     [['clearing', 0.56], ['valleyfog', 0.18], ['clear', 0.26]],
+    clearing:  [['overcast', 0.44], ['valleyfog', 0.22], ['clear', 0.34]],
+    valleyfog: [['clearing', 0.42], ['overcast', 0.28], ['clear', 0.14], ['valleyfog', 0.16]],
+    overcast:  [['rain', 0.30], ['snow', 0.18], ['clearing', 0.24], ['valleyfog', 0.14], ['overcast', 0.14]],
+    rain:      [['overcast', 0.44], ['storm', 0.36], ['rain', 0.20]],
+    storm:     [['rain', 0.78], ['overcast', 0.22]],
+    snow:      [['overcast', 0.34], ['blizzard', 0.30], ['clearing', 0.16], ['snow', 0.20]],
+    blizzard:  [['snow', 0.82], ['overcast', 0.18]]
   };
 
   const curWx = { ...WEATHER_PRESETS.overcast };
@@ -1917,6 +2025,11 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     _fogCol.lerp(_cA.setRGB(0.014, 0.022, 0.036), nightFactor);
 
     _fogLowCol.copy(_fogCol).multiplyScalar(1.24);
+    if (curWx.valleyFog > 0.001) {
+      _cA.setRGB(0.74, 0.80, 0.86);
+      if (twilightFactor > 0.01) _cA.lerp(_cB.setRGB(0.84, 0.62, 0.48), twilightFactor * 0.55);
+      _fogLowCol.lerp(_cA, curWx.valleyFog * (1.0 - nightFactor * 0.90));
+    }
     if (nightFactor > 0.01) {
       _fogLowCol.lerp(_cA.setRGB(0.018, 0.028, 0.044), nightFactor);
     }
@@ -1927,6 +2040,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     ATMO_UNIFORMS.uFogLowColor.value.copy(_fogLowCol);
     ATMO_UNIFORMS.uFogDensity.value = curWx.fogDensity;
     ATMO_UNIFORMS.uFogLowDensity.value = curWx.fogLowDensity;
+    ATMO_UNIFORMS.uValleyFog.value = curWx.valleyFog;
     ATMO_UNIFORMS.uCloudCoverage.value = curWx.cloudCoverage;
     ATMO_UNIFORMS.uCloudDarkness.value = curWx.cloudDarkness;
     ATMO_UNIFORMS.uRainWetness.value = curWx.wetness;
@@ -1962,10 +2076,18 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     sunLight.color.copy(_sunCol);
 
     const targetInside = shelter && shelter.inside ? 1.0 : 0.0;
+    const targetInsideCave = shelter && shelter.inside && shelter.isCave ? 1.0 : 0.0;
     const targetEnclosed = shelter && shelter.inside ? (1.0 - clamp(shelter.doorOpen || 0.0, 0.0, 1.0)) : 0.0;
     const inLerp = 1.0 - Math.exp(-8.5 * Math.min(dt || 0.016, 0.05));
     ATMO_UNIFORMS.uInsideBuilding.value = mix(ATMO_UNIFORMS.uInsideBuilding.value, targetInside, inLerp);
+    ATMO_UNIFORMS.uInsideCave.value = mix(ATMO_UNIFORMS.uInsideCave.value, targetInsideCave, inLerp);
     ATMO_UNIFORMS.uIndoorDarkness.value = mix(ATMO_UNIFORMS.uIndoorDarkness.value, targetEnclosed, inLerp);
+    if (targetInsideCave > 0.5 && shelter.caveBounds) {
+      const b = shelter.caveBounds;
+      ATMO_UNIFORMS.uCaveShelterBounds.value.set(b.minX, b.maxX, b.minZ, b.maxZ);
+    } else if (ATMO_UNIFORMS.uInsideCave.value <= 0.001) {
+      ATMO_UNIFORMS.uCaveShelterBounds.value.set(1e9, -1e9, 1e9, -1e9);
+    }
     const indoorDark = ATMO_UNIFORMS.uIndoorDarkness.value;
     const extMask = 1.0 - indoorDark;
 
