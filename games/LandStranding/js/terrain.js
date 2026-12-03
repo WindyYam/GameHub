@@ -2661,6 +2661,11 @@ export function createTerrainSystem(texLib, scene) {
         for (let oi = 0; oi < f.outposts.length; oi++) {
           if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 26) return true;
         }
+        if (f.castles) {
+          for (let ci = 0; ci < f.castles.length; ci++) {
+            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 40) return true;
+          }
+        }
         for (let hi = 0; hi < f.hotSprings.length; hi++) {
           if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 4) return true;
         }
@@ -2680,6 +2685,11 @@ export function createTerrainSystem(texLib, scene) {
         }
         for (let oi = 0; oi < f.outposts.length; oi++) {
           if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 22) return true;
+        }
+        if (f.castles) {
+          for (let ci = 0; ci < f.castles.length; ci++) {
+            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 35) return true;
+          }
         }
         for (let hi = 0; hi < f.hotSprings.length; hi++) {
           if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 1.5) return true;

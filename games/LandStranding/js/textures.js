@@ -540,8 +540,6 @@ function createWaterfallFoamTexture(size = 512) {
 function createLandmarkTextures(size = 256) {
   const rustBuf = new Uint8Array(size * size * 4);
   const rustH = new Float32Array(size * size);
-  const outBuf = new Uint8Array(size * size * 4);
-  const outH = new Float32Array(size * size);
   const corrBuf = new Uint8Array(size * size * 4);
   const corrH = new Float32Array(size * size);
   const woodBuf = new Uint8Array(size * size * 4);
@@ -567,18 +565,6 @@ function createLandmarkTextures(size = 256) {
       rustBuf[idx + 1] = clamp(Math.round(mix(18, 48, rVal)), 0, 255);
       rustBuf[idx + 2] = clamp(Math.round(mix(11, 24, rVal)), 0, 255);
       rustBuf[idx + 3] = 255;
-
-      // 8b. Ribbed Bridges outpost cladding
-      const rib = Math.pow(Math.abs(Math.sin(u * Math.PI * 16)), 0.35);
-      const seam = (v * 8) % 1 < 0.04 ? 0.50 : 1.0;
-      const brushed = tileFbm(u * 3, v, 10, 2, 2309) * 0.14;
-      const oVal = clamp(rib * 0.72 * seam + brushed, 0, 1);
-      outH[y * size + x] = oVal;
-      const oc = mix(52, 134, oVal);
-      outBuf[idx] = clamp(Math.round(oc - 4), 0, 255);
-      outBuf[idx + 1] = clamp(Math.round(oc), 0, 255);
-      outBuf[idx + 2] = clamp(Math.round(oc + 6), 0, 255);
-      outBuf[idx + 3] = 255;
 
       // 8c. Weathered Icelandic standing-seam / corrugated zinc-iron roofing (clean anti-aliased ribs + rain weathering, zero moiré!)
       const seamPhase = (u * 12) % 1;
@@ -653,10 +639,6 @@ function createLandmarkTextures(size = 256) {
       map: makeDataTexture(rustBuf, size, { srgb: true }),
       normalMap: heightToNormalDataTexture(rustH, size, 2.8)
     },
-    outpostMetal: {
-      map: makeDataTexture(outBuf, size, { srgb: true }),
-      normalMap: heightToNormalDataTexture(outH, size, 2.4)
-    },
     corrugatedIron: {
       map: makeDataTexture(corrBuf, size, { srgb: true }),
       normalMap: heightToNormalDataTexture(corrH, size, 2.6)
@@ -672,6 +654,644 @@ function createLandmarkTextures(size = 256) {
     dryStone: {
       map: makeDataTexture(stoneBuf, size, { srgb: true }),
       normalMap: heightToNormalDataTexture(stoneH, size, 5.2)
+    }
+  };
+}
+
+/**
+ * 8b. High-Detail Bridges Geothermal Research Outpost PBR Textures (512x512):
+ * - Modular titanium-ceramic & brushed alloy hull panels (beveled seams, hex rivets, technical stripes, rain weathering)
+ * - Cast architectural concrete apron slabs (expansion joints, tie-holes, fine aggregate)
+ * - Anti-slip diamond-tread steel decking plates (raised lugs, drainage channels, worn highlights)
+ * - Heavy Bridges blast-gate door armor (hazard chevrons, stencil markings, lock bars)
+ * - Emissive geothermal/chiral telemetry monitor display
+ */
+function createOutpostTextures(size = 512) {
+  const metalBuf = new Uint8Array(size * size * 4);
+  const metalH = new Float32Array(size * size);
+  const metalRough = new Uint8Array(size * size * 4);
+
+  const concBuf = new Uint8Array(size * size * 4);
+  const concH = new Float32Array(size * size);
+  const concRough = new Uint8Array(size * size * 4);
+
+  const floorBuf = new Uint8Array(size * size * 4);
+  const floorH = new Float32Array(size * size);
+  const floorRough = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+      const pIdx = y * size + x;
+
+      // --- A. Bridges Modular Composite Hull Plating ---
+      const rows = 2;
+      const cols = 2;
+      const row = Math.floor(v * rows);
+      const pv = (v * rows) % 1;
+      const uShifted = (u * cols + (row % 2) * 0.5) % cols;
+      const col = Math.floor(uShifted);
+      const pu = uShifted % 1;
+
+      const edgeDist = Math.min(pu, 1 - pu, pv, 1 - pv);
+      const seamGroove = clamp((edgeDist - 0.012) / 0.016, 0, 1);
+      const bevelRamp = clamp((edgeDist - 0.022) / 0.032, 0, 1);
+      const innerGroove = Math.abs(edgeDist - 0.115) < 0.008 ? 0.45 : 1.0;
+
+      // Deterministic per-panel material variation (ceramic off-white, cool silver, slate titanium)
+      const panelRand = tileHash(col, row, 4, 2311);
+      const panelTone = panelRand < 0.30 ? 0.87 : (panelRand > 0.72 ? 1.05 : 0.96);
+
+      // Corner & mid-edge flush hex rivets
+      let rivetBump = 0;
+      let rivetRing = 0;
+      const rxList = [0.072, 0.50, 0.928];
+      const ryList = [0.082, 0.918];
+      for (let ri = 0; ri < rxList.length; ri++) {
+        for (let rj = 0; rj < ryList.length; rj++) {
+          const d = Math.hypot(pu - rxList[ri], pv - ryList[rj]);
+          if (d < 0.022) {
+            if (d < 0.013) rivetBump = Math.max(rivetBump, 1.0 - (d / 0.013) * 0.35);
+            else rivetRing = 1.0;
+          }
+        }
+      }
+
+      // Brushed alloy micro-grain + rain-streak weathering + subtle mineral oxidation
+      const brush = tileFbm(u * 2.0, v * 16.0, 8, 2, 2333);
+      const rainStreak = tileFbm(u * 10.0, v * 1.4, 8, 3, 2351);
+      const fineNoise = tileFbm(u * 6.0, v * 6.0, 16, 2, 2371);
+      const grime = clamp((1.0 - clamp((edgeDist - 0.015) / 0.14, 0, 1)) * (0.45 + 0.55 * rainStreak), 0, 1);
+
+      // Subtle technical accent striping on lower band of row 0 panel 0 & upper micro-hatch on panel 1
+      const isTealBand = row === 0 && col === 0 && pv > 0.14 && pv < 0.195 && pu > 0.14 && pu < 0.86;
+      const isAmberTab = row === 1 && col === 1 && pv > 0.82 && pv < 0.865 && pu > 0.15 && pu < 0.34;
+
+      const mH = clamp(
+        0.18 + 0.62 * seamGroove * (0.85 + 0.15 * bevelRamp) * innerGroove +
+        rivetBump * 0.18 - rivetRing * 0.12 +
+        (brush - 0.5) * 0.04 + (fineNoise - 0.5) * 0.02,
+        0, 1
+      );
+      metalH[pIdx] = mH;
+
+      let mr = mix(158, 214, 0.45 + 0.35 * brush + 0.20 * bevelRamp) * panelTone;
+      let mg = mix(168, 222, 0.45 + 0.35 * brush + 0.20 * bevelRamp) * panelTone;
+      let mb = mix(176, 229, 0.45 + 0.35 * brush + 0.20 * bevelRamp) * panelTone;
+
+      if (isTealBand) {
+        mr = mix(mr, 58, 0.78);
+        mg = mix(mg, 136, 0.78);
+        mb = mix(mb, 154, 0.78);
+      } else if (isAmberTab) {
+        mr = mix(mr, 212, 0.84);
+        mg = mix(mg, 124, 0.84);
+        mb = mix(mb, 44, 0.84);
+      }
+
+      // Seam AO + bevel catchlight + weathering patina
+      const seamAO = mix(0.28, 1.0, seamGroove) * mix(0.68, 1.0, innerGroove);
+      const bevelCatch = (1.0 - bevelRamp) * seamGroove * 26;
+      mr = (mr * seamAO + bevelCatch) * (1.0 - grime * 0.18) + grime * 16;
+      mg = (mg * seamAO + bevelCatch) * (1.0 - grime * 0.20) + grime * 13;
+      mb = (mb * seamAO + bevelCatch) * (1.0 - grime * 0.24) + grime * 9;
+
+      if (rivetBump > 0) {
+        mr = mix(mr, 226, 0.55);
+        mg = mix(mg, 232, 0.55);
+        mb = mix(mb, 238, 0.55);
+      } else if (rivetRing > 0) {
+        mr *= 0.65; mg *= 0.65; mb *= 0.65;
+      }
+
+      metalBuf[idx] = clamp(Math.round(mr), 0, 255);
+      metalBuf[idx + 1] = clamp(Math.round(mg), 0, 255);
+      metalBuf[idx + 2] = clamp(Math.round(mb), 0, 255);
+      metalBuf[idx + 3] = 255;
+
+      const mRough = clamp(
+        mix(0.88, mix(0.32, 0.54, brush), seamGroove) * (1.0 - (1.0 - bevelRamp) * seamGroove * 0.35) +
+        grime * 0.24 - rivetBump * 0.16,
+        0.18, 0.94
+      );
+      const mRByte = Math.round(mRough * 255);
+      metalRough[idx] = mRByte;
+      metalRough[idx + 1] = mRByte;
+      metalRough[idx + 2] = mRByte;
+      metalRough[idx + 3] = 255;
+
+      // --- B. Architectural Cast Concrete Apron Slabs ---
+      const cu = (u * 2.0) % 1;
+      const cv = (v * 2.0) % 1;
+      const cCol = Math.floor(u * 2.0);
+      const cRow = Math.floor(v * 2.0);
+      const cEdge = Math.min(cu, 1 - cu, cv, 1 - cv);
+      const cJoint = clamp((cEdge - 0.010) / 0.016, 0, 1);
+      const cVar = mix(0.92, 1.07, tileHash(cCol, cRow, 4, 2407));
+      const agg = tileFbm(u * 12.0, v * 12.0, 16, 3, 2417);
+      const dampPatch = tileFbm(u * 2.0, v * 2.0, 6, 3, 2437);
+      const tieDist = Math.min(
+        Math.hypot(cu - 0.12, cv - 0.12),
+        Math.hypot(cu - 0.88, cv - 0.12),
+        Math.hypot(cu - 0.12, cv - 0.88),
+        Math.hypot(cu - 0.88, cv - 0.88)
+      );
+      const tieDimple = clamp((tieDist - 0.012) / 0.014, 0, 1);
+
+      const cHVal = clamp(0.18 + 0.65 * cJoint * (0.6 + 0.4 * tieDimple) + (agg - 0.5) * 0.16, 0, 1);
+      concH[pIdx] = cHVal;
+
+      const cShade = mix(118, 174, 0.38 + 0.36 * agg + 0.26 * dampPatch) * cVar;
+      const cAO = mix(0.40, 1.0, cJoint) * mix(0.55, 1.0, tieDimple);
+      concBuf[idx] = clamp(Math.round(cShade * cAO - 2), 0, 255);
+      concBuf[idx + 1] = clamp(Math.round(cShade * cAO + 1), 0, 255);
+      concBuf[idx + 2] = clamp(Math.round(cShade * cAO + 5), 0, 255);
+      concBuf[idx + 3] = 255;
+
+      const cRByte = Math.round(clamp(mix(0.92, 0.72 + agg * 0.16 - dampPatch * 0.10, cJoint), 0.5, 0.96) * 255);
+      concRough[idx] = cRByte;
+      concRough[idx + 1] = cRByte;
+      concRough[idx + 2] = cRByte;
+      concRough[idx + 3] = 255;
+
+      // --- C. Anti-Slip Diamond-Tread Steel Floor Decking ---
+      const fu = (u * 2.0) % 1;
+      const fv = (v * 2.0) % 1;
+      const fEdge = Math.min(fu, 1 - fu, fv, 1 - fv);
+      const fSeam = clamp((fEdge - 0.012) / 0.018, 0, 1);
+
+      // Alternating perpendicular diamond lugs (10x10 cells per plate)
+      const cellX = fu * 10.0;
+      const cellY = fv * 10.0;
+      const cxIdx = Math.floor(cellX);
+      const cyIdx = Math.floor(cellY);
+      const fxL = (cellX % 1) - 0.5;
+      const fyL = (cellY % 1) - 0.5;
+      const rot = ((cxIdx + cyIdx) & 1) === 0 ? 1 : -1;
+      const du = (fxL + rot * fyL) * 0.707;
+      const dv = (-fxL + rot * fyL) * 0.707;
+      const lugDist = Math.max(Math.abs(du) * 1.1, Math.abs(dv) * 3.1);
+      const lug = fEdge > 0.05 ? clamp((0.36 - lugDist) / 0.09, 0, 1) : 0;
+
+      const fWear = tileFbm(u * 4.0, v * 4.0, 8, 3, 2467);
+      const fHVal = clamp(0.15 + 0.45 * fSeam + lug * 0.36 + (fWear - 0.5) * 0.06, 0, 1);
+      floorH[pIdx] = fHVal;
+
+      const baseSteel = mix(64, 108, 0.35 + 0.65 * fWear) * mix(0.45, 1.0, fSeam);
+      const lugHighlight = lug * mix(44, 68, fWear);
+      floorBuf[idx] = clamp(Math.round(baseSteel + lugHighlight - 3), 0, 255);
+      floorBuf[idx + 1] = clamp(Math.round(baseSteel + lugHighlight + 2), 0, 255);
+      floorBuf[idx + 2] = clamp(Math.round(baseSteel + lugHighlight + 8), 0, 255);
+      floorBuf[idx + 3] = 255;
+
+      const fRByte = Math.round(clamp(mix(0.84, 0.58, fSeam) - lug * 0.28, 0.24, 0.92) * 255);
+      floorRough[idx] = fRByte;
+      floorRough[idx + 1] = fRByte;
+      floorRough[idx + 2] = fRByte;
+      floorRough[idx + 3] = 255;
+    }
+  }
+
+  // --- D. Heavy Bridges Blast Gate Door Texture (512x512 Canvas -> flipped DataTexture + Normal/Roughness) ---
+  const doorCanvas = document.createElement('canvas');
+  doorCanvas.width = size;
+  doorCanvas.height = size;
+  const dctx = doorCanvas.getContext('2d');
+
+  // Brushed metallic base gradient
+  const dGrad = dctx.createLinearGradient(0, 0, 0, size);
+  dGrad.addColorStop(0, '#5a6672');
+  dGrad.addColorStop(0.5, '#6c7986');
+  dGrad.addColorStop(1, '#4b5560');
+  dctx.fillStyle = dGrad;
+  dctx.fillRect(0, 0, size, size);
+
+  // Subtle horizontal brushed streaks
+  for (let i = 0; i < 420; i++) {
+    const sy = Math.floor(hash2i(i, 3, 2501) * size);
+    const a = 0.03 + hash2i(i, 7, 2501) * 0.05;
+    dctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${a})` : `rgba(10,16,22,${a})`;
+    dctx.fillRect(0, sy, size, 1);
+  }
+
+  // Recessed upper & middle armored panels
+  dctx.strokeStyle = '#252c34';
+  dctx.lineWidth = 6;
+  dctx.strokeRect(24, 24, size - 48, 175);
+  dctx.strokeRect(24, 218, size - 48, 185);
+  dctx.strokeStyle = '#9aa8b6';
+  dctx.lineWidth = 2;
+  dctx.strokeRect(28, 28, size - 56, 167);
+  dctx.strokeRect(28, 222, size - 56, 177);
+
+  // Teal accent header band & amber lock indicator strip
+  dctx.fillStyle = '#336b7d';
+  dctx.fillRect(42, 46, size - 84, 22);
+  dctx.fillStyle = '#d47c2a';
+  dctx.fillRect(42, 236, 120, 10);
+
+  // Stencil markings
+  dctx.fillStyle = '#dbe4ec';
+  dctx.font = 'bold 26px monospace';
+  dctx.fillText('BRIDGES // AIRLOCK', 48, 112);
+  dctx.fillStyle = '#9fb2c2';
+  dctx.font = 'bold 16px monospace';
+  dctx.fillText('GEOTHERMAL OUTPOST  SEC-01', 48, 142);
+  dctx.fillText('PRESSURE SEAL ACTIVE', 48, 280);
+
+  // Bottom hazard chevron kickplate
+  const hazY = size - 86;
+  const hazH = 62;
+  dctx.save();
+  dctx.beginPath();
+  dctx.rect(20, hazY, size - 40, hazH);
+  dctx.clip();
+  dctx.fillStyle = '#262b30';
+  dctx.fillRect(20, hazY, size - 40, hazH);
+  dctx.fillStyle = '#d88a28';
+  for (let sx = -hazH; sx < size + hazH; sx += 44) {
+    dctx.beginPath();
+    dctx.moveTo(sx, hazY + hazH);
+    dctx.lineTo(sx + 22, hazY + hazH);
+    dctx.lineTo(sx + 22 + hazH, hazY);
+    dctx.lineTo(sx + hazH, hazY);
+    dctx.closePath();
+    dctx.fill();
+  }
+  dctx.restore();
+  dctx.strokeStyle = '#1b2026';
+  dctx.lineWidth = 4;
+  dctx.strokeRect(20, hazY, size - 40, hazH);
+
+  // Corner bolts on door panels
+  dctx.fillStyle = '#b4c0cc';
+  for (const bx of [40, size - 40]) {
+    for (const by of [38, 186, 234, 388]) {
+      dctx.beginPath();
+      dctx.arc(bx, by, 5, 0, Math.PI * 2);
+      dctx.fill();
+    }
+  }
+
+  const dImg = dctx.getImageData(0, 0, size, size).data;
+  const doorBuf = new Uint8Array(size * size * 4);
+  const doorH = new Float32Array(size * size);
+  const doorRough = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const srcY = size - 1 - y;
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const srcIdx = (srcY * size + x) * 4;
+      const dstIdx = (y * size + x) * 4;
+      const r = dImg[srcIdx];
+      const g = dImg[srcIdx + 1];
+      const b = dImg[srcIdx + 2];
+      doorBuf[dstIdx] = r;
+      doorBuf[dstIdx + 1] = g;
+      doorBuf[dstIdx + 2] = b;
+      doorBuf[dstIdx + 3] = 255;
+
+      const lum = (r * 0.3 + g * 0.59 + b * 0.11) / 255;
+      const grain = tileFbm(u * 4, v * 12, 8, 2, 2531);
+      doorH[y * size + x] = clamp(0.35 + lum * 0.50 + (grain - 0.5) * 0.08, 0, 1);
+      const dRByte = Math.round(clamp(mix(0.62, 0.34, lum) + (grain - 0.5) * 0.12, 0.22, 0.85) * 255);
+      doorRough[dstIdx] = dRByte;
+      doorRough[dstIdx + 1] = dRByte;
+      doorRough[dstIdx + 2] = dRByte;
+      doorRough[dstIdx + 3] = 255;
+    }
+  }
+
+  // --- E. Geothermal & Chiral Telemetry Screen Display (512x256 CanvasTexture) ---
+  const scrCanvas = document.createElement('canvas');
+  scrCanvas.width = 512;
+  scrCanvas.height = 256;
+  const sctx = scrCanvas.getContext('2d');
+  sctx.fillStyle = '#061520';
+  sctx.fillRect(0, 0, 512, 256);
+
+  // Subtle coordinate grid
+  sctx.strokeStyle = 'rgba(56, 210, 240, 0.14)';
+  sctx.lineWidth = 1;
+  for (let gx = 0; gx <= 512; gx += 32) {
+    sctx.beginPath(); sctx.moveTo(gx, 0); sctx.lineTo(gx, 256); sctx.stroke();
+  }
+  for (let gy = 0; gy <= 256; gy += 32) {
+    sctx.beginPath(); sctx.moveTo(0, gy); sctx.lineTo(512, gy); sctx.stroke();
+  }
+
+  // Topographic contour rings (left side)
+  sctx.strokeStyle = 'rgba(70, 232, 255, 0.72)';
+  sctx.lineWidth = 1.8;
+  for (let ring = 1; ring <= 5; ring++) {
+    sctx.beginPath();
+    for (let a = 0; a <= 40; a++) {
+      const th = (a / 40) * Math.PI * 2;
+      const rad = ring * 18 + Math.sin(th * 3 + ring) * 6 + Math.cos(th * 2) * 5;
+      const px = 140 + Math.cos(th) * rad * 1.25;
+      const py = 136 + Math.sin(th) * rad * 0.85;
+      if (a === 0) sctx.moveTo(px, py);
+      else sctx.lineTo(px, py);
+    }
+    sctx.closePath();
+    sctx.stroke();
+  }
+  sctx.fillStyle = '#ffa438';
+  sctx.beginPath();
+  sctx.arc(140, 136, 4.5, 0, Math.PI * 2);
+  sctx.fill();
+
+  // Telemetry header & bar readouts (right side)
+  sctx.fillStyle = '#70efff';
+  sctx.font = 'bold 16px monospace';
+  sctx.fillText('BRIDGES // GEOTHERMAL TELEMETRY', 260, 34);
+  sctx.fillStyle = '#3cc4e0';
+  sctx.font = '13px monospace';
+  sctx.fillText('CHIRAL LINK: ONLINE   CORE: 342 C', 260, 58);
+
+  // Seismic waveform
+  sctx.strokeStyle = '#48f0ff';
+  sctx.lineWidth = 2;
+  sctx.beginPath();
+  for (let wx = 0; wx <= 220; wx += 4) {
+    const wy = 112 + Math.sin(wx * 0.14) * 14 * Math.sin(wx * 0.03) + (hash2i(wx, 5, 2609) - 0.5) * 10;
+    if (wx === 0) sctx.moveTo(260 + wx, wy);
+    else sctx.lineTo(260 + wx, wy);
+  }
+  sctx.stroke();
+
+  // Thermal bar meters
+  const bars = [0.78, 0.62, 0.91, 0.48, 0.84, 0.70, 0.55];
+  for (let bi = 0; bi < bars.length; bi++) {
+    const bx = 264 + bi * 30;
+    const bh = bars[bi] * 68;
+    sctx.fillStyle = bi === 2 ? '#ff9d36' : '#32d8f0';
+    sctx.fillRect(bx, 224 - bh, 18, bh);
+  }
+
+  // Outer bezel frame
+  sctx.strokeStyle = '#3ad8f5';
+  sctx.lineWidth = 3;
+  sctx.strokeRect(6, 6, 500, 244);
+
+  const screenTex = new THREE.CanvasTexture(scrCanvas);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  screenTex.anisotropy = 4;
+  screenTex.needsUpdate = true;
+
+  return {
+    outpostMetal: {
+      map: makeDataTexture(metalBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(metalH, size, 3.0),
+      roughnessMap: makeDataTexture(metalRough, size, { srgb: false })
+    },
+    outpostConcrete: {
+      map: makeDataTexture(concBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(concH, size, 2.8),
+      roughnessMap: makeDataTexture(concRough, size, { srgb: false })
+    },
+    outpostFloor: {
+      map: makeDataTexture(floorBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(floorH, size, 3.4),
+      roughnessMap: makeDataTexture(floorRough, size, { srgb: false })
+    },
+    outpostDoor: {
+      map: makeDataTexture(doorBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(doorH, size, 2.8),
+      roughnessMap: makeDataTexture(doorRough, size, { srgb: false })
+    },
+    outpostScreen: screenTex
+  };
+}
+
+/**
+ * 8c. High-Detail Nordic Architectural Interior PBR Textures (512x512):
+ * - Warm oiled Nordic oak / pine tongue-and-groove floorboards & furniture planks
+ * - Cream-whitewashed beaded timber interior wainscoting / plaster walls
+ * - Woven Nordic wool rug & blanket fabric with geometric edge border
+ * - Golden dried hay & straw bale texture
+ */
+function createInteriorTextures(size = 512) {
+  const woodBuf = new Uint8Array(size * size * 4);
+  const woodH = new Float32Array(size * size);
+  const woodRough = new Uint8Array(size * size * 4);
+
+  const plastBuf = new Uint8Array(size * size * 4);
+  const plastH = new Float32Array(size * size);
+  const plastRough = new Uint8Array(size * size * 4);
+
+  const texBuf = new Uint8Array(size * size * 4);
+  const texH = new Float32Array(size * size);
+  const texRough = new Uint8Array(size * size * 4);
+
+  const strawBuf = new Uint8Array(size * size * 4);
+  const strawH = new Float32Array(size * size);
+
+  const ashBuf = new Uint8Array(size * size * 4);
+  const ashH = new Float32Array(size * size);
+  const ashRough = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+      const pIdx = y * size + x;
+
+      // --- A. Aged, Smoke-Mellowed Nordic Pine / Oak Planks ---
+      const numPlanks = 6;
+      const pCol = Math.floor(u * numPlanks);
+      const pu = (u * numPlanks) % 1;
+      const vOff = (pCol % 2) * 0.5;
+      const vScaled = (v * 2.0 + vOff) % 2.0;
+      const pRow = Math.floor(vScaled);
+      const pv = vScaled % 1;
+
+      const uEdge = Math.min(pu, 1 - pu);
+      const vEdge = Math.min(pv, 1 - pv);
+      const uSeam = clamp((uEdge - 0.015) / 0.024, 0, 1);
+      const vSeam = clamp((vEdge - 0.009) / 0.018, 0, 1);
+      const seam = uSeam * vSeam;
+
+      const plankHash = tileHash(pCol, pRow, 12, 2701);
+      const plankTone = mix(0.80, 1.15, plankHash);
+      const grainWarp = tileFbm(u * 3.0 + plankHash * 2.0, v * 0.8, 6, 3, 2719);
+      const ringPhase = Math.sin((pu * 6.5 + grainWarp * 2.8 + plankHash * 4.0) * Math.PI);
+      const fineFiber = tileFbm(u * 16.0, v * 1.6, 16, 2, 2731);
+      const scuffWear = tileFbm(u * 2.5, v * 2.5, 6, 3, 2753);
+      const grainVal = clamp(0.42 + 0.30 * ringPhase + 0.28 * fineFiber, 0, 1);
+
+      woodH[pIdx] = clamp(0.14 + 0.72 * seam + grainVal * 0.09 + (scuffWear - 0.5) * 0.05, 0, 1);
+      const seamDark = mix(0.28, 1.0, seam) * mix(0.84, 1.06, scuffWear);
+      const wr = mix(88, 146, grainVal) * plankTone * seamDark;
+      const wg = mix(64, 108, grainVal) * plankTone * seamDark;
+      const wb = mix(44, 74, grainVal) * plankTone * seamDark;
+      woodBuf[idx] = clamp(Math.round(wr), 0, 255);
+      woodBuf[idx + 1] = clamp(Math.round(wg), 0, 255);
+      woodBuf[idx + 2] = clamp(Math.round(wb), 0, 255);
+      woodBuf[idx + 3] = 255;
+
+      const wRByte = Math.round(clamp(mix(0.92, mix(0.58, 0.78, grainVal) + (1.0 - scuffWear) * 0.10, seam), 0.50, 0.96) * 255);
+      woodRough[idx] = wRByte;
+      woodRough[idx + 1] = wRByte;
+      woodRough[idx + 2] = wRByte;
+      woodRough[idx + 3] = 255;
+
+      // --- B. Aged, Damp-Mottled Limewashed Nordic Beaded Timber Walls ---
+      const bCols = 8;
+      const bu = (u * bCols) % 1;
+      const bIdx = Math.floor(u * bCols);
+      const bVar = mix(0.92, 1.05, tileHash(bIdx, 0, 8, 2801));
+      const bEdge = Math.min(bu, 1 - bu);
+      const bead = clamp((bEdge - 0.025) / 0.042, 0, 1);
+      const brushP = tileFbm(u * 4.0, v * 8.0, 8, 3, 2819);
+      const plasterGrain = tileFbm(u * 8.0, v * 8.0, 16, 2, 2837);
+      const dampMottle = tileFbm(u * 3.0, v * 1.5, 6, 3, 2857);
+
+      plastH[pIdx] = clamp(0.24 + 0.62 * bead + (brushP - 0.5) * 0.10 + (plasterGrain - 0.5) * 0.06, 0, 1);
+      const pAO = mix(0.58, 1.0, bead) * mix(0.84, 1.04, dampMottle);
+      const pShade = mix(164, 208, 0.40 + 0.35 * brushP + 0.25 * plasterGrain) * bVar * pAO;
+      plastBuf[idx] = clamp(Math.round(pShade + 2), 0, 255);
+      plastBuf[idx + 1] = clamp(Math.round(pShade - 4), 0, 255);
+      plastBuf[idx + 2] = clamp(Math.round(pShade - 16), 0, 255);
+      plastBuf[idx + 3] = 255;
+
+      const pRByte = Math.round(clamp(mix(0.92, 0.76 + plasterGrain * 0.14, bead), 0.68, 0.96) * 255);
+      plastRough[idx] = pRByte;
+      plastRough[idx + 1] = pRByte;
+      plastRough[idx + 2] = pRByte;
+      plastRough[idx + 3] = 255;
+
+      // --- C. Woven Nordic Wool Textile (tintable neutral base + ivory geometric border) ---
+      const weaveX = Math.sin(u * Math.PI * 96);
+      const weaveY = Math.sin(v * Math.PI * 96);
+      const basket = 0.5 + 0.25 * weaveX * weaveY + 0.25 * Math.cos((u + v) * Math.PI * 48);
+      const fuzz = tileFbm(u * 10.0, v * 10.0, 16, 3, 2903);
+
+      // Geometric Nordic diamond/stripe border near u = 0.10..0.16 and 0.84..0.90
+      const distBorder = Math.min(Math.abs(u - 0.12), Math.abs(u - 0.88));
+      const inStripe = distBorder < 0.022 && distBorder > 0.014;
+      const dPhase = Math.abs(((v * 16) % 1) - 0.5) * 2.0;
+      const inDiamond = distBorder < 0.011 * (1.0 - dPhase * 0.85);
+      const isMotif = inStripe || inDiamond;
+
+      texH[pIdx] = clamp(0.35 + basket * 0.45 + (fuzz - 0.5) * 0.15 + (isMotif ? 0.12 : 0), 0, 1);
+      const baseWool = mix(172, 220, 0.4 + 0.35 * basket + 0.25 * fuzz);
+      const woolVal = isMotif ? mix(baseWool, 246, 0.78) : baseWool;
+      texBuf[idx] = clamp(Math.round(woolVal + (isMotif ? 4 : 0)), 0, 255);
+      texBuf[idx + 1] = clamp(Math.round(woolVal), 0, 255);
+      texBuf[idx + 2] = clamp(Math.round(woolVal - (isMotif ? 10 : 4)), 0, 255);
+      texBuf[idx + 3] = 255;
+
+      const tRByte = Math.round(clamp(0.84 + (1.0 - basket) * 0.12, 0.75, 0.98) * 255);
+      texRough[idx] = tRByte;
+      texRough[idx + 1] = tRByte;
+      texRough[idx + 2] = tRByte;
+      texRough[idx + 3] = 255;
+
+      // --- D. Golden Dried Hay & Straw Bale Texture ---
+      const stalkA = tileFbm(u * 14.0, v * 2.5, 16, 3, 2953);
+      const stalkB = tileFbm(u * 3.0 + v * 2.0, v * 12.0, 16, 3, 2971);
+      const stalkC = tileFbm(u * 8.0 - v * 3.0, v * 6.0, 16, 2, 2999);
+      const twine = Math.abs(v - 0.28) < 0.020 || Math.abs(v - 0.72) < 0.020;
+      const sMix = clamp(stalkA * 0.45 + stalkB * 0.35 + stalkC * 0.20, 0, 1);
+      strawH[pIdx] = twine ? 0.22 : clamp(0.25 + sMix * 0.70, 0, 1);
+
+      if (twine) {
+        strawBuf[idx] = 112;
+        strawBuf[idx + 1] = 86;
+        strawBuf[idx + 2] = 52;
+      } else {
+        strawBuf[idx] = clamp(Math.round(mix(164, 232, sMix)), 0, 255);
+        strawBuf[idx + 1] = clamp(Math.round(mix(132, 196, sMix)), 0, 255);
+        strawBuf[idx + 2] = clamp(Math.round(mix(56, 108, sMix)), 0, 255);
+      }
+      strawBuf[idx + 3] = 255;
+
+      // --- E. Centuries-Weathered Volcanic Basalt Ashlar Masonry (chipped edges, moss, rain streaks & iron staining) ---
+      const edgeWarpU = (tileFbm(u * 12.0, v * 12.0, 16, 2, 3001) - 0.5) * 0.055;
+      const edgeWarpV = (tileFbm(u * 12.0, v * 12.0, 16, 2, 3007) - 0.5) * 0.075;
+      const aRows = 4;
+      const aCols = 2;
+      const vW = (v * aRows + edgeWarpV + aRows) % aRows;
+      const aRow = Math.floor(vW);
+      const av = vW % 1;
+      const aUShifted = (u * aCols + (aRow % 2) * 0.5 + edgeWarpU + aCols) % aCols;
+      const aCol = Math.floor(aUShifted);
+      const au = aUShifted % 1;
+
+      const aEdgeU = Math.min(au, 1 - au);
+      const aEdgeV = Math.min(av, 1 - av);
+      const mortarU = clamp((aEdgeU - 0.012) / 0.028, 0, 1);
+      const mortarV = clamp((aEdgeV - 0.022) / 0.044, 0, 1);
+      const blockMask = mortarU * mortarV;
+
+      const blkRand = tileHash(aCol, aRow, 8, 3011);
+      const blkTone = mix(0.76, 1.18, blkRand);
+      const chisel = tileFbm(u * 9.0 + blkRand * 3.0, v * 9.0, 16, 3, 3037);
+      const pitNoise = tileFbm(u * 18.0, v * 18.0, 16, 2, 3049);
+      const rainStreak = tileFbm(u * 10.0, v * 1.1, 8, 3, 3089);
+      const lichen = tileFbm(u * 4.5, v * 4.5, 8, 3, 3061);
+      const rustStain = clamp((tileFbm(u * 3.5, v * 3.5, 8, 3, 3079) - 0.54) * 2.5, 0, 1);
+      const mossTint = clamp((1.0 - blockMask) * 0.80 + (lichen - 0.48) * 1.25, 0, 0.65);
+
+      ashH[pIdx] = clamp(0.14 + 0.62 * blockMask + (chisel - 0.5) * 0.18 + (pitNoise - 0.5) * 0.12, 0, 1);
+      const blkShade = mix(64, 118, 0.32 + 0.50 * chisel + 0.18 * pitNoise) * blkTone * mix(0.76, 1.04, rainStreak);
+      const jointShade = mix(34, 52, chisel);
+      let ar = mix(jointShade, blkShade, blockMask);
+      let ag = mix(jointShade + 2, blkShade + 2, blockMask);
+      let ab = mix(jointShade + 4, blkShade + 5, blockMask);
+      if (rustStain > 0.05) {
+        ar = mix(ar, 108, rustStain * 0.34);
+        ag = mix(ag, 74, rustStain * 0.34);
+        ab = mix(ab, 48, rustStain * 0.34);
+      }
+      if (mossTint > 0.05) {
+        ar = mix(ar, 66, mossTint * 0.65);
+        ag = mix(ag, 86, mossTint * 0.72);
+        ab = mix(ab, 46, mossTint * 0.60);
+      }
+      ashBuf[idx] = clamp(Math.round(ar), 0, 255);
+      ashBuf[idx + 1] = clamp(Math.round(ag), 0, 255);
+      ashBuf[idx + 2] = clamp(Math.round(ab), 0, 255);
+      ashBuf[idx + 3] = 255;
+
+      const aRByte = Math.round(clamp(mix(0.96, 0.76 + chisel * 0.18, blockMask), 0.68, 0.98) * 255);
+      ashRough[idx] = aRByte;
+      ashRough[idx + 1] = aRByte;
+      ashRough[idx + 2] = aRByte;
+      ashRough[idx + 3] = 255;
+    }
+  }
+
+  return {
+    interiorWood: {
+      map: makeDataTexture(woodBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(woodH, size, 3.0),
+      roughnessMap: makeDataTexture(woodRough, size, { srgb: false })
+    },
+    interiorPlaster: {
+      map: makeDataTexture(plastBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(plastH, size, 2.4),
+      roughnessMap: makeDataTexture(plastRough, size, { srgb: false })
+    },
+    wovenTextile: {
+      map: makeDataTexture(texBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(texH, size, 2.6),
+      roughnessMap: makeDataTexture(texRough, size, { srgb: false })
+    },
+    strawThatch: {
+      map: makeDataTexture(strawBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(strawH, size, 3.6)
+    },
+    ashlarStone: {
+      map: makeDataTexture(ashBuf, size, { srgb: true }),
+      normalMap: heightToNormalDataTexture(ashH, size, 3.6),
+      roughnessMap: makeDataTexture(ashRough, size, { srgb: false })
     }
   };
 }
@@ -940,6 +1560,8 @@ export function createTextureLibrary() {
   const mistPuff = createMistPuffTexture(512);
   const waterfallFoam = createWaterfallFoamTexture(512);
   const landmarks = createLandmarkTextures(256);
+  const outpost = createOutpostTextures(512);
+  const interior = createInteriorTextures(512);
   const flora = createFloraTextures();
 
   return {
@@ -957,7 +1579,16 @@ export function createTextureLibrary() {
     bushMap: flora.bushMap,
     cottonMap: flora.cottonMap,
     rustedIron: landmarks.rustedIron,
-    outpostMetal: landmarks.outpostMetal,
+    outpostMetal: outpost.outpostMetal,
+    outpostConcrete: outpost.outpostConcrete,
+    outpostFloor: outpost.outpostFloor,
+    outpostDoor: outpost.outpostDoor,
+    outpostScreen: outpost.outpostScreen,
+    interiorWood: interior.interiorWood,
+    interiorPlaster: interior.interiorPlaster,
+    wovenTextile: interior.wovenTextile,
+    strawThatch: interior.strawThatch,
+    ashlarStone: interior.ashlarStone,
     corrugatedIron: landmarks.corrugatedIron,
     weatheredWood: landmarks.weatheredWood,
     tarredWood: landmarks.tarredWood,

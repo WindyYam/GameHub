@@ -1533,6 +1533,34 @@ function teleportToFeature(kind) {
     landmarkSys.update(vx, vz);
     placePlayerOrBikeAt(vx, vz, lookYaw);
     syncCameraImmediate();
+  } else if (kind === 'castle') {
+    // Scan cells outward in rings around player position to locate the nearest rare castle
+    const pcx = Math.round(porter.state.pos.x / 800);
+    const pcz = Math.round(porter.state.pos.z / 800);
+    let cs = null;
+    for (let ring = 0; ring <= 6 && !cs; ring++) {
+      for (let dz = -ring; dz <= ring && !cs; dz++) {
+        for (let dx = -ring; dx <= ring && !cs; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+          const cf = getCellFeatures(pcx + dx, pcz + dz);
+          if (cf.castles && cf.castles.length > 0) cs = cf.castles[0];
+        }
+      }
+    }
+    if (!cs) return;
+    const dist = 42.0;
+    const cx = cs.x + Math.sin(cs.yaw) * dist;
+    const cz = cs.z + Math.cos(cs.yaw) * dist;
+    const lookYaw = Math.atan2(cs.x - cx, cs.z - cz);
+    camState.customOverride = false;
+    placePlayerOrBikeAt(cx, cz, lookYaw);
+    camState.yaw = lookYaw + Math.PI;
+    camState.pitch = 0.14;
+    terrainSys.update(cx, cz, true);
+    waterSys.update(cx, cz);
+    landmarkSys.update(cx, cz);
+    placePlayerOrBikeAt(cx, cz, lookYaw);
+    syncCameraImmediate();
   } else if (kind === 'waterfall' && f.waterfall) {
     const wf = f.waterfall;
     const wx = wf.plungeX + wf.nx * 78;
@@ -1947,6 +1975,10 @@ window.__LANDSTRANDING__ = {
     teleportToFeature('village');
     composer.render();
   },
+  teleportToCastle() {
+    teleportToFeature('castle');
+    composer.render();
+  },
   teleportToWaterfall() {
     teleportToFeature('waterfall');
     composer.render();
@@ -1981,6 +2013,12 @@ window.__LANDSTRANDING__ = {
     waterSys.update(x, z);
     landmarkSys.update(x, z);
     porter.placeAt(x, z, Math.PI);
+    const bFloor = landmarkSys.getFloorHeightAt(x, z, porter.state.pos.y + 2.5);
+    if (bFloor !== null && bFloor > porter.state.pos.y) {
+      porter.state.pos.y = bFloor;
+      porter.state.smoothBodyY = bFloor;
+      landmarkSys.update(x, z, 0.016, bFloor);
+    }
     syncCameraImmediate();
     composer.render();
   },
@@ -2049,6 +2087,7 @@ window.__LANDSTRANDING__ = {
       bridges: f.bridges.length,
       cairns: f.cairns.length,
       outposts: f.outposts.length,
+      castles: f.castles ? f.castles.length : 0,
       relays: f.relays.length
     };
   },

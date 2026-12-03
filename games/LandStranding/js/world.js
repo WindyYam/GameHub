@@ -1061,6 +1061,62 @@ export function getCellFeatures(cx, cz) {
       });
     }
 
+    // Stately Nordic Country Manor (~18% of villages — rare village estate)
+    const hasManor = hash2i(cx, cz, _seedInt + 613) > 0.82;
+    const manorPaintIdx = Math.floor(h4 * 4) % 4;
+    if (hasManor) {
+      const manorCandidates = [
+        [vx - tx * 36.0 + nx * 24.0, vz - tz * 36.0 + nz * 24.0, baseYaw + Math.PI + (h2 - 0.5) * 0.28],
+        [vx - tx * 40.0 - nx * 24.0, vz - tz * 40.0 - nz * 24.0, baseYaw + (h2 - 0.5) * 0.28],
+        [vx + tx * 22.0 + nx * 36.0, vz + tz * 22.0 + nz * 36.0, baseYaw + Math.PI + (h2 - 0.5) * 0.28]
+      ];
+      for (const [mx, mz, myaw] of manorCandidates) {
+        const clear = buildings.every((ex) => Math.hypot(ex.x - mx, ex.z - mz) >= 22.0);
+        if (clear && riverDistAt(mx, mz) >= 26 && !isWetInLake(mx, mz, 18.0)) {
+          buildings.push({
+            kind: 'manor',
+            x: mx,
+            z: mz,
+            yaw: myaw,
+            scale: 1.0,
+            roofStyle: h3,
+            paintIdx: manorPaintIdx,
+            hasSmoke: true,
+            radius: 12.5
+          });
+          break;
+        }
+      }
+    }
+
+    // Grand Estate Mansion (~10% of villages — very rare landmark home)
+    const hasMansion = hash2i(cx, cz, _seedInt + 641) > 0.90;
+    if (hasMansion) {
+      const mansionPaintIdx = (manorPaintIdx + 2) % 4;
+      const mansionCandidates = [
+        [vx + tx * 6.0 + nx * 46.0, vz + tz * 6.0 + nz * 46.0, baseYaw + Math.PI + (h5 - 0.5) * 0.22],
+        [vx - tx * 52.0 - nx * 8.0, vz - tz * 52.0 - nz * 8.0, baseYaw + Math.PI * 0.5 + (h5 - 0.5) * 0.22],
+        [vx + tx * 52.0 - nx * 12.0, vz + tz * 52.0 - nz * 12.0, baseYaw - Math.PI * 0.5 + (h5 - 0.5) * 0.22]
+      ];
+      for (const [msx, msz, msyaw] of mansionCandidates) {
+        const clear = buildings.every((ex) => Math.hypot(ex.x - msx, ex.z - msz) >= 25.0);
+        if (clear && riverDistAt(msx, msz) >= 28 && !isWetInLake(msx, msz, 20.0)) {
+          buildings.push({
+            kind: 'mansion',
+            x: msx,
+            z: msz,
+            yaw: msyaw,
+            scale: 1.0,
+            roofStyle: h6,
+            paintIdx: mansionPaintIdx,
+            hasSmoke: true,
+            radius: 15.0
+          });
+          break;
+        }
+      }
+    }
+
     // Extended village main lane + intersecting cross-lane meeting at the central well plaza
     const villageLanePts = [
       { x: vx - tx * 64 - nx * 18, z: vz - tz * 64 - nz * 18 },
@@ -1099,7 +1155,8 @@ export function getCellFeatures(cx, cz) {
 
       let overlap = false;
       for (const ex of buildings) {
-        if (Math.hypot(ex.x - bx, ex.z - bz) < 16.5) {
+        const minSep = ex.radius ? Math.max(16.5, ex.radius + 9.2) : 16.5;
+        if (Math.hypot(ex.x - bx, ex.z - bz) < minSep) {
           overlap = true;
           break;
         }
@@ -1155,7 +1212,7 @@ export function getCellFeatures(cx, cz) {
       village = {
         x: vx,
         z: vz,
-        radius: 78.0,
+        radius: 86.0,
         yaw: baseYaw,
         tx,
         tz,
@@ -1201,6 +1258,34 @@ export function getCellFeatures(cx, cz) {
         if (riverDistAt(bx, bz) > 16 && !isWetInLake(bx, bz, 12.0)) {
           beacons.push({ x: bx, z: bz, kind: b === 3 ? 'amber' : 'cyan' });
         }
+      }
+    }
+  }
+
+  // 4b. Monumental Nordic Basalt Fortress Castle Keep (rare regional stronghold: ~12% of cells)
+  const castles = [];
+  const hasCastle = hash2i(cx, cz, _seedInt + 677) > 0.88;
+  if (hasCastle) {
+    const cSide = h6 > 0.5 ? -1 : 1;
+    const castleCandidates = [
+      [originX - nx * (132 + h4 * 62) + tx * (cSide * (145 + h5 * 45)), originZ - nz * (132 + h4 * 62) + tz * (cSide * (145 + h5 * 45))],
+      [originX - nx * (225 + h3 * 55) - tx * (cSide * (120 + h1 * 45)), originZ - nz * (225 + h3 * 55) - tz * (cSide * (120 + h1 * 45))],
+      [originX - nx * 165 + tx * (cSide * 195), originZ - nz * 165 + tz * (cSide * 195)],
+      [originX - nx * 245 + tx * (cSide * 55), originZ - nz * 245 + tz * (cSide * 55)]
+    ];
+    for (let rad = 115; rad <= 265; rad += 35) {
+      for (let ai = 0; ai < 8; ai++) {
+        const ang = (ai / 8) * Math.PI * 2 + h1;
+        castleCandidates.push([originX + Math.cos(ang) * rad, originZ + Math.sin(ang) * rad]);
+      }
+    }
+    for (const [kx, kz] of castleCandidates) {
+      const clearVillage = !village || Math.hypot(kx - village.x, kz - village.z) >= 108;
+      const clearOutpost = outposts.every((op) => Math.hypot(kx - op.x, kz - op.z) >= 78);
+      if (clearVillage && clearOutpost && riverDistAt(kx, kz) > 34 && getNearestTrunkDist(kx, kz) > 34 && !isWetInLake(kx, kz, 34.0)) {
+        const kyaw = Math.atan2(nx, nz) + Math.PI + (h7 - 0.5) * 0.55;
+        castles.push({ x: kx, z: kz, yaw: kyaw, scale: 1.0, radius: 32.0 });
+        break;
       }
     }
   }
@@ -1381,6 +1466,7 @@ export function getCellFeatures(cx, cz) {
     waterfall,
     village,
     outposts,
+    castles,
     relays,
     beacons,
     hotSprings,
@@ -1731,6 +1817,11 @@ export function getCellCaves(cx, cz) {
     let hitLandmark = false;
     for (let oi = 0; oi < f.outposts.length; oi++) {
       if (Math.hypot(px - f.outposts[oi].x, pz - f.outposts[oi].z) < 58.0) hitLandmark = true;
+    }
+    if (f.castles) {
+      for (let ci = 0; ci < f.castles.length; ci++) {
+        if (Math.hypot(px - f.castles[ci].x, pz - f.castles[ci].z) < 76.0) hitLandmark = true;
+      }
     }
     for (let hi = 0; hi < f.hotSprings.length; hi++) {
       if (Math.hypot(px - f.hotSprings[hi].x, pz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 32.0) hitLandmark = true;
@@ -2294,6 +2385,26 @@ export function sampleWorld(x, z, out = null) {
         }
       }
 
+      if (f.castles) {
+        for (let ci = 0; ci < f.castles.length; ci++) {
+          const cs = f.castles[ci];
+          const cd = Math.hypot(x - cs.x, z - cs.z);
+          if (cd < 112) {
+            const wPad = 1.0 - smootherstep(34, 108, cd);
+            const cBase = sampleMacroHeight(cs.x, cs.z);
+            if (wPad > padFlatten) {
+              padFlatten = wPad * 1.0;
+              padTargetY = cBase;
+            }
+            if (cd < 38) {
+              const apron = 1.0 - smoothstep(22, 38, cd);
+              pathMask = Math.max(pathMask, apron * 0.72);
+              talusScree = Math.max(talusScree, apron * 0.65);
+            }
+          }
+        }
+      }
+
       for (let hi = 0; hi < f.hotSprings.length; hi++) {
         const hs = f.hotSprings[hi];
         const hd = Math.hypot(x - hs.x, z - hs.z);
@@ -2549,7 +2660,7 @@ export function sampleWorld(x, z, out = null) {
   const hMossPre = _geoState.h + (fbm2(x * 0.0075 + 2.1, z * 0.0075 - 4.7, 2, _seedInt + 953) - 0.5) * 48.0;
   const altitudeMossPre = (1.0 - smoothstep(115, 205, hMossPre)) * slopeSuppress;
   const lakeMossClearPre = 1.0 - smoothstep(-8.0, 0.5, _geoState.lakeShoreDist);
-  const mossClear = altitudeMossPre * (1.0 - _geoState.riverMask) * lakeMossClearPre * (1.0 - _geoState.pathMask * 0.88) * (1.0 - padFlatten * 0.92) * (1.0 - caveApronSuppress * 0.98);
+  const mossClear = altitudeMossPre * (1.0 - _geoState.riverMask) * lakeMossClearPre * (1.0 - _geoState.pathMask * 0.88) * (1.0 - padFlatten * 0.98) * (1.0 - caveApronSuppress * 0.98);
   _geoState.h += (hummock * 1.02 + (macroHummock - 0.5) * 1.15) * mossClear;
 
   // 4 & 5. Scree, Moss, Organic Snowline & Glaciers
