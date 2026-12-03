@@ -18,6 +18,7 @@ import {
   getTerrainHeight,
   sampleCaveState,
   resolveCaveCollision,
+  resolveCaveCameraPos,
   getRiverCaveState,
   sampleLake,
   getActiveLakesAround,
@@ -432,6 +433,9 @@ function toggleMountMotorcycle() {
 }
 
 // 4. Camera State & Gimbal-Stabilized Third-Person Over-Shoulder Framing
+const CAM_PITCH_MIN = -0.92;
+const CAM_PITCH_MAX = 1.42;
+
 const camState = {
   yaw: 0.0,
   pitch: 0.08,
@@ -496,22 +500,10 @@ function syncCameraImmediate() {
   const offsetZ = Math.cos(camState.smoothYaw) * cp * camState.smoothDist;
 
   camState.pos.set(lookX + offsetX, lookY + offsetY, lookZ + offsetZ);
-  const syncCave = sampleCaveState(camState.pos.x, p.y, camState.pos.z);
-  if (syncCave.inCave) {
-    resolveCaveCollision(camState.pos, null, 0.42, 1.05, p.y);
-    const syncCave2 = sampleCaveState(camState.pos.x, p.y, camState.pos.z);
-    const minY = Math.max(syncCave2.floorY + 0.75, syncCave2.waterY + 0.58);
-    const maxY = syncCave2.ceilingY - 0.50;
-    const clampedY = clamp(camState.pos.y, minY, Math.max(minY, maxY));
-    camState.smoothFloorLift = clampedY - camState.pos.y;
-    camState.pos.y = clampedY;
-  } else {
-    const floorY = getTerrainHeight(camState.pos.x, camState.pos.z) + 0.85;
-    if (camState.pos.y < floorY) {
-      camState.smoothFloorLift = floorY - camState.pos.y;
-      camState.pos.y = floorY;
-    }
-  }
+  resolveCaveCameraPos(camState.target, camState.pos, p.y, 0.44);
+  landmarkSys.clampCameraPos(camState.target, camState.pos);
+  const clampedDelta = camState.pos.y - (lookY + offsetY);
+  if (Math.abs(clampedDelta) > 0.01) camState.smoothFloorLift = clampedDelta;
 
   camera.position.copy(camState.pos);
   // Look cleanly through the character's aligned shoulder pivot while keeping towering snow peaks framed above!
@@ -747,7 +739,7 @@ container.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointermove', (e) => {
   if (document.pointerLockElement === renderer.domElement) {
     camState.yaw -= (e.movementX || 0) * 0.0028;
-    camState.pitch = clamp(camState.pitch + (e.movementY || 0) * 0.0024, -0.35, 1.05);
+    camState.pitch = clamp(camState.pitch + (e.movementY || 0) * 0.0024, CAM_PITCH_MIN, CAM_PITCH_MAX);
     camState.customOverride = false;
     lastCamManualTime = performance.now();
     return;
@@ -769,7 +761,7 @@ window.addEventListener('pointermove', (e) => {
     lastCamY = e.clientY;
     const sens = e.pointerType === 'touch' ? 0.0068 : 0.0055;
     camState.yaw -= dx * sens;
-    camState.pitch = clamp(camState.pitch + dy * (sens * 0.82), -0.35, 1.05);
+    camState.pitch = clamp(camState.pitch + dy * (sens * 0.82), CAM_PITCH_MIN, CAM_PITCH_MAX);
     lastCamManualTime = performance.now();
   }
 });
@@ -1809,33 +1801,35 @@ function animate() {
         targetDist = Math.min(targetDist, clamp(caveHeadroom * 0.85, 2.2, 4.6));
       }
       const probe = { x: 0, y: porter.state.pos.y, z: 0 };
-      for (let s = 1; s <= 6; s++) {
-        const dTest = (s / 6) * targetDist;
+      for (let s = 1; s <= 8; s++) {
+        const dTest = (s / 8) * targetDist;
         const tx = camState.target.x + rayX * dTest;
+        const ty = camState.target.y + sp * dTest + 0.24;
         const tz = camState.target.z + rayZ * dTest;
         probe.x = tx;
         probe.z = tz;
-        if (resolveCaveCollision(probe, null, 0.46, 1.12, porter.state.pos.y)) {
+        const tCave = sampleCaveState(tx, porter.state.pos.y, tz);
+        const clearH = Math.max(0.75, ty - (tCave.inCave ? tCave.floorY : porterCave.floorY) + 0.35);
+        if (resolveCaveCollision(probe, null, 0.46, clearH, porter.state.pos.y)) {
           const moved = Math.hypot(probe.x - tx, probe.z - tz);
           if (moved > 0.025) {
-            targetDist = Math.min(targetDist, Math.max(1.65, dTest - moved - 0.18));
+            targetDist = Math.min(targetDist, Math.max(1.45, dTest - moved - 0.18));
             break;
           }
         }
       }
-    } else if (!porterCave.inPortalZone) {
-      for (let s = 1; s <= 4; s++) {
-        const dTest = (s / 4) * camState.distance;
+    } else {
+      for (let s = 1; s <= 8; s++) {
+        const dTest = (s / 8) * camState.distance;
         const tx = camState.target.x + rayX * dTest;
-        const tz = camState.target.z + rayZ * dTest;
-        const tCave = sampleCaveState(tx, porter.state.pos.y, tz);
-        if (tCave.inCave || tCave.inPortalZone) continue;
         const ty = camState.target.y + sp * dTest + 0.24;
-        const gH = getTerrainHeight(tx, tz) + 0.65;
-        if (ty < gH && dTest > 2.2) {
-          // Gently pull camera slightly closer when a steep hill rises directly behind the player
-          const pull = clamp((gH - ty) * 0.65, 0, camState.distance - 2.6);
-          targetDist = Math.min(targetDist, Math.max(2.6, camState.distance - pull));
+        const tz = camState.target.z + rayZ * dTest;
+        const tCave = sampleCaveState(tx, ty, tz);
+        if (tCave.inCave && ty < tCave.ceilingY - 0.44 && ty >= tCave.floorY + 0.44) continue;
+        const gH = getTerrainHeight(tx, tz) + 0.58;
+        if (ty < gH && dTest > 1.45) {
+          const pull = clamp((gH - ty) * 0.72, 0, camState.distance - 1.45);
+          targetDist = Math.min(targetDist, Math.max(1.45, camState.distance - pull));
         }
       }
     }
@@ -1843,26 +1837,19 @@ function animate() {
     const distAlpha = 1.0 - Math.exp(-(targetDist < camState.smoothDist ? 10.5 : 3.5) * dt);
     camState.smoothDist = mix(camState.smoothDist, targetDist, distAlpha);
 
-    let desiredX = camState.target.x + rayX * camState.smoothDist;
+    const desiredX = camState.target.x + rayX * camState.smoothDist;
     const desiredY = camState.target.y + sp * camState.smoothDist + mix(0.24, 0.02, inB);
-    let desiredZ = camState.target.z + rayZ * camState.smoothDist;
-
-    if (porterCave.inCave) {
-      const camClampPos = { x: desiredX, y: porter.state.pos.y, z: desiredZ };
-      resolveCaveCollision(camClampPos, null, 0.42, 1.05, porter.state.pos.y);
-      desiredX = camClampPos.x;
-      desiredZ = camClampPos.z;
-    }
+    const desiredZ = camState.target.z + rayZ * camState.smoothDist;
 
     let neededLift = 0.0;
     const caveCam = sampleCaveState(desiredX, porter.state.pos.y, desiredZ);
     if (caveCam.inCave) {
-      const minCamY = Math.max(caveCam.floorY + 0.72, caveCam.waterY + 0.58);
-      const maxCamY = Math.max(minCamY + 0.15, caveCam.ceilingY - 0.52);
+      const minCamY = Math.max(caveCam.floorY + 0.65, caveCam.waterY + 0.52);
+      const maxCamY = Math.max(minCamY + 0.15, caveCam.ceilingY - 0.50);
       const clampedY = clamp(desiredY, minCamY, maxCamY);
       neededLift = clampedY - desiredY;
     } else {
-      let floorY = getTerrainHeight(desiredX, desiredZ) + 0.78;
+      let floorY = getTerrainHeight(desiredX, desiredZ) + 0.72;
       // Keep camera smoothly above glacial lake water surface so it never dips underwater!
       const camLk = sampleLake(desiredX, desiredZ, _camLakeTmp);
       if (camLk.lake && camLk.shoreMeters > -3.0) {
@@ -1875,8 +1862,9 @@ function animate() {
     const liftRate = neededLift > camState.smoothFloorLift ? 8.5 : 2.6;
     camState.smoothFloorLift = mix(camState.smoothFloorLift, neededLift, 1.0 - Math.exp(-liftRate * dt));
 
-    // Lock camera directly to the already-smoothed gimbal pivot (eliminates double-lerp pitch oscillation!)
+    // Lock camera directly to the already-smoothed gimbal pivot, then hard-constrain against 3D cave shells, terrain & buildings
     camState.pos.set(desiredX, desiredY + camState.smoothFloorLift, desiredZ);
+    resolveCaveCameraPos(camState.target, camState.pos, porter.state.pos.y, 0.44);
     landmarkSys.clampCameraPos(camState.target, camState.pos);
     camera.position.copy(camState.pos);
     camera.lookAt(camState.target.x, camState.target.y + mix(0.56, 0.16, inB) + camState.smoothFloorLift * 0.65, camState.target.z);
@@ -2107,7 +2095,9 @@ window.__LANDSTRANDING__ = {
       nightFactor: ATMO_UNIFORMS.uNightFactor.value,
       calls: lastSceneCalls || renderer.info.render.calls,
       triangles: lastSceneTris || renderer.info.render.triangles,
-      planarReflActive: lastReflRendered
+      planarReflActive: lastReflRendered,
+      camPos: camera.position.toArray(),
+      camPitch: Number(camState.pitch.toFixed(4))
     };
   },
   getNearestDoor() {

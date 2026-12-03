@@ -5631,15 +5631,108 @@ export function createLandmarkSystem(texLib, scene) {
     return bestY > -1e8 ? bestY : null;
   }
 
+  function rayEnterBoxLocal(ox, oy, oz, dx, dy, dz, minX, maxX, minY, maxY, minZ, maxZ) {
+    // If origin is already strictly inside the box, do not trap camera at t=0
+    if (ox > minX && ox < maxX && oy > minY && oy < maxY && oz > minZ && oz < maxZ) return 1.0;
+    let tMin = 0.0;
+    let tMax = 1.0;
+    const axes = [
+      [ox, dx, minX, maxX],
+      [oy, dy, minY, maxY],
+      [oz, dz, minZ, maxZ]
+    ];
+    for (let i = 0; i < 3; i++) {
+      const o = axes[i][0], d = axes[i][1], lo = axes[i][2], hi = axes[i][3];
+      if (Math.abs(d) < 1e-8) {
+        if (o <= lo || o >= hi) return 1.0;
+      } else {
+        const inv = 1.0 / d;
+        let t1 = (lo - o) * inv;
+        let t2 = (hi - o) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) return 1.0;
+      }
+    }
+    return (tMin > 0.0 && tMin <= 1.0) ? tMin : 1.0;
+  }
+
+  function rayEnterCylinderYLocal(ox, oy, oz, dx, dy, dz, cx, cz, r, yMin, yMax) {
+    const rx0 = ox - cx;
+    const rz0 = oz - cz;
+    if (rx0 * rx0 + rz0 * rz0 < r * r && oy > yMin && oy < yMax) return 1.0;
+    const a = dx * dx + dz * dz;
+    if (a < 1e-8) return 1.0;
+    const b = 2.0 * (rx0 * dx + rz0 * dz);
+    const c = rx0 * rx0 + rz0 * rz0 - r * r;
+    const disc = b * b - 4.0 * a * c;
+    if (disc < 0) return 1.0;
+    const sq = Math.sqrt(disc);
+    const t0 = (-b - sq) / (2.0 * a);
+    const t1 = (-b + sq) / (2.0 * a);
+    if (t0 > 0.0 && t0 <= 1.0) {
+      const hy = oy + dy * t0;
+      if (hy >= yMin && hy <= yMax) return t0;
+    }
+    if (t1 > 0.0 && t1 <= 1.0 && Math.abs(dy) > 1e-6) {
+      const tTop = (yMax - oy) / dy;
+      const tBot = (yMin - oy) / dy;
+      for (const ty of [tTop, tBot]) {
+        if (ty > 0.0 && ty <= 1.0 && ty >= t0 && ty <= t1) return ty;
+      }
+    }
+    return 1.0;
+  }
+
+  function rayEnterEllipsoidLocal(ox, oy, oz, dx, dy, dz, cy, rx, ry, rz, yMin) {
+    const oyC = oy - cy;
+    if ((ox * ox) / (rx * rx) + (oyC * oyC) / (ry * ry) + (oz * oz) / (rz * rz) < 1.0 && oy >= yMin) return 1.0;
+    const a = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) + (dz * dz) / (rz * rz);
+    if (a < 1e-8) return 1.0;
+    const b = 2.0 * ((ox * dx) / (rx * rx) + (oyC * dy) / (ry * ry) + (oz * dz) / (rz * rz));
+    const c = (ox * ox) / (rx * rx) + (oyC * oyC) / (ry * ry) + (oz * oz) / (rz * rz) - 1.0;
+    const disc = b * b - 4.0 * a * c;
+    if (disc < 0) return 1.0;
+    const t0 = (-b - Math.sqrt(disc)) / (2.0 * a);
+    if (t0 > 0.0 && t0 <= 1.0) {
+      const hy = oy + dy * t0;
+      if (hy >= yMin) return t0;
+    }
+    return 1.0;
+  }
+
+  function rayEnterPitchedRoofLocal(ox, oy, oz, dx, dy, dz, halfW, halfLen, roofBaseY, roofH) {
+    if (roofH <= 0.05) return 1.0;
+    const steps = 14;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const px = ox + dx * t;
+      const py = oy + dy * t;
+      const pz = oz + dz * t;
+      if (py >= roofBaseY - 0.05 && py <= roofBaseY + roofH && Math.abs(pz) <= halfLen) {
+        const slopeW = halfW * Math.max(0.05, 1.0 - (py - roofBaseY) / roofH);
+        if (Math.abs(px) <= slopeW) {
+          return Math.max(0.06, (s - 0.5) / steps);
+        }
+      }
+    }
+    return 1.0;
+  }
+
   function clampCameraPos(targetPos, desiredPos) {
+    let bestExtT = 1.0;
+    let clampedRoom = false;
+
     for (const cell of activeCells.values()) {
       for (const b of cell.buildings) {
-        const maxRange = b.kind === 'castle' ? 32.0 * b.sc : (b.kind === 'outpost' ? 22.0 : Math.max(b.len, b.w) * 0.85 * b.sc);
+        const maxRange = b.kind === 'castle' ? 48.0 * b.sc : (b.kind === 'outpost' ? 30.0 * b.sc : Math.max(b.len, b.w) * 1.15 * b.sc + 18.0);
         if (Math.hypot(b.spec.x - targetPos.x, b.spec.z - targetPos.z) > maxRange) continue;
         const dx = targetPos.x - b.spec.x;
         const dz = targetPos.z - b.spec.z;
         const tlx = (dx * b.cosY - dz * b.sinY) / b.sc;
         const tlz = (dx * b.sinY + dz * b.cosY) / b.sc;
+        const tly = (targetPos.y - b.floorWorldY) / b.sc;
 
         let doorOpen = 0.0;
         if (cell.doors) {
@@ -5655,57 +5748,124 @@ export function createLandmarkSystem(texLib, scene) {
 
         if (b.kind === 'outpost') {
           const inDome = (tlx * tlx) / (15.4 * 15.4) + (tlz * tlz) / (11.0 * 11.0) <= 1.0 && targetPos.y >= b.floorWorldY - 0.5;
-          if (!inDome) continue;
+          if (inDome) {
+            const cdx = desiredPos.x - b.spec.x;
+            const cdz = desiredPos.z - b.spec.z;
+            let clx = (cdx * b.cosY - cdz * b.sinY) / b.sc;
+            let clz = (cdx * b.sinY + cdz * b.cosY) / b.sc;
+            const inOpenAirlock = doorOpen > 0.5 && Math.abs(clx) < 1.85 && clz > 8.5 && clz < 16.5 && desiredPos.y < b.floorWorldY + 3.0 * b.sc;
+            if (inOpenAirlock) {
+              clx = Math.max(-1.75, Math.min(1.75, clx));
+              const airCeil = b.floorWorldY + 2.95 * b.sc;
+              if (desiredPos.y > airCeil) desiredPos.y = airCeil;
+              if (desiredPos.y < b.floorWorldY + 0.48) desiredPos.y = b.floorWorldY + 0.48;
+            } else {
+              const ell = Math.hypot(clx / 14.9, clz / 10.5);
+              if (ell > 1.0) {
+                clx /= ell;
+                clz /= ell;
+              }
+              const rFrac = Math.min(0.95, Math.hypot(clx / 15.4, clz / 11.0));
+              const domeCeil = b.floorWorldY + Math.max(2.0, (b.h - 0.45) * Math.sqrt(Math.max(0.08, 1.0 - rFrac * rFrac * 0.55))) * b.sc;
+              if (desiredPos.y > domeCeil) desiredPos.y = domeCeil;
+              if (desiredPos.y < b.floorWorldY + 0.48) desiredPos.y = b.floorWorldY + 0.48;
+            }
+            desiredPos.x = b.spec.x + (clx * b.cosY + clz * b.sinY) * b.sc;
+            desiredPos.z = b.spec.z + (-clx * b.sinY + clz * b.cosY) * b.sc;
+            return true;
+          }
+          // Exterior ray clip against Outpost elliptical shell & front airlock
           const cdx = desiredPos.x - b.spec.x;
           const cdz = desiredPos.z - b.spec.z;
-          let clx = (cdx * b.cosY - cdz * b.sinY) / b.sc;
-          let clz = (cdx * b.sinY + cdz * b.cosY) / b.sc;
-          const inOpenAirlock = doorOpen > 0.5 && Math.abs(clx) < 2.0 && clz > 8.5 && clz < 17.0;
-          if (inOpenAirlock) {
-            clx = Math.max(-1.85, Math.min(1.85, clx));
-            const airCeil = b.floorWorldY + 3.1;
-            if (desiredPos.y > airCeil) desiredPos.y = airCeil;
-            if (desiredPos.y < b.floorWorldY + 0.55) desiredPos.y = b.floorWorldY + 0.55;
-          } else {
-            const ell = Math.hypot(clx / 15.0, clz / 10.6);
-            if (ell > 1.0) {
-              clx /= ell;
-              clz /= ell;
-            }
-            const ceilY = b.floorWorldY + (b.h - 0.45);
-            if (desiredPos.y > ceilY) desiredPos.y = ceilY;
-            if (desiredPos.y < b.floorWorldY + 0.55) desiredPos.y = b.floorWorldY + 0.55;
-          }
-          desiredPos.x = b.spec.x + (clx * b.cosY + clz * b.sinY) * b.sc;
-          desiredPos.z = b.spec.z + (-clx * b.sinY + clz * b.cosY) * b.sc;
-          return true;
+          const dlx = (cdx * b.cosY - cdz * b.sinY) / b.sc;
+          const dlz = (cdx * b.sinY + cdz * b.cosY) / b.sc;
+          const dly = (desiredPos.y - b.floorWorldY) / b.sc;
+          const rdx = dlx - tlx, rdy = dly - tly, rdz = dlz - tlz;
+          const pad = 0.38 / b.sc;
+          bestExtT = Math.min(bestExtT, rayEnterEllipsoidLocal(tlx, tly, tlz, rdx, rdy, rdz, 0.4, 15.5 + pad, 10.8 + pad, 11.1 + pad, -1.5));
+          bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, -(2.05 + pad), 2.05 + pad, -1.5, 3.6 + pad, 8.5, 17.2 + pad));
+          continue;
         }
 
         if (Math.abs(tlx) < b.w * 0.5 - b.wt * 0.5 && Math.abs(tlz) < b.len * 0.5 - b.wt * 0.5 && targetPos.y >= b.floorWorldY - 0.5) {
-          // Player is inside this building: keep camera inside the interior room & below ceiling (unless looking through open doorway!)
+          // Player is inside this building: keep camera inside the interior room & below pitched ceiling!
           const cdx = desiredPos.x - b.spec.x;
           const cdz = desiredPos.z - b.spec.z;
           let clx = (cdx * b.cosY - cdz * b.sinY) / b.sc;
           let clz = (cdx * b.sinY + cdz * b.cosY) / b.sc;
-          const maxLx = b.w * 0.5 - b.wt - 0.25;
-          const maxLz = b.len * 0.5 - b.wt - 0.25;
+          const maxLx = b.w * 0.5 - b.wt - 0.28;
+          const maxLz = b.len * 0.5 - b.wt - 0.28;
           const doorCx = b.kind === 'turf_cottage' ? -1.15 : 0;
-          const doorHalf = b.doorW ? b.doorW * 0.65 : 1.25;
-          const inOpenDoorway = doorOpen > 0.5 && Math.abs(clx - doorCx) < doorHalf && clz > maxLz && clz < maxLz + 3.4;
+          const doorHalf = b.doorW ? b.doorW * 0.55 : 1.1;
+          const doorTopY = b.floorWorldY + ((b.doorH || 2.3) - 0.35) * b.sc;
+          const inOpenDoorway = doorOpen > 0.5 && Math.abs(clx - doorCx) < doorHalf && clz > maxLz && clz < maxLz + 2.6 && desiredPos.y < doorTopY;
           clx = Math.max(-maxLx, Math.min(maxLx, clx));
           if (!inOpenDoorway) {
             clz = Math.max(-maxLz, Math.min(maxLz, clz));
           }
           desiredPos.x = b.spec.x + (clx * b.cosY + clz * b.sinY) * b.sc;
           desiredPos.z = b.spec.z + (-clx * b.sinY + clz * b.cosY) * b.sc;
-          const ceilY = b.floorWorldY + (b.h - 0.35) * b.sc;
+          const innerHalf = Math.max(0.5, b.w * 0.5 - b.wt);
+          const roofExtra = b.roofH ? Math.max(0.0, b.roofH * (1.0 - Math.abs(clx) / innerHalf) - 0.15) : 0.0;
+          const ceilY = b.floorWorldY + (b.h + roofExtra - 0.42) * b.sc;
           if (desiredPos.y > ceilY) desiredPos.y = ceilY;
-          if (desiredPos.y < b.floorWorldY + 0.55) desiredPos.y = b.floorWorldY + 0.55;
-          return true;
+          if (desiredPos.y < b.floorWorldY + 0.45) desiredPos.y = b.floorWorldY + 0.45;
+          clampedRoom = true;
+          break;
+        }
+
+        // Player is outside this building (or in Castle open bailey courtyard): ray-clip exterior walls, roofs & castle fortifications
+        const cdx = desiredPos.x - b.spec.x;
+        const cdz = desiredPos.z - b.spec.z;
+        const dlx = (cdx * b.cosY - cdz * b.sinY) / b.sc;
+        const dlz = (cdx * b.sinY + cdz * b.cosY) / b.sc;
+        const dly = (desiredPos.y - b.floorWorldY) / b.sc;
+        const rdx = dlx - tlx, rdy = dly - tly, rdz = dlz - tlz;
+        const pad = 0.36 / b.sc;
+
+        // Building main box & pitched roof (for rectangular buildings AND Castle central Keep)
+        const checkSolidHull = (wPad) => {
+          bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, -(b.w * 0.5 + wPad), b.w * 0.5 + wPad, -1.6, b.h + wPad, -(b.len * 0.5 + wPad), b.len * 0.5 + wPad));
+          if (b.roofH > 0.05) {
+            bestExtT = Math.min(bestExtT, rayEnterPitchedRoofLocal(tlx, tly, tlz, rdx, rdy, rdz, b.w * 0.5 + 0.35 + wPad, b.len * 0.5 + 0.35 + wPad, b.h - 0.1, b.roofH + 0.2 + wPad));
+          }
+        };
+        checkSolidHull(pad);
+        checkSolidHull(0.02);
+
+        if (b.kind === 'castle') {
+          // Central Donjon spire above Keep
+          bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, -(3.65 + pad), 3.65 + pad, b.h - 0.2, b.h + 18.0, -(8.45 + pad), -1.15 + pad));
+          // Four Keep Corner Turrets
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              bestExtT = Math.min(bestExtT, rayEnterCylinderYLocal(tlx, tly, tlz, rdx, rdy, rdz, sx * 12.2, sz * 12.2, 3.15 + pad, -1.5, 24.5));
+              bestExtT = Math.min(bestExtT, rayEnterCylinderYLocal(tlx, tly, tlz, rdx, rdy, rdz, sx * 20.2, sz * 21.2, 3.25 + pad, -1.5, 20.0));
+            }
+          }
+          // Outer Bailey Curtain Walls (back, left, right, front wings keeping open arch |x| < 3.15, barbican bridge & towers)
+          const cwH = 8.4 + pad;
+          bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, -(20.4 + pad), 20.4 + pad, -1.5, cwH, -(21.8 + pad), -(20.6 - pad)));
+          for (const sx of [-1, 1]) {
+            bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, sx * 20.2 - (0.6 + pad), sx * 20.2 + (0.6 + pad), -1.5, cwH, -(21.4 + pad), 21.4 + pad));
+            const wx0 = sx < 0 ? -(20.4 + pad) : (3.15 - pad);
+            const wx1 = sx < 0 ? -(3.15 - pad) : (20.4 + pad);
+            bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, wx0, wx1, -1.5, cwH, 20.6 - pad, 21.8 + pad));
+            bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, sx * 4.45 - (1.35 + pad), sx * 4.45 + (1.35 + pad), -1.5, 13.5, 20.0 - pad, 23.2 + pad));
+          }
+          bestExtT = Math.min(bestExtT, rayEnterBoxLocal(tlx, tly, tlz, rdx, rdy, rdz, -(5.7 + pad), 5.7 + pad, 5.4 - pad, 9.2 + pad, 20.1 - pad, 22.9 + pad));
         }
       }
     }
-    return false;
+
+    if (bestExtT < 0.999) {
+      const clampedT = Math.max(0.08, bestExtT - 0.02);
+      desiredPos.x = targetPos.x + (desiredPos.x - targetPos.x) * clampedT;
+      desiredPos.y = targetPos.y + (desiredPos.y - targetPos.y) * clampedT;
+      desiredPos.z = targetPos.z + (desiredPos.z - targetPos.z) * clampedT;
+      return true;
+    }
+    return clampedRoom;
   }
 
   function getCollidersNear(x, z, radius = 8) {

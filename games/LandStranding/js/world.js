@@ -3205,6 +3205,217 @@ export function resolveCaveCollision(pos, vel, radius = 0.42, clearanceH = 1.70,
 }
 
 /**
+ * Constrain a third-person camera position strictly within cave 3D rock walls/arch ceiling
+ * when inside a cave, or cleanly outside terrain/cliff rock surfaces near portals & hills.
+ */
+export function resolveCaveCameraPos(targetPos, camPos, refY, radius = 0.44) {
+  let clamped = false;
+  const targetCave = sampleCaveState(targetPos.x, refY, targetPos.z);
+
+  const projectInsideCave3D = (px, py, pz) => {
+    // 1. Land Caves
+    const cx = Math.round(px / CELL_SIZE);
+    const cz = Math.round(pz / CELL_SIZE);
+    const nearCaves = getNeighborCaves(cx, cz);
+    for (let i = 0; i < nearCaves.length; i++) {
+      const lc = nearCaves[i];
+      if (px < lc.minX || px > lc.maxX || pz < lc.minZ || pz > lc.maxZ) continue;
+      projectOntoLandCave(lc, px, pz, _projTmp);
+      if (_projTmp.s >= -0.35 && _projTmp.s <= lc.length + 2.5 && Math.abs(_projTmp.lat) < _projTmp.rawRx + 4.5) {
+        if (refY < _projTmp.baseFloorY + _projTmp.rawRy + 1.8) {
+          const capLen = Math.min(6.5, lc.length * 0.28);
+          const capStart = lc.length - capLen;
+          const maxCapDepth = Math.max(0.75, capLen - radius - 0.25);
+          const maxRx = Math.max(0.55, _projTmp.effRx - radius);
+          const maxRy = Math.max(0.75, _projTmp.effRy - radius);
+
+          let nx = px;
+          let nz = pz;
+          let lat = _projTmp.lat;
+          let s = _projTmp.s;
+          let changed = false;
+
+          if (s > capStart) {
+            const dsCap = Math.max(0, s - capStart);
+            const uAx = dsCap / maxCapDepth;
+            const uLat = lat / Math.max(0.55, _projTmp.rawRx - radius);
+            const uY = Math.max(0, py - _projTmp.baseFloorY) / Math.max(0.75, _projTmp.rawRy - radius);
+            const ell3 = Math.hypot(uAx, uLat, uY * 0.65);
+            if (ell3 > 1.0) {
+              const sc = 1.0 / ell3;
+              const deltaS = dsCap * (sc - 1.0);
+              const deltaLat = lat * (sc - 1.0);
+              nx += _projTmp.tx * deltaS + _projTmp.nx * deltaLat;
+              nz += _projTmp.tz * deltaS + _projTmp.nz * deltaLat;
+              s += deltaS;
+              lat += deltaLat;
+              changed = true;
+            }
+          }
+
+          let ny = py;
+          const minY = Math.max(
+            _projTmp.floorY + radius,
+            (lc.hasPool && lc.poolWaterY > _projTmp.floorY + 0.05) ? lc.poolWaterY + radius * 0.85 : -1e6
+          );
+          if (ny < minY) {
+            ny = minY;
+            changed = true;
+          }
+
+          const dy = Math.max(0.0, ny - _projTmp.baseFloorY);
+          const archR = Math.hypot(lat / maxRx, dy / maxRy);
+          if (archR > 1.0) {
+            const sc = 1.0 / archR;
+            const targetLat = lat * sc;
+            const dLat = targetLat - lat;
+            nx += _projTmp.nx * dLat;
+            nz += _projTmp.nz * dLat;
+            ny = Math.max(minY, _projTmp.baseFloorY + dy * sc);
+            changed = true;
+          }
+          return { inside: true, x: nx, y: ny, z: nz, changed };
+        }
+      }
+    }
+
+    // 2. River Caves
+    const tBand = Math.round(px / TRUNK_SPACING);
+    const rx = getTrunkRiverX(pz, tBand);
+    if (Math.abs(px - rx) < 34.0) {
+      const rc = getNearestRiverCaveForBand(tBand, pz);
+      if (rc) {
+        const dIn = evalRiverCaveIntoDist(rc, px, pz);
+        if (dIn >= -0.35) {
+          const dxdz = (getTrunkRiverX(pz + 4.0, tBand) - getTrunkRiverX(pz - 4.0, tBand)) * 0.125;
+          const invL = 1.0 / Math.hypot(1.0, dxdz);
+          const lnx = invL;
+          const lnz = -dxdz * invL;
+          const signedLat = (px - rx) * lnx;
+          const wY = getTrunkWaterYAt(rx, pz);
+          const prof = evalRiverCaveProfile(pz, tBand, signedLat, wY, Math.max(0.0, dIn));
+          if (refY < wY + prof.ry + 1.8 && Math.abs(signedLat) < prof.rx + 4.5) {
+            const maxRx = Math.max(1.2, prof.rx - radius);
+            const maxRy = Math.max(1.2, prof.ry - radius);
+            const minY = Math.max(prof.floorY + radius, wY + radius * 0.85);
+            let nx = px;
+            let nz = pz;
+            let ny = Math.max(minY, py);
+            let changed = ny !== py;
+            const dy = Math.max(0.0, ny - wY);
+            const archR = Math.hypot(signedLat / maxRx, dy / maxRy);
+            if (archR > 1.0) {
+              const sc = 1.0 / archR;
+              const dLat = signedLat * (sc - 1.0);
+              nx += lnx * dLat;
+              nz += lnz * dLat;
+              ny = Math.max(minY, wY + dy * sc);
+              changed = true;
+            }
+            return { inside: true, x: nx, y: ny, z: nz, changed };
+          }
+        }
+      }
+    }
+
+    return { inside: false, x: px, y: py, z: pz, changed: false };
+  };
+
+  if (targetCave.inCave) {
+    // Ray-march from targetPos inside cave toward camPos to catch side walls, back chamber, and cliff brow before tunneling out
+    const dx = camPos.x - targetPos.x;
+    const dy = camPos.y - targetPos.y;
+    const dz = camPos.z - targetPos.z;
+    const steps = 10;
+    let lastValidT = 0.0;
+    let exitedOutPortal = false;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const sx = targetPos.x + dx * t;
+      const sy = targetPos.y + dy * t;
+      const sz = targetPos.z + dz * t;
+      const c = sampleCaveState(sx, refY, sz);
+      if (!c.inCave) {
+        const gH = getTerrainHeight(sx, sz) + radius;
+        if (c.inPortalZone && sy >= gH) {
+          exitedOutPortal = true;
+          break;
+        }
+        // Punched into solid rock outside side wall, back chamber, or portal brow cliff -> stop inside!
+        const safeT = Math.max(0.12, lastValidT);
+        camPos.x = targetPos.x + dx * safeT;
+        camPos.y = targetPos.y + dy * safeT;
+        camPos.z = targetPos.z + dz * safeT;
+        clamped = true;
+        break;
+      }
+      lastValidT = t;
+    }
+
+    if (!exitedOutPortal) {
+      const proj = projectInsideCave3D(camPos.x, camPos.y, camPos.z);
+      if (proj.inside && proj.changed) {
+        camPos.x = proj.x;
+        camPos.y = proj.y;
+        camPos.z = proj.z;
+        clamped = true;
+      }
+    } else {
+      const gH = getTerrainHeight(camPos.x, camPos.z) + radius;
+      if (camPos.y < gH) {
+        camPos.y = gH;
+        clamped = true;
+      }
+    }
+    return clamped;
+  }
+
+  // Outside cave: prevent camera from punching through cave brow overhangs or exterior terrain slopes
+  const dx = camPos.x - targetPos.x;
+  const dy = camPos.y - targetPos.y;
+  const dz = camPos.z - targetPos.z;
+  const steps = 8;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const sx = targetPos.x + dx * t;
+    const sy = targetPos.y + dy * t;
+    const sz = targetPos.z + dz * t;
+    const proj = projectInsideCave3D(sx, sy, sz);
+    const inOpenArch = proj.inside && !proj.changed && sy >= getTerrainHeight(targetPos.x, targetPos.z) - 2.0;
+    const isPortalClip = proj.inside && proj.changed;
+    if (inOpenArch) continue;
+    const gH = getTerrainHeight(sx, sz) + radius;
+    if (isPortalClip || (sy < gH && (targetCave.inPortalZone || gH - sy > 0.65))) {
+      // Pull camera cleanly forward or lift above hillside/cave surface
+      const liftT = Math.max(0.18, (s - 1) / steps);
+      if (liftT < 0.99 && Math.hypot(dx, dz) > 2.4) {
+        const pullX = targetPos.x + dx * liftT;
+        const pullY = targetPos.y + dy * liftT;
+        const pullZ = targetPos.z + dz * liftT;
+        const pullG = getTerrainHeight(pullX, pullZ) + radius;
+        if (pullY >= pullG) {
+          camPos.x = pullX;
+          camPos.y = pullY;
+          camPos.z = pullZ;
+          clamped = true;
+          break;
+        }
+      }
+    }
+  }
+
+  const endProj = projectInsideCave3D(camPos.x, camPos.y, camPos.z);
+  if (!(endProj.inside && !endProj.changed)) {
+    const endGroundY = getTerrainHeight(camPos.x, camPos.z) + radius;
+    if (camPos.y < endGroundY) {
+      camPos.y = endGroundY;
+      clamped = true;
+    }
+  }
+  return clamped;
+}
+
+/**
  * Backwards-compatible unified cave state query (works seamlessly for BOTH river caves and land caves!).
  */
 export function getRiverCaveState(x, z, curY) {
