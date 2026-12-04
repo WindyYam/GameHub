@@ -37,6 +37,7 @@ import { createLandmarkSystem } from './landmarks.js';
 import { createPorter } from './character.js';
 import { createMotorcycleSystem } from './motorcycle.js';
 import { createAudioSystem } from './audio.js';
+import { createSurvivalSystem } from './survival.js';
 
 // 1. Renderer & Scene Setup
 const container = document.getElementById('canvas-container');
@@ -404,16 +405,189 @@ const porter = createPorter(scene, (surface, sprint) => {
   audioSys.playFootstep(surface, sprint);
 });
 const bikeSys = createMotorcycleSystem(scene, audioSys);
+const survivalSys = createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landmarkSys, audioSys, waterSys);
 
 let lastCamManualTime = 0;
 
 function triggerPrintMotorcycle() {
   ensureAudioStarted();
-  if (bikeSys.state.riding) {
-    bikeSys.dismount(porter, terrainSys, landmarkSys);
+  if (bikeSys.state.riding || bikeSys.state.printing) return false;
+  const c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+  if (!c) {
+    survivalSys.showStatus('Bike 3D printing is only available at Base Center Console', 2.6);
+    return false;
   }
-  bikeSys.startPrint(porter);
+  const ok = bikeSys.startPrint(porter, landmarkSys, { x: c.bayX, y: c.bayY, z: c.bayZ, yaw: c.bayYaw });
   refreshBikeHud();
+  return ok;
+}
+
+const _candDoors = [];
+const _candTables = [];
+const _candTentTables = [];
+const _candGather = [];
+const _candProj = new THREE.Vector3();
+const _candCamDir = new THREE.Vector3();
+const _candToTarget = new THREE.Vector3();
+
+function scoreCrosshairCandidate(tx, ty, tz, px, pz) {
+  _candProj.set(tx, ty, tz).project(camera);
+  _candToTarget.set(tx - camera.position.x, ty - camera.position.y, tz - camera.position.z);
+  const cd = _candToTarget.length() || 1.0;
+  _candToTarget.multiplyScalar(1.0 / cd);
+  const fwdDot = _candCamDir.dot(_candToTarget);
+  const inFront = fwdDot > 0.05 && _candProj.z > -1.0 && _candProj.z < 1.0;
+  const chDist = inFront ? Math.hypot(_candProj.x, _candProj.y) : (1.8 + (1.0 - fwdDot));
+  const pDist = Math.hypot(tx - px, tz - pz);
+  return {
+    score: chDist + pDist * 0.05,
+    chDist
+  };
+}
+
+function getContextAction() {
+  if (survivalSys.state.isDead) return null;
+  if (bikeSys.state.riding) {
+    return { type: 'dismount', label: 'Dismount Bike', targetCount: 1, aimSelected: false, crosshairDist: 0 };
+  }
+  const px = porter.state.pos.x;
+  const py = porter.state.pos.y;
+  const pz = porter.state.pos.z;
+
+  camera.updateMatrixWorld();
+  camera.getWorldDirection(_candCamDir);
+
+  const candidates = [];
+  const consider = (tx, ty, tz, cand) => {
+    const sc = scoreCrosshairCandidate(tx, ty, tz, px, pz);
+    cand.score = sc.score;
+    cand.crosshairDist = sc.chDist;
+    cand.worldPos = [Number(tx.toFixed(2)), Number(ty.toFixed(2)), Number(tz.toFixed(2))];
+    candidates.push(cand);
+  };
+
+  landmarkSys.getNearbyDoors(px, py, pz, _candDoors);
+  for (let i = 0; i < _candDoors.length; i++) {
+    const d = _candDoors[i];
+    consider(d.worldX, d.worldY + 1.05, d.worldZ, {
+      type: 'door',
+      door: d,
+      label: `${d.isOpen ? 'Close' : 'Open'} ${d.label} Door`
+    });
+  }
+
+  const nearTentDoor = survivalSys.getNearestTentDoor(px, py, pz);
+  if (nearTentDoor) {
+    consider(nearTentDoor.worldX, nearTentDoor.worldY + 0.9, nearTentDoor.worldZ, {
+      type: 'tent_door',
+      door: nearTentDoor,
+      label: `${nearTentDoor.isOpen ? 'Close' : 'Open'} ${nearTentDoor.label} Door`
+    });
+  }
+
+  if (bikeSys.canMount(porter.state.pos)) {
+    consider(bikeSys.state.pos.x, bikeSys.state.pos.y + 0.72, bikeSys.state.pos.z, {
+      type: 'mount',
+      label: 'Ride Bike'
+    });
+  }
+
+  if (!bikeSys.state.printing) {
+    const nearConsole = landmarkSys.getNearestOutpostConsole(px, py, pz);
+    if (nearConsole) {
+      consider(nearConsole.worldX, nearConsole.worldY + 1.1, nearConsole.worldZ, {
+        type: 'console',
+        console: nearConsole,
+        label: bikeSys.state.exists ? 'Reprint Bike at Console' : 'Print Bike at Console'
+      });
+    }
+  }
+
+  if (!porter.state.isEating) {
+    landmarkSys.getNearbyTableActions(px, py, pz, _candTables);
+    if (survivalSys.getNearbyTentTableActions) {
+      survivalSys.getNearbyTentTableActions(px, py, pz, _candTentTables);
+    } else {
+      _candTentTables.length = 0;
+    }
+    const addTableCand = (t) => {
+      if (t.availableDishes > 0) {
+        consider(t.worldX, t.worldY + 0.12, t.worldZ, {
+          type: 'table',
+          table: t,
+          label: `Eat Dish (${t.availableDishes}/${t.totalDishes})`
+        });
+      } else if (t.noRegen) {
+        consider(t.worldX, t.worldY + 0.85, t.worldZ, {
+          type: 'table_empty',
+          table: t,
+          label: 'Dishes Empty (No Regen)'
+        });
+      } else {
+        const rem = Math.max(0.02, t.regenRemainingHours || 0);
+        const rh = Math.floor(rem);
+        const rm = Math.max(1, Math.round((rem - rh) * 60));
+        const remTxt = rh > 0 ? `${rh}h ${rm}m` : `${rm}m`;
+        consider(t.worldX, t.worldY + 0.85, t.worldZ, {
+          type: 'table_empty',
+          table: t,
+          label: `Dishes Empty (${remTxt})`
+        });
+      }
+    };
+    for (let i = 0; i < _candTables.length; i++) addTableCand(_candTables[i]);
+    for (let i = 0; i < _candTentTables.length; i++) addTableCand(_candTentTables[i]);
+  }
+
+  if (!porter.state.isEating) {
+    survivalSys.getNearbyGatherNodes(px, py, pz, _candGather);
+    for (let i = 0; i < _candGather.length; i++) {
+      const n = _candGather[i];
+      consider(n.x, n.y + 0.25, n.z, {
+        type: 'gather',
+        node: n,
+        label: `Gather ${n.kind === 'wood' ? 'Wood' : 'Grass'}`
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i++) {
+    if (candidates[i].score < best.score) best = candidates[i];
+  }
+  best.targetCount = candidates.length;
+  best.aimSelected = candidates.length > 1;
+  return best;
+}
+
+function performContextAction() {
+  ensureAudioStarted();
+  const act = getContextAction();
+  if (!act) return false;
+  switch (act.type) {
+    case 'dismount':
+    case 'mount':
+      return toggleMountMotorcycle();
+    case 'door':
+      if (act.door) {
+        act.door.isOpen = !act.door.isOpen;
+        return true;
+      }
+      return false;
+    case 'tent_door':
+      return survivalSys.toggleTentDoor();
+    case 'console':
+      return triggerPrintMotorcycle();
+    case 'table':
+    case 'table_empty':
+      return survivalSys.eatAtTable(act.table);
+    case 'gather':
+      return survivalSys.gatherNearby(act.node);
+    default:
+      return false;
+  }
 }
 
 function toggleMountMotorcycle() {
@@ -480,17 +654,18 @@ function updateTitleCamera(yaw) {
 
 function syncCameraImmediate() {
   const p = porter.state.pos;
+  const isAim = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
   camState.smoothYaw = camState.yaw;
   camState.smoothPitch = camState.pitch;
-  camState.smoothDist = camState.distance;
+  camState.smoothDist = isAim ? Math.min(camState.distance, 3.85) : camState.distance;
   camState.smoothFloorLift = 0.0;
 
   // Tight, aligned third-person shoulder pivot directly centered on the porter's upper back/shoulders
   const rightX = Math.cos(camState.smoothYaw);
   const rightZ = -Math.sin(camState.smoothYaw);
-  const lookX = p.x + rightX * 0.42;
-  const lookY = p.y + 1.56;
-  const lookZ = p.z + rightZ * 0.42;
+  const lookX = p.x + rightX * (isAim ? 0.54 : 0.42);
+  const lookY = p.y + (isAim ? 1.54 : 1.56);
+  const lookZ = p.z + rightZ * (isAim ? 0.54 : 0.42);
   camState.target.set(lookX, lookY, lookZ);
 
   const cp = Math.cos(camState.smoothPitch);
@@ -506,8 +681,10 @@ function syncCameraImmediate() {
   if (Math.abs(clampedDelta) > 0.01) camState.smoothFloorLift = clampedDelta;
 
   camera.position.copy(camState.pos);
-  // Look cleanly through the character's aligned shoulder pivot while keeping towering snow peaks framed above!
-  camera.lookAt(lookX, lookY + 0.56 + camState.smoothFloorLift * 0.45, lookZ);
+  const aimDrop = isAim ? 1.0 : clamp((camState.smoothPitch - 0.15) / 0.55, 0, 1);
+  const lookLift = mix(0.56, -0.35, aimDrop);
+  camera.lookAt(lookX, lookY + lookLift + camState.smoothFloorLift * 0.45, lookZ);
+  camera.updateMatrixWorld(true);
 }
 
 // Title Screen & Staged Async World Boot
@@ -666,6 +843,13 @@ window.addEventListener('keydown', (e) => {
   document.body.classList.remove('touch-active');
   ensureAudioStarted();
   const k = e.key.toLowerCase();
+  if (survivalSys.state.isDead) {
+    if ((k === 'r' || e.key === 'Enter') && !e.repeat) {
+      survivalSys.respawn();
+      syncCameraImmediate();
+    }
+    return;
+  }
   if (k === 'w' || e.key === 'ArrowUp') input.forward = true;
   if (k === 's' || e.key === 'ArrowDown') input.backward = true;
   if (k === 'a' || e.key === 'ArrowLeft') input.left = true;
@@ -676,16 +860,33 @@ window.addEventListener('keydown', (e) => {
     porter.triggerScan();
     audioSys.playOdradekChime();
   }
-  if (k === 'b' && !e.repeat) {
-    if (!bikeSys.state.riding) {
-      triggerPrintMotorcycle();
-    }
+  if (k === 'f' && !e.repeat) {
+    survivalSys.placeHeldItem();
   }
-  if ((k === 'e' || k === 'f') && !e.repeat) {
-    if (!bikeSys.state.riding && landmarkSys.toggleNearestDoor(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)) {
-      return;
-    }
-    toggleMountMotorcycle();
+  if (k === '1' && !e.repeat) {
+    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
+  }
+  if (k === '2' && !e.repeat) {
+    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
+  }
+  if ((k === '3' || e.key === 'Tab') && !e.repeat) {
+    if (e.key === 'Tab') e.preventDefault();
+    survivalSys.selectHeldItem('none');
+  }
+  if (k === 'c' && !e.repeat) {
+    survivalSys.state.aimMode = !survivalSys.state.aimMode;
+  }
+  if (k === 'v' && !e.repeat) {
+    survivalSys.shootPlasma(camera);
+  }
+  if (k === 't' && !e.repeat) {
+    survivalSys.printTent();
+  }
+  if (k === 'x' && !e.repeat) {
+    survivalSys.toggleSit();
+  }
+  if (k === 'e' && !e.repeat) {
+    performContextAction();
   }
   if (k === 'h') {
     setHudVisible(elHud.classList.contains('hidden'));
@@ -706,6 +907,8 @@ window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') input.jump = false;
 });
 
+container.addEventListener('contextmenu', (e) => e.preventDefault());
+
 container.addEventListener('pointerdown', (e) => {
   ensureAudioStarted();
   if (e.pointerType === 'touch' && isMobileTouchPrimary()) {
@@ -716,11 +919,23 @@ container.addEventListener('pointerdown', (e) => {
     }
   } else {
     document.body.classList.remove('touch-active');
-    if (e.button === 0 && document.pointerLockElement !== renderer.domElement && renderer.domElement.requestPointerLock) {
-      try {
-        const p = renderer.domElement.requestPointerLock();
-        if (p && p.catch) p.catch(() => {});
-      } catch (_) {}
+    if (e.button === 2 && gameState === 'playing' && !bikeSys.state.riding && !survivalSys.state.isDead) {
+      survivalSys.state.aimMode = true;
+      return;
+    }
+    if (e.button === 0) {
+      if (document.pointerLockElement === renderer.domElement) {
+        if (gameState === 'playing' && !bikeSys.state.riding && !survivalSys.state.isDead) {
+          survivalSys.shootPlasma(camera);
+        }
+        return;
+      }
+      if (renderer.domElement.requestPointerLock) {
+        try {
+          const p = renderer.domElement.requestPointerLock();
+          if (p && p.catch) p.catch(() => {});
+        } catch (_) {}
+      }
     }
   }
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -767,6 +982,9 @@ window.addEventListener('pointermove', (e) => {
 });
 
 function releaseCamPointer(e) {
+  if (e.button === 2) {
+    survivalSys.state.aimMode = false;
+  }
   if (!activePointers.has(e.pointerId)) return;
   activePointers.delete(e.pointerId);
   if (e.pointerId === camPointerId) camPointerId = null;
@@ -870,16 +1088,47 @@ if (btnMScan) {
   });
 }
 
-const btnMBike = document.getElementById('btn-m-bike');
-if (btnMBike) {
-  btnMBike.addEventListener('pointerdown', (e) => {
+const btnMAction = document.getElementById('btn-m-action');
+if (btnMAction) {
+  btnMAction.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    performContextAction();
+  });
+}
+
+const btnMTent = document.getElementById('btn-m-tent');
+if (btnMTent) {
+  btnMTent.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     ensureAudioStarted();
-    if (bikeSys.state.riding || bikeSys.canMount(porter.state.pos)) {
-      toggleMountMotorcycle();
-    } else if (!bikeSys.state.printing) {
-      triggerPrintMotorcycle();
-    }
+    survivalSys.printTent();
+  });
+}
+
+const btnMSit = document.getElementById('btn-m-sit');
+if (btnMSit) {
+  btnMSit.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudioStarted();
+    survivalSys.toggleSit();
+  });
+}
+
+const btnMPlace = document.getElementById('btn-m-place');
+if (btnMPlace) {
+  btnMPlace.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudioStarted();
+    survivalSys.placeHeldItem();
+  });
+}
+
+const btnMShoot = document.getElementById('btn-m-shoot');
+if (btnMShoot) {
+  btnMShoot.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudioStarted();
+    survivalSys.shootPlasma(camera);
   });
 }
 
@@ -957,7 +1206,6 @@ const elBtnQBench = document.getElementById('btn-q-bench');
 const elBtnQBenchCopy = document.getElementById('btn-q-bench-copy');
 const elBenchOutput = document.getElementById('bench-output');
 const elBtnAudio = document.getElementById('btn-audio');
-const elBtnPrintBike = document.getElementById('btn-print-bike');
 const elBikeBanner = document.getElementById('bike-banner');
 const elBikeBannerTitle = document.getElementById('bike-banner-title');
 const elBikeBannerSub = document.getElementById('bike-banner-sub');
@@ -970,31 +1218,6 @@ let lastBikeHudMode = '';
 
 function refreshBikeHud() {
   const bs = bikeSys.state;
-  const nearMount = bikeSys.canMount(porter.state.pos);
-
-  if (elBtnPrintBike) {
-    if (bs.printing) {
-      elBtnPrintBike.textContent = `Printing ${Math.round(bs.printProgress * 100)}%`;
-      elBtnPrintBike.classList.add('active');
-    } else if (bs.riding) {
-      elBtnPrintBike.textContent = 'Dismount Bike (E)';
-      elBtnPrintBike.classList.add('active');
-    } else if (bs.exists) {
-      elBtnPrintBike.textContent = 'Reprint Bike (B)';
-      elBtnPrintBike.classList.remove('active');
-    } else {
-      elBtnPrintBike.textContent = '3D Print Bike (B)';
-      elBtnPrintBike.classList.remove('active');
-    }
-  }
-
-  if (btnMBike) {
-    if (bs.printing) btnMBike.textContent = `${Math.round(bs.printProgress * 100)}%`;
-    else if (bs.riding) btnMBike.textContent = 'Exit';
-    else if (nearMount) btnMBike.textContent = 'Ride';
-    else btnMBike.textContent = 'Print';
-    btnMBike.classList.toggle('active', bs.printing || bs.riding || nearMount);
-  }
 
   if (elBikeBanner) {
     elBikeBanner.classList.add('hidden');
@@ -1015,25 +1238,15 @@ function refreshBikeHud() {
       elHudKeyHints.innerHTML =
         '<div class="key-chip"><b>WASD</b> Walk</div>' +
         '<div class="key-chip"><b>Shift</b> Sprint</div>' +
-        '<div class="key-chip"><b>Space</b> Jump</div>' +
-        '<div class="key-chip"><b>B</b> 3D Print Bike</div>' +
-        '<div class="key-chip"><b>E</b> Ride Bike</div>' +
-        '<div class="key-chip"><b>Q</b> Odradek Scan</div>' +
-        '<div class="key-chip"><b>Click / Mouse</b> Look</div>' +
-        '<div class="key-chip"><b>Scroll</b> Zoom</div>';
+        '<div class="key-chip"><b>E</b> Action (Gather/Door/Eat/Console/Bike)</div>' +
+        '<div class="key-chip"><b>1/2</b> Hold Wood/Grass</div>' +
+        '<div class="key-chip"><b>F</b> Place Fuel</div>' +
+        '<div class="key-chip"><b>T</b> Print Tent</div>' +
+        '<div class="key-chip"><b>X</b> Sit (Boost Fire)</div>' +
+        '<div class="key-chip"><b>RMB/C</b> Aim</div>' +
+        '<div class="key-chip"><b>LMB/V</b> Plasma</div>';
     }
   }
-}
-
-if (elBtnPrintBike) {
-  elBtnPrintBike.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (bikeSys.state.riding) {
-      toggleMountMotorcycle();
-    } else {
-      triggerPrintMotorcycle();
-    }
-  });
 }
 
 if (elBikeBanner) {
@@ -1051,10 +1264,267 @@ if (elDoorPrompt) {
   elDoorPrompt.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
   elDoorPrompt.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!bikeSys.state.riding) {
-      landmarkSys.toggleNearestDoor(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
-    }
+    performContextAction();
   });
+}
+
+const elStaminaFill = document.getElementById('stamina-fill');
+const elStaminaVal = document.getElementById('stamina-val');
+const elPlasmaFill = document.getElementById('plasma-fill');
+const elPlasmaVal = document.getElementById('plasma-val');
+const elBikeVitalsRow = document.getElementById('bike-vitals-row');
+const elBikeEnergyFill = document.getElementById('bike-energy-fill');
+const elBikeEnergyVal = document.getElementById('bike-energy-val');
+const elBikeEnergyTag = document.getElementById('bike-energy-tag');
+const _bikeProjVec = new THREE.Vector3();
+const elEnvTempPill = document.getElementById('env-temp-pill');
+const elWetnessPill = document.getElementById('wetness-pill');
+const elShelterPill = document.getElementById('shelter-pill');
+const elFirePill = document.getElementById('fire-pill');
+const elCrosshair = document.getElementById('crosshair');
+const elChLabel = document.getElementById('ch-label');
+const elColdVignette = document.getElementById('cold-vignette');
+const elSurvivalToast = document.getElementById('survival-toast');
+const elSlotWood = document.getElementById('slot-wood');
+const elSlotGrass = document.getElementById('slot-grass');
+const elCountWood = document.getElementById('count-wood');
+const elCountGrass = document.getElementById('count-grass');
+const elBtnAction = document.getElementById('btn-action');
+const elBtnPlace = document.getElementById('btn-place');
+const elBtnTent = document.getElementById('btn-tent');
+const elCountTent = document.getElementById('count-tent');
+const elBtnSit = document.getElementById('btn-sit');
+const elBtnAim = document.getElementById('btn-aim');
+const elBtnShoot = document.getElementById('btn-shoot');
+const elDeathOverlay = document.getElementById('death-overlay');
+const elDeathReason = document.getElementById('death-reason');
+const elBtnRespawn = document.getElementById('btn-respawn');
+
+function stopButtonBubble(el, fn) {
+  if (!el) return;
+  el.addEventListener('pointerdown', (e) => e.stopPropagation());
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ensureAudioStarted();
+    fn();
+  });
+}
+
+stopButtonBubble(elSlotWood, () => {
+  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
+});
+stopButtonBubble(elSlotGrass, () => {
+  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
+});
+stopButtonBubble(elBtnAction, () => performContextAction());
+stopButtonBubble(elBtnPlace, () => survivalSys.placeHeldItem());
+stopButtonBubble(elBtnTent, () => survivalSys.printTent());
+stopButtonBubble(elBtnSit, () => survivalSys.toggleSit());
+stopButtonBubble(elBtnAim, () => { survivalSys.state.aimMode = !survivalSys.state.aimMode; });
+stopButtonBubble(elBtnShoot, () => survivalSys.shootPlasma(camera));
+stopButtonBubble(elBtnRespawn, () => {
+  survivalSys.respawn();
+  syncCameraImmediate();
+});
+
+function refreshSurvivalHud() {
+  const sv = survivalSys.state;
+  const pct = Math.round(clamp(sv.stamina, 0, 100));
+  if (elStaminaFill) {
+    elStaminaFill.style.width = `${pct}%`;
+    elStaminaFill.classList.toggle('danger', pct <= 28 || (sv.isCold && sv.isWet));
+    elStaminaFill.classList.toggle('warn', pct > 28 && pct <= 55 && !(sv.isCold && sv.isWet));
+  }
+  if (elStaminaVal) {
+    elStaminaVal.textContent = `${pct}%`;
+  }
+  const pPct = Math.round(clamp(sv.plasmaEnergy, 0, 100));
+  if (elPlasmaFill) {
+    elPlasmaFill.style.width = `${pPct}%`;
+    elPlasmaFill.classList.toggle('charging', !!sv.plasmaRecharging);
+    elPlasmaFill.classList.toggle('low', sv.plasmaEnergy < survivalSys.plasmaShotCost && !sv.plasmaRecharging);
+  }
+  if (elPlasmaVal) {
+    elPlasmaVal.textContent = sv.plasmaRecharging ? `☀ ${pPct}%` : `${pPct}%`;
+  }
+  const bs = bikeSys.state;
+  const nearBikeDist = bs.exists ? bs.pos.distanceTo(porter.state.pos) : 9999;
+  const showBikeVitals = bs.exists && !bs.printing && (bs.riding || nearBikeDist <= 9.0);
+  if (elBikeVitalsRow) {
+    elBikeVitalsRow.classList.toggle('hidden', !showBikeVitals);
+    if (showBikeVitals) {
+      const bPct = Math.round(clamp(bs.energy, 0, 100));
+      if (elBikeEnergyFill) {
+        elBikeEnergyFill.style.width = `${bPct}%`;
+        elBikeEnergyFill.classList.toggle('charging', !!bs.recharging);
+        elBikeEnergyFill.classList.toggle('low', bs.energy < 15 && !bs.recharging);
+      }
+      if (elBikeEnergyVal) {
+        elBikeEnergyVal.textContent = bs.recharging ? `☀ ${bPct}%` : `${bPct}%`;
+      }
+    }
+  }
+  if (elEnvTempPill) {
+    const tRounded = Math.round(sv.feltTempC);
+    elEnvTempPill.textContent = `${tRounded}°C`;
+    elEnvTempPill.classList.toggle('cold', sv.isCold);
+    elEnvTempPill.classList.toggle('fire', sv.nearAnyFire && !sv.isCold);
+  }
+  if (elWetnessPill) {
+    const wPct = Math.round(sv.wetness * 100);
+    elWetnessPill.textContent = wPct > 8 ? `WET ${wPct}%` : 'DRY';
+    elWetnessPill.classList.toggle('wet', sv.isWet);
+  }
+  if (elShelterPill) {
+    if (sv.inShelter) {
+      elShelterPill.textContent = sv.shelterKind === 'cave'
+        ? 'CAVE SHELTER'
+        : (sv.shelterKind === 'tent' ? 'TENT SHELTER' : 'INDOOR SHELTER');
+      elShelterPill.classList.add('shelter');
+    } else {
+      elShelterPill.textContent = 'EXPOSED';
+      elShelterPill.classList.remove('shelter');
+    }
+  }
+  if (elFirePill) {
+    const fp = sv.nearestFirePile;
+    if (sv.nearAnyFire && fp && fp.lit) {
+      elFirePill.classList.remove('hidden');
+      elFirePill.classList.add('fire');
+      const sitTag = sv.isSitting ? ' · SIT+' : '';
+      elFirePill.textContent = sv.nearShelterFire
+        ? `DRYING${sitTag} · ${Math.ceil(fp.fuel)}s`
+        : `WARM 50%${sitTag} · ${Math.ceil(fp.fuel)}s`;
+    } else {
+      elFirePill.classList.add('hidden');
+    }
+  }
+  if (elColdVignette) {
+    const coldStress = sv.isCold
+      ? clamp((3.5 - sv.feltTempC) / 10.0 * (sv.isWet ? 1.0 : 0.45), 0.0, 0.85)
+      : 0.0;
+    elColdVignette.style.opacity = coldStress.toFixed(2);
+  }
+  if (elCountWood) elCountWood.textContent = String(sv.inventory.wood);
+  if (elCountGrass) elCountGrass.textContent = String(sv.inventory.grass);
+  if (elSlotWood) {
+    elSlotWood.classList.toggle('active', sv.heldItem === 'wood');
+    elSlotWood.disabled = sv.inventory.wood <= 0;
+  }
+  if (elSlotGrass) {
+    elSlotGrass.classList.toggle('active', sv.heldItem === 'grass');
+    elSlotGrass.disabled = sv.inventory.grass <= 0;
+  }
+  if (elBtnPlace) {
+    elBtnPlace.disabled = (sv.inventory.wood + sv.inventory.grass) <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating;
+  }
+  if (elBtnTent) {
+    if (sv.tentRefilling) {
+      elBtnTent.textContent = `Refill ${Math.round(sv.tentRefillProgress * 100)}%`;
+      elBtnTent.classList.add('active');
+      elBtnTent.disabled = true;
+    } else if (sv.tentPrinting) {
+      elBtnTent.textContent = `Tent ${Math.round(sv.tentPrintProgress * 100)}%`;
+      elBtnTent.classList.add('active');
+      elBtnTent.disabled = true;
+    } else {
+      elBtnTent.textContent = `[T] Tent ${sv.tentCharges}`;
+      elBtnTent.classList.toggle('available', sv.tentCharges > 0 && !sv.inShelter);
+      elBtnTent.classList.remove('active');
+      elBtnTent.disabled = sv.tentCharges <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating;
+    }
+  }
+  if (elCountTent) elCountTent.textContent = String(sv.tentCharges);
+  if (elBtnSit) {
+    elBtnSit.classList.toggle('active', sv.isSitting);
+    elBtnSit.textContent = sv.isSitting ? '[X] Stand' : '[X] Sit';
+    elBtnSit.disabled = bikeSys.state.riding || sv.isDead || sv.isEating;
+  }
+  if (btnMTent) {
+    btnMTent.textContent = sv.tentRefilling ? `${Math.round(sv.tentRefillProgress * 100)}%` : `Tent ${sv.tentCharges}`;
+    btnMTent.classList.toggle('active', sv.tentRefilling || sv.tentPrinting);
+  }
+  if (btnMSit) {
+    btnMSit.textContent = sv.isSitting ? 'Stand' : 'Sit';
+    btnMSit.classList.toggle('active', sv.isSitting);
+  }
+  const ctxAct = getContextAction();
+  if (survivalSys.setSelectedGatherNode) {
+    survivalSys.setSelectedGatherNode(ctxAct && ctxAct.type === 'gather' ? ctxAct.node : null);
+  }
+  if (elBtnAction) {
+    elBtnAction.disabled = !ctxAct || sv.isDead;
+    elBtnAction.classList.toggle('available', !!ctxAct && !sv.isDead);
+    elBtnAction.textContent = ctxAct ? `[E] ${ctxAct.label.split(' ')[0]}` : '[E] Action';
+    elBtnAction.title = ctxAct ? `${ctxAct.label}${ctxAct.aimSelected ? ` (Crosshair · ${ctxAct.targetCount} nearby)` : ''} (E)` : 'Action: Gather / Open Door / Eat / Console / Bike (E)';
+  }
+  if (btnMAction) {
+    btnMAction.textContent = ctxAct ? ctxAct.label.split(' ')[0] : 'Action';
+    btnMAction.classList.toggle('active', !!ctxAct && !sv.isDead);
+  }
+  if (elDoorPrompt) {
+    if (ctxAct && !sv.isDead) {
+      const prefix = IS_MOBILE_PRIMARY ? 'Tap: ' : '[E] ';
+      elDoorPrompt.textContent = ctxAct.aimSelected
+        ? `${prefix}${ctxAct.label} · Crosshair (${ctxAct.targetCount} nearby)`
+        : `${prefix}${ctxAct.label}`;
+      elDoorPrompt.classList.toggle('aim-multi', !!ctxAct.aimSelected);
+      elDoorPrompt.classList.remove('hidden');
+    } else {
+      elDoorPrompt.classList.remove('aim-multi');
+      elDoorPrompt.classList.add('hidden');
+    }
+  }
+  if (elBtnAim) {
+    elBtnAim.classList.toggle('active', sv.aimMode);
+    elBtnAim.disabled = bikeSys.state.riding || sv.isDead || sv.isEating;
+  }
+  if (elBtnShoot) {
+    const lowEnergy = sv.plasmaEnergy < survivalSys.plasmaShotCost;
+    elBtnShoot.disabled = bikeSys.state.riding || sv.isDead || sv.isEating || lowEnergy;
+    elBtnShoot.textContent = `[V] Plasma ${Math.round(sv.plasmaEnergy)}%`;
+  }
+  if (elCrosshair) {
+    const showCh = gameState === 'playing' && !bikeSys.state.riding && !sv.isDead && !sv.isEating;
+    elCrosshair.classList.toggle('hidden', !showCh);
+    elCrosshair.classList.toggle('aiming', sv.aimMode);
+    const lockedGhost = !!(sv.aimTargetGhost && !sv.aimTargetGhost.dead && sv.aimTargetGhost.hp > 0);
+    const locked = !!(sv.aimTargetPile && !sv.aimTargetPile.lit && sv.aimTargetPile.fuel > 0);
+    elCrosshair.classList.toggle('hostile', lockedGhost);
+    elCrosshair.classList.toggle('locked', !lockedGhost && locked);
+    if (elChLabel) {
+      elChLabel.classList.remove('action-aim', 'hostile-aim');
+      if (lockedGhost) {
+        elChLabel.textContent = `GHOST (${sv.aimTargetGhost.hp}/${sv.aimTargetGhost.maxHp})`;
+        elChLabel.classList.add('hostile-aim');
+        elChLabel.classList.remove('hidden');
+      } else if (locked) {
+        elChLabel.textContent = 'IGNITE';
+        elChLabel.classList.remove('hidden');
+      } else if (showCh && ctxAct && (ctxAct.aimSelected || ctxAct.crosshairDist < 0.72)) {
+        elChLabel.textContent = `[E] ${ctxAct.label}`;
+        elChLabel.classList.add('action-aim');
+        elChLabel.classList.remove('hidden');
+      } else {
+        elChLabel.textContent = 'IGNITE';
+        elChLabel.classList.add('hidden');
+      }
+    }
+  }
+  if (elSurvivalToast) {
+    if (sv.statusMsg) {
+      elSurvivalToast.textContent = sv.statusMsg;
+      elSurvivalToast.classList.remove('hidden');
+    } else {
+      elSurvivalToast.classList.add('hidden');
+    }
+  }
+  if (elDeathOverlay) {
+    elDeathOverlay.classList.toggle('hidden', !sv.isDead);
+    if (elDeathReason && sv.isDead) {
+      elDeathReason.textContent = sv.deathReason || 'Stamina Depleted';
+    }
+  }
 }
 
 const RES_PRESETS = [
@@ -1491,6 +1961,7 @@ function switchWorldSeed(seedStr) {
     bikeSys.dismount(porter, terrainSys, landmarkSys);
   }
   bikeSys.clear();
+  survivalSys.clear();
   setWorldSeed(seedStr);
   placeAtSpawn();
   terrainSys.rebuildAll(porter.state.pos.x, porter.state.pos.z);
@@ -1649,6 +2120,32 @@ let lastShadowZ = 1e9;
 let lastShadowSunY = 1e9;
 refreshHudControls();
 
+function refreshBikeEnergyTag() {
+  if (!elBikeEnergyTag) return;
+  const bs = bikeSys.state;
+  const showTag = gameState === 'playing' && bs.exists && !bs.printing && !elHud.classList.contains('hidden');
+  const distToBike = showTag ? bs.pos.distanceTo(porter.state.pos) : 9999;
+  if (!showTag || distToBike > 9.0) {
+    elBikeEnergyTag.classList.add('hidden');
+    return;
+  }
+  camera.updateMatrixWorld();
+  _bikeProjVec.set(bs.pos.x, bs.pos.y + 1.42, bs.pos.z).project(camera);
+  if (_bikeProjVec.z <= -1.0 || _bikeProjVec.z >= 1.0) {
+    elBikeEnergyTag.classList.add('hidden');
+    return;
+  }
+  const sx = (_bikeProjVec.x * 0.5 + 0.5) * window.innerWidth;
+  const sy = (-_bikeProjVec.y * 0.5 + 0.5) * window.innerHeight;
+  const bPct = Math.round(clamp(bs.energy, 0, 100));
+  elBikeEnergyTag.style.left = `${sx.toFixed(1)}px`;
+  elBikeEnergyTag.style.top = `${sy.toFixed(1)}px`;
+  elBikeEnergyTag.textContent = bs.recharging ? `☀ ${bPct}%` : `${bPct}%`;
+  elBikeEnergyTag.classList.toggle('charging', !!bs.recharging);
+  elBikeEnergyTag.classList.toggle('low', bs.energy < 15 && !bs.recharging);
+  elBikeEnergyTag.classList.remove('hidden');
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const nowMs = performance.now();
@@ -1679,11 +2176,15 @@ function animate() {
       lastShadowZ = porter.state.pos.z;
       lastShadowSunY = sunY;
     }
+    const bikeEnvInfo = {
+      cloudCoverage: envCtrl.curWx.cloudCoverage,
+      isPointInsideTent: (x, y, z) => survivalSys.isPointInsideTent(x, y, z)
+    };
     if (bikeSys.state.riding) {
-      bikeSys.update(dt, input, porter, terrainSys, landmarkSys);
+      bikeSys.update(dt, input, porter, terrainSys, landmarkSys, bikeEnvInfo);
     } else {
-      porter.update(dt, input, camState.yaw, terrainSys, landmarkSys);
-      bikeSys.update(dt, IDLE_INPUT, porter, terrainSys, landmarkSys);
+      porter.update(dt, input, camState.yaw, terrainSys, landmarkSys, waterSys);
+      bikeSys.update(dt, IDLE_INPUT, porter, terrainSys, landmarkSys, bikeEnvInfo);
     }
     refreshBikeHud();
   }
@@ -1694,30 +2195,34 @@ function animate() {
 
   terrainSys.update(px, pz, false);
   waterSys.update(px, pz);
-  landmarkSys.update(px, pz, dt, porter.state.pos.y);
+  landmarkSys.update(px, pz, dt, porter.state.pos.y, envCtrl.state.totalGameHours);
   const t2 = bOn ? performance.now() : 0;
 
   const buildingShelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
+  const tentShelter = survivalSys.getTentShelterBox(px, porter.state.pos.y, pz);
   const porterCave = sampleCaveState(px, porter.state.pos.y, pz);
-  const shelter = (buildingShelter && buildingShelter.inside)
-    ? buildingShelter
-    : (porterCave.inCave
-      ? {
-        cx: px,
-        cz: pz,
-        roofY: porterCave.ceilingY,
-        wallTopY: porterCave.ceilingY,
-        cosY: 1.0,
-        sinY: 0.0,
-        halfW: 22.0,
-        halfL: 22.0,
-        doorOpen: 1.0,
-        inside: true,
-        isCave: true,
-        caveBounds: porterCave.caveRef
-      }
-      : buildingShelter);
+  const shelter = (tentShelter && tentShelter.inside)
+    ? tentShelter
+    : ((buildingShelter && buildingShelter.inside)
+      ? buildingShelter
+      : (porterCave.inCave
+        ? {
+          cx: px,
+          cz: pz,
+          roofY: porterCave.ceilingY,
+          wallTopY: porterCave.ceilingY,
+          cosY: 1.0,
+          sinY: 0.0,
+          halfW: 22.0,
+          halfL: 22.0,
+          doorOpen: 1.0,
+          inside: true,
+          isCave: true,
+          caveBounds: porterCave.caveRef
+        }
+        : buildingShelter));
   envCtrl.update(dt, porter.state.pos, shelter);
+  survivalSys.update(dt, camera, shelter, gameState === 'playing');
   snowTracks.update(dt, porter.state.pos, bikeSys.state, envCtrl.state.snowCover, envCtrl.curWx.snowIntensity, porter.state.grounded);
   const strike = envCtrl.consumeLightningStrike();
   if (strike) {
@@ -1751,10 +2256,12 @@ function animate() {
     camState.indoorBlend = mix(camState.indoorBlend, isIndoor ? 1.0 : 0.0, 1.0 - Math.exp(-7.0 * dt));
     const inB = camState.indoorBlend;
 
-    // Dynamic speed FOV while riding the RT-04 motorcycle (44° -> 52° during chiral boost!) or wider indoor view (54°)
+    // Dynamic speed FOV while riding the RT-04 motorcycle (44° -> 52° during chiral boost!) or wider indoor view (54°) or tighter aim (38°)
+    const isAimingFoot = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
+    const baseFootFov = isAimingFoot ? 38.0 : 44.0;
     const targetFov = bikeSys.state.riding
       ? mix(45.5, 52.5, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
-      : mix(44.0, 54.0, inB);
+      : mix(baseFootFov, 54.0, inB);
     if (Math.abs(camera.fov - targetFov) > 0.02) {
       camera.fov = mix(camera.fov, targetFov, 1.0 - Math.exp(-6.0 * dt));
       camera.updateProjectionMatrix();
@@ -1767,9 +2274,11 @@ function animate() {
 
     const rightX = Math.cos(camState.smoothYaw);
     const rightZ = -Math.sin(camState.smoothYaw);
-    const shoulderOff = bikeSys.state.riding ? 0.14 : mix(0.42, 0.34, inB);
+    const shoulderOff = bikeSys.state.riding ? 0.14 : (isAimingFoot ? 0.54 : mix(0.42, 0.34, inB));
     const targetLookX = px + rightX * shoulderOff;
-    const baseEyeH = bikeSys.state.riding ? 1.48 : mix(1.56, 1.24, inB);
+    const baseEyeH = bikeSys.state.riding
+      ? 1.48
+      : (survivalSys.state.isDead ? 0.48 : (isAimingFoot ? 1.54 : mix(1.56, 1.24, inB)));
     const targetLookY = (porter.state.smoothBodyY !== undefined ? porter.state.smoothBodyY : porter.state.pos.y) + baseEyeH;
     const targetLookZ = pz + rightZ * shoulderOff;
 
@@ -1793,7 +2302,8 @@ function animate() {
     const rideDistBoost = bikeSys.state.riding
       ? mix(0.85, 1.85, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
       : 0.0;
-    let targetDist = mix(camState.distance + rideDistBoost, Math.min(camState.distance, 2.75), inB);
+    const footGoalDist = isAimingFoot ? Math.min(camState.distance, 3.85) : camState.distance;
+    let targetDist = mix(footGoalDist + rideDistBoost, Math.min(camState.distance, 2.75), inB);
 
     if (porterCave.inCave) {
       const caveHeadroom = porterCave.ceilingY - porterCave.floorY;
@@ -1866,25 +2376,15 @@ function animate() {
     camState.pos.set(desiredX, desiredY + camState.smoothFloorLift, desiredZ);
     resolveCaveCameraPos(camState.target, camState.pos, porter.state.pos.y, 0.44);
     landmarkSys.clampCameraPos(camState.target, camState.pos);
+    survivalSys.clampTentCameraPos(camState.target, camState.pos);
     camera.position.copy(camState.pos);
-    camera.lookAt(camState.target.x, camState.target.y + mix(0.56, 0.16, inB) + camState.smoothFloorLift * 0.65, camState.target.z);
+    const aimDrop = isAimingFoot ? 1.0 : clamp((camState.smoothPitch - 0.15) / 0.55, 0, 1);
+    const sitDrop = porter.state.sitBlend * 0.48;
+    const lookLift = survivalSys.state.isDead ? 0.0 : (mix(mix(0.56, 0.16, inB), -0.35, aimDrop) - sitDrop);
+    camera.lookAt(camState.target.x, camState.target.y + lookLift + camState.smoothFloorLift * 0.65, camState.target.z);
   }
 
-  if (elDoorPrompt) {
-    const nearDoor = !bikeSys.state.riding
-      ? landmarkSys.getNearestDoor(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
-      : null;
-    if (nearDoor) {
-      const actionVerb = nearDoor.isOpen ? 'Close' : 'Open';
-      elDoorPrompt.textContent = IS_MOBILE_PRIMARY
-        ? `Tap to ${actionVerb} ${nearDoor.label} Door`
-        : `[E] ${actionVerb} ${nearDoor.label} Door`;
-      elDoorPrompt.classList.remove('hidden');
-    } else {
-      elDoorPrompt.classList.add('hidden');
-    }
-  }
-
+  refreshBikeEnergyTag();
   resolvePass.uniforms.uExposure.value = mix(1.06, 1.38, ATMO_UNIFORMS.uNightFactor.value);
 
   telemetryTick += dt;
@@ -1903,6 +2403,7 @@ function animate() {
       refreshHudControls();
     }
   }
+  refreshSurvivalHud();
 
   // Capture main scene render stats inside lakeScenePass
   const t4 = bOn ? performance.now() : 0;
@@ -2018,8 +2519,47 @@ window.__LANDSTRANDING__ = {
     porter.triggerScan();
   },
   printMotorcycle() {
-    triggerPrintMotorcycle();
+    const ok = triggerPrintMotorcycle();
     composer.render();
+    return ok;
+  },
+  performAction() {
+    const ok = performContextAction();
+    refreshSurvivalHud();
+    refreshBikeHud();
+    composer.render();
+    return ok;
+  },
+  getContextAction() {
+    const act = getContextAction();
+    return act ? {
+      type: act.type,
+      label: act.label,
+      targetCount: act.targetCount || 1,
+      aimSelected: !!act.aimSelected,
+      crosshairDist: Number((act.crosshairDist || 0).toFixed(3)),
+      worldPos: act.worldPos || null
+    } : null;
+  },
+  getFootBounds() {
+    return porter.getFootBounds ? porter.getFootBounds() : null;
+  },
+  getOutpostLocations() {
+    const c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 200.0);
+    const t = landmarkSys.getNearestTable(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 200.0);
+    return {
+      console: c ? { x: c.worldX, y: c.worldY, z: c.worldZ, bayX: c.bayX, bayY: c.bayY, bayZ: c.bayZ, bayYaw: c.bayYaw } : null,
+      table: t ? {
+        kind: t.kind,
+        label: t.label,
+        x: t.worldX,
+        y: t.worldY,
+        z: t.worldZ,
+        availableDishes: t.availableDishes,
+        totalDishes: t.totalDishes,
+        regenRemainingHours: t.regenRemainingHours
+      } : null
+    };
   },
   setBikePrintProgress(p) {
     bikeSys.setPrintProgressForDebug(p, porter);
@@ -2059,6 +2599,10 @@ window.__LANDSTRANDING__ = {
       terrainPitch: Number(bikeSys.state.terrainPitch.toFixed(3)),
       onRock: bikeSys.state.onRock,
       grounded: bikeSys.state.grounded,
+      energy: Number(bikeSys.state.energy.toFixed(2)),
+      recharging: bikeSys.state.recharging,
+      bikeTagVisible: elBikeEnergyTag ? !elBikeEnergyTag.classList.contains('hidden') : false,
+      bikeTagText: elBikeEnergyTag ? elBikeEnergyTag.textContent : '',
       canMount: bikeSys.canMount(porter.state.pos)
     };
   },
@@ -2164,6 +2708,130 @@ window.__LANDSTRANDING__ = {
   },
   teleportToCave(kind = 'cave') {
     teleportToFeature(kind === 'river' ? 'river_cave' : 'cave');
+    composer.render();
+  },
+  getSurvivalState() {
+    const sv = survivalSys.state;
+    return {
+      stamina: Number(sv.stamina.toFixed(2)),
+      plasmaEnergy: Number(sv.plasmaEnergy.toFixed(2)),
+      plasmaRecharging: sv.plasmaRecharging,
+      plasmaSpeed: survivalSys.plasmaSpeed,
+      wetness: Number(sv.wetness.toFixed(3)),
+      envTempC: Number(sv.envTempC.toFixed(2)),
+      feltTempC: Number(sv.feltTempC.toFixed(2)),
+      isCold: sv.isCold,
+      isFreezing: sv.isFreezing,
+      isWet: sv.isWet,
+      inShelter: sv.inShelter,
+      shelterKind: sv.shelterKind,
+      nearAnyFire: sv.nearAnyFire,
+      nearShelterFire: sv.nearShelterFire,
+      nearFireEfficiency: sv.nearFireEfficiency,
+      isEating: sv.isEating,
+      isSitting: sv.isSitting,
+      tentCharges: sv.tentCharges,
+      tentPrinting: sv.tentPrinting,
+      tentPrintProgress: Number(sv.tentPrintProgress.toFixed(3)),
+      tentRefilling: sv.tentRefilling,
+      tentRefillProgress: Number(sv.tentRefillProgress.toFixed(3)),
+      hasActiveTent: sv.hasActiveTent,
+      tentDoorOpen: sv.tentDoorOpen,
+      tent: survivalSys.getTentState(),
+      staminaDeltaPerSec: Number(sv.staminaDeltaPerSec.toFixed(2)),
+      isDead: sv.isDead,
+      deathReason: sv.deathReason,
+      inventory: { ...sv.inventory },
+      heldItem: sv.heldItem,
+      aimMode: sv.aimMode,
+      armAimActive: porter.state.armAimActive,
+      armAimInfo: porter.getArmAimInfo ? porter.getArmAimInfo() : null,
+      aimWorldPos: sv.aimWorldPos.toArray(),
+      aimLockedOnPile: !!(sv.aimTargetPile && !sv.aimTargetPile.lit),
+      aimLockedOnGhost: !!(sv.aimTargetGhost && !sv.aimTargetGhost.dead),
+      enemiesNeutralized: sv.enemiesNeutralized || 0,
+      enemies: survivalSys.getEnemies(),
+      projectiles: survivalSys.getActiveProjectiles(),
+      nearestGatherNode: sv.nearestGatherNode
+        ? { kind: sv.nearestGatherNode.kind, x: sv.nearestGatherNode.x, y: sv.nearestGatherNode.y, z: sv.nearestGatherNode.z }
+        : null,
+      fires: survivalSys.getFirePiles().map((p) => ({
+        id: p.id,
+        x: Number(p.x.toFixed(2)),
+        y: Number(p.y.toFixed(2)),
+        z: Number(p.z.toFixed(2)),
+        fuel: Number(p.fuel.toFixed(2)),
+        addCount: p.addCount || 1,
+        sizeScale: Number((p.sizeScale || 1.0).toFixed(3)),
+        efficiency: p.efficiency || (p.isSheltered ? 1.0 : 0.5),
+        lit: p.lit,
+        isSheltered: p.isSheltered,
+        shelterKind: p.shelterKind
+      })),
+      porterRotX: Number(porter.root.rotation.x.toFixed(3)),
+      statusMsg: sv.statusMsg
+    };
+  },
+  gatherNearby() {
+    return survivalSys.gatherNearby();
+  },
+  selectHeldItem(kind) {
+    return survivalSys.selectHeldItem(kind);
+  },
+  placeHeldItem() {
+    return survivalSys.placeHeldItem();
+  },
+  shootPlasma() {
+    return survivalSys.shootPlasma(camera);
+  },
+  getEnemies() {
+    return survivalSys.getEnemies();
+  },
+  spawnGhostAt(x, z) {
+    const g = survivalSys.spawnGhostAt(x, z);
+    composer.render();
+    return g ? { id: g.id, x: g.x, y: g.y, z: g.z, hp: g.hp, maxHp: g.maxHp } : null;
+  },
+  printTent() {
+    const ok = survivalSys.printTent();
+    refreshSurvivalHud();
+    composer.render();
+    return ok;
+  },
+  toggleSit() {
+    const ok = survivalSys.toggleSit();
+    refreshSurvivalHud();
+    composer.render();
+    return ok;
+  },
+  setAimMode(v) {
+    survivalSys.state.aimMode = !!v;
+  },
+  setCameraAngles(yaw, pitch) {
+    camState.yaw = yaw;
+    camState.pitch = clamp(pitch, CAM_PITCH_MIN, CAM_PITCH_MAX);
+    syncCameraImmediate();
+    const tSh = survivalSys.getTentShelterBox(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+    const bSh = landmarkSys.getNearestShelterBox(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+    const activeSh = (tSh && tSh.inside) ? tSh : ((bSh && bSh.inside) ? bSh : null);
+    survivalSys.update(0.016, camera, activeSh, gameState === 'playing');
+    composer.render();
+  },
+  setWetness(w) {
+    survivalSys.state.wetness = clamp(w, 0, 1);
+  },
+  setStamina(s) {
+    survivalSys.state.stamina = clamp(s, 0, 100);
+  },
+  setPlasmaEnergy(e) {
+    survivalSys.state.plasmaEnergy = clamp(e, 0, 100);
+  },
+  setBikeEnergy(e) {
+    bikeSys.state.energy = clamp(e, 0, 100);
+  },
+  respawn() {
+    survivalSys.respawn();
+    syncCameraImmediate();
     composer.render();
   }
 };

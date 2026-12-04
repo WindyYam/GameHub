@@ -21,6 +21,8 @@ export function createAudioSystem() {
   let bikeOsc2 = null;
   let bikeGain = null;
   let bikeRumbleGain = null;
+  let fireGain = null;
+  let fireFilter = null;
   let noiseBuf = null;
   let thunderBus = null;
   let thunderReverb = null;
@@ -185,6 +187,10 @@ export function createAudioSystem() {
 
     const bikeRumble = startLoopNode('lowpass', 260, 0.9);
     bikeRumbleGain = bikeRumble.gain;
+
+    const fireLoop = startLoopNode('bandpass', 620, 0.85);
+    fireFilter = fireLoop.filter;
+    fireGain = fireLoop.gain;
 
     started = true;
   }
@@ -416,6 +422,210 @@ export function createAudioSystem() {
     rumbleSrc.stop(t0 + dur + 0.05);
   }
 
+  function playPlasmaShot() {
+    if (!started || muted || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(145, now + 0.18);
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.22);
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(1600, now);
+    f.frequency.exponentialRampToValueAtTime(380, now + 0.18);
+    f.Q.value = 1.6;
+    osc.connect(f);
+    f.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.23);
+
+    if (noiseBuf) {
+      const nSrc = ctx.createBufferSource();
+      nSrc.buffer = noiseBuf;
+      const nFilt = ctx.createBiquadFilter();
+      nFilt.type = 'highpass';
+      nFilt.frequency.setValueAtTime(1900, now);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.12, now);
+      nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
+      nSrc.connect(nFilt);
+      nFilt.connect(nGain);
+      nGain.connect(masterGain);
+      nSrc.start(now, Math.random() * 1.5, 0.16);
+    }
+  }
+
+  function playFireIgnite() {
+    if (!started || muted || !ctx || !noiseBuf) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(220, now);
+    filt.frequency.exponentialRampToValueAtTime(1250, now + 0.14);
+    filt.frequency.exponentialRampToValueAtTime(360, now + 0.65);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.005, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    src.start(now, Math.random() * 1.2, 0.75);
+  }
+
+  function playFireFizzle() {
+    if (!started || muted || !ctx || !noiseBuf) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'highpass';
+    filt.frequency.setValueAtTime(2200, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.45);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    src.start(now, Math.random() * 1.5, 0.48);
+  }
+
+  function playGather() {
+    if (!started || muted || !ctx || !noiseBuf) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(1150, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.13, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    src.start(now, Math.random() * 1.5, 0.16);
+  }
+
+  function playPlace() {
+    if (!started || muted || !ctx || !noiseBuf) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(420, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    src.start(now, Math.random() * 1.5, 0.18);
+  }
+
+  function playEat() {
+    if (!started || muted || !ctx || !noiseBuf) return;
+    const now = ctx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const t0 = now + i * 0.42;
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(920 + i * 110, t0);
+      filt.Q.setValueAtTime(1.8, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.11, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(masterGain);
+      src.start(t0, Math.random() * 1.2, 0.20);
+    }
+  }
+
+  function playGhostAlert() {
+    if (!started || muted || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, t0);
+    osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.16);
+    osc.frequency.exponentialRampToValueAtTime(92, t0 + 0.55);
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(640, t0);
+    f.Q.value = 3.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.002, t0);
+    g.gain.linearRampToValueAtTime(0.14, t0 + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.58);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(masterGain);
+    osc.start(t0);
+    osc.stop(t0 + 0.6);
+  }
+
+  function playGhostAttack() {
+    if (!started || muted || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, t0);
+    osc.frequency.exponentialRampToValueAtTime(55, t0 + 0.28);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.20, t0);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.30);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t0);
+    osc.stop(t0 + 0.32);
+  }
+
+  function playGhostHit(killed = false) {
+    if (!started || muted || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = killed ? 'sine' : 'square';
+    osc.frequency.setValueAtTime(killed ? 840 : 620, t0);
+    osc.frequency.exponentialRampToValueAtTime(killed ? 110 : 185, t0 + (killed ? 0.45 : 0.22));
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(killed ? 0.19 : 0.14, t0);
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + (killed ? 0.48 : 0.24));
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t0);
+    osc.stop(t0 + (killed ? 0.5 : 0.26));
+  }
+
+  function updateCampfireAudio(nearestDist, intensity = 1.0) {
+    if (!started || !ctx || !fireGain || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    if (muted || nearestDist > 14.0 || intensity <= 0.01) {
+      fireGain.gain.setTargetAtTime(0.0, now, 0.18);
+      return;
+    }
+    const atten = clamp(1.0 - nearestDist / 14.0, 0, 1);
+    const crackleMod = 0.72 + 0.28 * Math.sin(now * 23.0 + Math.sin(now * 7.1) * 2.5);
+    fireGain.gain.setTargetAtTime(atten * atten * 0.18 * intensity * crackleMod, now, 0.08);
+    fireFilter.frequency.setTargetAtTime(520 + crackleMod * 420, now, 0.06);
+  }
+
   return {
     init,
     setMuted,
@@ -425,6 +635,16 @@ export function createAudioSystem() {
     playOdradekChime,
     playPrintCompleteChime,
     playThunder,
+    playPlasmaShot,
+    playFireIgnite,
+    playFireFizzle,
+    playGather,
+    playPlace,
+    playEat,
+    playGhostAlert,
+    playGhostAttack,
+    playGhostHit,
+    updateCampfireAudio,
     setLaserPrintAudio,
     setBikeAudio,
     update

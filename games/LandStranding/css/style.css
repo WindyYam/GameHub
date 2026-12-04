@@ -299,6 +299,11 @@ button.active {
   transition: border-color 0.18s, background 0.18s;
 }
 
+#door-prompt.aim-multi {
+  border-color: rgba(116, 224, 255, 0.65);
+  box-shadow: 0 0 12px rgba(72, 196, 244, 0.25);
+}
+
 #door-prompt:hover,
 #door-prompt:active {
   border-color: var(--cyan);
@@ -704,4 +709,423 @@ body.touch-active .hud-bottom-left {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: rgba(230, 237, 242, 0.58);
+}
+
+/* Survival Vitals, Inventory, Crosshair & Death Overlay */
+.survival-vitals {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  background: rgba(12, 16, 20, 0.60);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(165, 195, 210, 0.18);
+  border-radius: 6px;
+  max-width: 280px;
+}
+
+.stamina-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vital-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.stamina-track {
+  flex: 1;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.10);
+  overflow: hidden;
+}
+
+.stamina-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #1fb8e8, #58f0ff);
+  box-shadow: 0 0 8px rgba(56, 226, 255, 0.45);
+  transition: width 0.12s linear, background 0.25s;
+}
+
+.stamina-fill.warn {
+  background: linear-gradient(90deg, #e08d1f, #ffc64d);
+  box-shadow: 0 0 8px rgba(255, 175, 50, 0.55);
+}
+
+.stamina-fill.danger {
+  background: linear-gradient(90deg, #d93038, #ff5e62);
+  box-shadow: 0 0 10px rgba(255, 65, 75, 0.72);
+}
+
+.plasma-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #2a8dff, #74e8ff);
+  box-shadow: 0 0 8px rgba(90, 215, 255, 0.45);
+  transition: width 0.12s linear, background 0.25s;
+}
+
+.plasma-fill.charging {
+  background: linear-gradient(90deg, #f0b429, #74f2ff);
+  box-shadow: 0 0 10px rgba(255, 212, 92, 0.65);
+}
+
+.plasma-fill.low {
+  background: linear-gradient(90deg, #647582, #8ea0ad);
+  box-shadow: none;
+}
+
+.stamina-row.hidden {
+  display: none;
+}
+
+#bike-energy-tag {
+  position: fixed;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(10, 16, 22, 0.84);
+  border: 1px solid rgba(56, 226, 255, 0.62);
+  color: #cff6ff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  z-index: 21;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+}
+
+#bike-energy-tag.charging {
+  border-color: rgba(255, 206, 86, 0.85);
+  color: #ffe39a;
+}
+
+#bike-energy-tag.low {
+  border-color: rgba(255, 92, 92, 0.85);
+  color: #ff9c9c;
+}
+
+#bike-energy-tag.hidden {
+  display: none;
+}
+
+.vital-num {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+  color: var(--text);
+}
+
+.vital-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vital-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: rgba(25, 34, 42, 0.72);
+  border: 1px solid rgba(165, 195, 210, 0.20);
+  color: var(--text);
+}
+
+.vital-pill.cold {
+  border-color: rgba(110, 195, 255, 0.65);
+  color: #9ce0ff;
+  background: rgba(20, 52, 78, 0.72);
+}
+
+.vital-pill.wet {
+  border-color: rgba(66, 178, 255, 0.72);
+  color: #7cd0ff;
+  background: rgba(16, 56, 86, 0.74);
+}
+
+.vital-pill.shelter {
+  border-color: rgba(102, 232, 168, 0.65);
+  color: #9bf5c8;
+  background: rgba(16, 62, 46, 0.72);
+}
+
+.vital-pill.fire {
+  border-color: rgba(255, 152, 56, 0.80);
+  color: #ffc880;
+  background: rgba(84, 38, 12, 0.78);
+}
+
+.vital-pill.hidden {
+  display: none;
+}
+
+/* Center Sci-Fi Crosshair for Mechanic Arm Aiming */
+#crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 22;
+  opacity: 0.72;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+#crosshair.hidden {
+  display: none;
+}
+
+#crosshair .ch-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(56, 226, 255, 0.62);
+  transition: border-color 0.12s, transform 0.12s;
+}
+
+#crosshair .ch-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--cyan);
+  box-shadow: 0 0 6px var(--cyan);
+}
+
+#crosshair .ch-tick {
+  position: absolute;
+  background: rgba(56, 226, 255, 0.78);
+}
+
+#crosshair .ch-t { left: 50%; top: 0; width: 1.5px; height: 5px; transform: translateX(-50%); }
+#crosshair .ch-b { left: 50%; bottom: 0; width: 1.5px; height: 5px; transform: translateX(-50%); }
+#crosshair .ch-l { top: 50%; left: 0; height: 1.5px; width: 5px; transform: translateY(-50%); }
+#crosshair .ch-r { top: 50%; right: 0; height: 1.5px; width: 5px; transform: translateY(-50%); }
+
+#crosshair.aiming {
+  opacity: 0.98;
+  transform: translate(-50%, -50%) scale(0.86);
+}
+
+#crosshair.locked .ch-ring {
+  border-color: #ff9c38;
+  transform: scale(1.18);
+  box-shadow: 0 0 12px rgba(255, 156, 56, 0.65);
+}
+
+#crosshair.locked .ch-dot,
+#crosshair.locked .ch-tick {
+  background: #ffb254;
+}
+
+#crosshair.hostile .ch-ring {
+  border-color: #ff4e6a;
+  transform: scale(1.22);
+  box-shadow: 0 0 12px rgba(255, 78, 106, 0.72);
+}
+
+#crosshair.hostile .ch-dot,
+#crosshair.hostile .ch-tick {
+  background: #ff6b81;
+}
+
+.ch-label.hostile-aim {
+  color: #ff8ea0;
+}
+
+.ch-label {
+  position: absolute;
+  left: 50%;
+  top: 38px;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #ffc275;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  white-space: nowrap;
+}
+
+.ch-label.hidden {
+  display: none;
+}
+
+.ch-label.action-aim {
+  color: #8ee8ff;
+  letter-spacing: 0.08em;
+  background: rgba(10, 18, 26, 0.68);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(116, 224, 255, 0.45);
+}
+
+#cold-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 50%, rgba(120, 200, 255, 0) 56%, rgba(80, 175, 245, 0.42) 100%);
+  transition: opacity 0.25s ease;
+  z-index: 10;
+}
+
+#survival-toast {
+  position: absolute;
+  left: 50%;
+  top: 72px;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 6px;
+  background: rgba(12, 18, 24, 0.84);
+  border: 1px solid rgba(56, 226, 255, 0.45);
+  color: #eef6fa;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+  z-index: 26;
+}
+
+#survival-toast.hidden,
+#death-overlay.hidden {
+  display: none;
+}
+
+#btn-action.available,
+#btn-tent.available {
+  border-color: rgba(56, 226, 255, 0.72);
+  color: #cff6ff;
+  background: rgba(18, 52, 68, 0.88);
+}
+
+#survival-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: rgba(12, 16, 22, 0.68);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(165, 195, 210, 0.22);
+  border-radius: 8px;
+  pointer-events: auto;
+  z-index: 24;
+}
+
+body.touch-active #survival-bar {
+  bottom: auto;
+  top: 114px;
+  left: 12px;
+  transform: none;
+  flex-wrap: wrap;
+  max-width: 240px;
+}
+
+.surv-slot,
+.surv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+  background: rgba(24, 32, 40, 0.82);
+  border: 1px solid rgba(165, 195, 210, 0.24);
+  color: var(--text);
+}
+
+.surv-slot .slot-key {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(56, 226, 255, 0.16);
+  color: var(--cyan);
+  font-size: 10px;
+}
+
+.surv-slot.active,
+.surv-btn.active {
+  background: rgba(18, 72, 92, 0.88);
+  border-color: var(--cyan);
+  color: #fff;
+}
+
+.surv-btn-plasma {
+  border-color: rgba(56, 226, 255, 0.55);
+  color: #a6f2ff;
+}
+
+.surv-btn:disabled,
+.surv-slot:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#death-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 11vh;
+  background: radial-gradient(circle at 50% 45%, rgba(12, 6, 8, 0.08) 22%, rgba(10, 4, 6, 0.72) 100%);
+  pointer-events: auto;
+}
+
+.death-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 28px;
+  background: rgba(16, 18, 22, 0.88);
+  border: 1px solid rgba(255, 88, 88, 0.55);
+  border-radius: 10px;
+  box-shadow: 0 12px 42px rgba(0, 0, 0, 0.65);
+  text-align: center;
+}
+
+.death-kicker {
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: #ff8c8c;
+  font-weight: 700;
+}
+
+.death-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.20em;
+  color: #fff;
+}
+
+.death-reason {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-bottom: 6px;
 }

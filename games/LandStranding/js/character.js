@@ -392,6 +392,7 @@ function createContouredLimbGeo(profilePairs, radialSegs = 14) {
 
 export function createPorter(scene, onFootstep) {
   const root = new THREE.Group();
+  root.rotation.order = 'YXZ';
   scene.add(root);
 
   // 1. High-Fidelity Procedural PBR Materials (Matching Death Stranding Bridges Technical Arctic Gear!)
@@ -991,9 +992,18 @@ export function createPorter(scene, onFootstep) {
   upperBoom.position.y = 0.10;
   odradekUpperArm.add(upperBoom);
 
+  const odradekEndLevel = new THREE.Group();
+  odradekEndLevel.position.set(0, 0.21, 0.01);
+  odradekUpperArm.add(odradekEndLevel);
+
+  const odradekEndYaw = new THREE.Group();
+  odradekEndLevel.add(odradekEndYaw);
+
+  const odradekEndPitch = new THREE.Group();
+  odradekEndYaw.add(odradekEndPitch);
+
   const odradekHead = new THREE.Group();
-  odradekHead.position.set(0, 0.21, 0.01);
-  odradekUpperArm.add(odradekHead);
+  odradekEndPitch.add(odradekHead);
 
   const odradekHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.026, 0.026, 10), metalDarkMat);
   odradekHousing.rotation.x = Math.PI * 0.5;
@@ -1108,6 +1118,64 @@ export function createPorter(scene, onFootstep) {
 
   const leftArm = createArm(1);
   const rightArm = createArm(-1);
+
+  // --- HELD IN HAND ITEMS (Wood bundle & Dry Grass sheaf carried in right hand) ---
+  const heldItemGroup = new THREE.Group();
+  heldItemGroup.position.set(0.02, -0.075, 0.055);
+  rightArm.wrist.add(heldItemGroup);
+
+  const heldWoodGroup = new THREE.Group();
+  const heldLogMat = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.9, metalness: 0.02 });
+  const heldTwineMat = new THREE.MeshStandardMaterial({ color: 0xa6895b, roughness: 0.92, metalness: 0.0 });
+  enhanceMaterialWithAtmo(heldLogMat, { cacheKey: 'ls_held_wood_v1', wetnessBoost: 0.6, snow: false });
+  const logOffsets = [
+    [0.0, 0.0, 0.0, 0.026, 0.42, 0.06],
+    [0.032, 0.024, 0.012, 0.022, 0.38, -0.08],
+    [-0.026, 0.026, -0.010, 0.021, 0.40, 0.11]
+  ];
+  for (const [lx, ly, lz, rad, len, tilt] of logOffsets) {
+    const logM = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.9, rad, len, 7), heldLogMat);
+    logM.rotation.x = Math.PI * 0.5 + tilt;
+    logM.rotation.z = tilt * 0.7;
+    logM.position.set(lx, ly, lz);
+    logM.castShadow = true;
+    heldWoodGroup.add(logM);
+  }
+  const heldTwine = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 5, 12), heldTwineMat);
+  heldWoodGroup.add(heldTwine);
+  heldWoodGroup.visible = false;
+  heldItemGroup.add(heldWoodGroup);
+
+  const heldGrassGroup = new THREE.Group();
+  const heldGrassMat = new THREE.MeshStandardMaterial({ color: 0xa4944e, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide });
+  enhanceMaterialWithAtmo(heldGrassMat, { cacheKey: 'ls_held_grass_v1', wetnessBoost: 0.4, snow: false });
+  for (let gi = 0; gi < 9; gi++) {
+    const ang = (gi / 9) * Math.PI * 2;
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.34, 4), heldGrassMat);
+    blade.position.set(Math.cos(ang) * 0.024, 0.02, Math.sin(ang) * 0.024);
+    blade.rotation.z = -Math.cos(ang) * 0.36;
+    blade.rotation.x = Math.sin(ang) * 0.36 + 0.35;
+    blade.castShadow = true;
+    heldGrassGroup.add(blade);
+  }
+  const grassTie = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.007, 5, 10), heldTwineMat);
+  grassTie.rotation.x = Math.PI * 0.5;
+  heldGrassGroup.add(grassTie);
+  heldGrassGroup.visible = false;
+  heldItemGroup.add(heldGrassGroup);
+
+  const heldFoodGroup = new THREE.Group();
+  const rationBarMat = new THREE.MeshStandardMaterial({ color: 0xc98c4e, roughness: 0.72, metalness: 0.05 });
+  const rationWrapMat = new THREE.MeshStandardMaterial({ color: 0x2f5362, roughness: 0.38, metalness: 0.35 });
+  const rationBar = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.125), rationBarMat);
+  rationBar.position.set(0, 0.004, 0.018);
+  rationBar.castShadow = true;
+  heldFoodGroup.add(rationBar);
+  const rationSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.033, 0.068), rationWrapMat);
+  rationSleeve.position.set(0, 0.004, -0.016);
+  heldFoodGroup.add(rationSleeve);
+  heldFoodGroup.visible = false;
+  heldItemGroup.add(heldFoodGroup);
 
   // --- ANATOMICALLY SCULPTED LEGS, ACTIVE POWER SKELETON EXOSKELETON & HEAVY SNOW BOOTS ---
   const thighGeo = createContouredLimbGeo([
@@ -1245,9 +1313,47 @@ export function createPorter(scene, onFootstep) {
     scanDuration: 2.8,
     laserPrintActive: false,
     laserTarget: new THREE.Vector3(),
+    armAimActive: false,
+    armAimTarget: new THREE.Vector3(),
+    plasmaRecoilAge: 99.0,
+    heldItem: 'none', // 'none' | 'wood' | 'grass'
+    isEating: false,
+    eatAge: 0.0,
+    eatDuration: 2.4,
+    eatTargetPos: new THREE.Vector3(),
+    isSitting: false,
+    sitBlend: 0.0,
+    wetness: 0.0,     // 0..1
+    stamina: 100.0,   // 0..100
+    shiverFactor: 0.0,
+    isDead: false,
+    deathTime: 0.0,
+    deathFallSide: 1,
     isRiding: false,
     surfaceType: 'moss'
   };
+
+  // Drip anchor nodes spanning the Porter's entire body (head -> chest/pack -> arms/hands -> legs/boots)
+  const _dripNodes = [
+    { obj: headGroup, off: new THREE.Vector3(0, 0.16, 0.06) },
+    { obj: headGroup, off: new THREE.Vector3(0.08, 0.06, 0.02) },
+    { obj: headGroup, off: new THREE.Vector3(-0.08, 0.06, 0.02) },
+    { obj: upperTorsoGroup, off: new THREE.Vector3(0.18, 0.36, 0.05) },
+    { obj: upperTorsoGroup, off: new THREE.Vector3(-0.18, 0.36, 0.05) },
+    { obj: upperTorsoGroup, off: new THREE.Vector3(0, 0.14, 0.19) },
+    { obj: packGroup, off: new THREE.Vector3(0.16, -0.18, -0.16) },
+    { obj: packGroup, off: new THREE.Vector3(-0.16, -0.18, -0.16) },
+    { obj: packGroup, off: new THREE.Vector3(0, 0.36, -0.15) },
+    { obj: leftArm.elbow, off: new THREE.Vector3(0.04, -0.10, 0.02) },
+    { obj: leftArm.wrist, off: new THREE.Vector3(0, -0.08, 0.02) },
+    { obj: rightArm.elbow, off: new THREE.Vector3(-0.04, -0.10, 0.02) },
+    { obj: rightArm.wrist, off: new THREE.Vector3(0, -0.08, 0.02) },
+    { obj: leftLeg.knee, off: new THREE.Vector3(0.05, -0.14, 0.04) },
+    { obj: leftLeg.ankle, off: new THREE.Vector3(0, -0.03, 0.06) },
+    { obj: rightLeg.knee, off: new THREE.Vector3(-0.05, -0.14, 0.04) },
+    { obj: rightLeg.ankle, off: new THREE.Vector3(0, -0.03, 0.06) }
+  ];
+  const _dripTmpVec = new THREE.Vector3();
 
   const _moveDir = new THREE.Vector3();
   const _groundNorm = new THREE.Vector3();
@@ -1305,35 +1411,174 @@ export function createPorter(scene, onFootstep) {
     }
   }
 
+  function setArmAimTarget(worldPos, active) {
+    state.armAimActive = !!active;
+    if (active && worldPos) {
+      state.armAimTarget.copy(worldPos);
+    }
+  }
+
+  function triggerPlasmaRecoil() {
+    state.plasmaRecoilAge = 0.0;
+  }
+
+  function setHeldItem(kind) {
+    const next = (kind === 'wood' || kind === 'grass') ? kind : 'none';
+    state.heldItem = next;
+    if (!state.isEating) {
+      heldWoodGroup.visible = next === 'wood';
+      heldGrassGroup.visible = next === 'grass';
+    }
+  }
+
+  function startEating(targetWorldPos) {
+    if (state.isDead || state.isRiding || state.isEating) return false;
+    state.isSitting = false;
+    state.isEating = true;
+    state.eatAge = 0.0;
+    state.armAimActive = false;
+    if (targetWorldPos) {
+      state.eatTargetPos.set(targetWorldPos.x, targetWorldPos.y || 0, targetWorldPos.z);
+    } else {
+      state.eatTargetPos.set(
+        state.pos.x + Math.sin(state.yaw),
+        state.pos.y,
+        state.pos.z + Math.cos(state.yaw)
+      );
+    }
+    heldWoodGroup.visible = false;
+    heldGrassGroup.visible = false;
+    heldFoodGroup.visible = true;
+    return true;
+  }
+
+  function setSitting(sitting) {
+    const next = !!sitting;
+    if (next && (state.isDead || state.isRiding || state.isEating || !state.grounded)) return false;
+    state.isSitting = next;
+    return true;
+  }
+
+  function getBodyDripAnchors(outList) {
+    root.updateMatrixWorld(true);
+    for (let i = 0; i < _dripNodes.length; i++) {
+      const n = _dripNodes[i];
+      _dripTmpVec.copy(n.off).applyMatrix4(n.obj.matrixWorld);
+      if (!outList[i]) outList[i] = new THREE.Vector3();
+      outList[i].copy(_dripTmpVec);
+    }
+    outList.length = _dripNodes.length;
+    return outList;
+  }
+
+  function die() {
+    if (state.isDead) return;
+    state.isDead = true;
+    state.isEating = false;
+    state.isSitting = false;
+    state.sitBlend = 0.0;
+    heldFoodGroup.visible = false;
+    state.deathTime = 0.0;
+    state.deathFallSide = Math.random() < 0.5 ? 1 : -1;
+    state.isSprinting = false;
+    state.armAimActive = false;
+    state.scanActive = false;
+    setHeldItem('none');
+  }
+
+  function revive() {
+    state.isDead = false;
+    state.isEating = false;
+    state.isSitting = false;
+    state.sitBlend = 0.0;
+    heldFoodGroup.visible = false;
+    state.deathTime = 0.0;
+    state.stamina = 100.0;
+    state.wetness = 0.0;
+    state.shiverFactor = 0.0;
+    root.quaternion.identity();
+    root.rotation.order = 'YXZ';
+    root.rotation.set(0, state.yaw, 0);
+  }
+
   function getArmEmitterWorldPos(outVec) {
     root.updateMatrixWorld(true);
     odradekCore.getWorldPosition(outVec);
     return outVec;
   }
 
+  function getArmAimInfo() {
+    root.updateMatrixWorld(true);
+    const ePos = new THREE.Vector3();
+    const eFwd = new THREE.Vector3(0, 0, 1);
+    odradekCore.getWorldPosition(ePos);
+    const q = new THREE.Quaternion();
+    odradekEndPitch.getWorldQuaternion(q);
+    eFwd.applyQuaternion(q).normalize();
+    const toTgt = new THREE.Vector3().subVectors(state.armAimTarget, ePos).normalize();
+    return {
+      dotToTarget: Number(eFwd.dot(toTgt).toFixed(4)),
+      endYaw: Number(odradekEndYaw.rotation.y.toFixed(3)),
+      endPitch: Number(odradekEndPitch.rotation.x.toFixed(3)),
+      armLowerPitch: Number(odradekLowerArm.rotation.x.toFixed(3)),
+      armUpperPitch: Number(odradekUpperArm.rotation.x.toFixed(3)),
+      baseYaw: Number(odradekBase.rotation.y.toFixed(3))
+    };
+  }
+
   function setRiding(riding) {
     state.isRiding = !!riding;
+    if (state.isRiding) state.isSitting = false;
     if (!state.isRiding) {
       root.quaternion.identity();
+      root.rotation.order = 'YXZ';
       root.rotation.set(0, state.yaw, 0);
       leftArm.shoulder.rotation.y = 0;
       rightArm.shoulder.rotation.y = 0;
     }
   }
 
-  function update(dt, input, cameraYaw, terrainSystem, landmarkSystem) {
+  function update(dt, input, cameraYaw, terrainSystem, landmarkSystem, waterSystem = null) {
     const safeDt = Math.min(dt, 0.05);
 
+    if (state.isEating) {
+      state.eatAge += safeDt;
+      if (state.eatAge >= state.eatDuration) {
+        state.isEating = false;
+        state.eatAge = 0.0;
+        heldFoodGroup.visible = false;
+        heldWoodGroup.visible = state.heldItem === 'wood';
+        heldGrassGroup.visible = state.heldItem === 'grass';
+      } else {
+        const dxEat = state.eatTargetPos.x - state.pos.x;
+        const dzEat = state.eatTargetPos.z - state.pos.z;
+        if (dxEat * dxEat + dzEat * dzEat > 0.01) {
+          const aimYaw = Math.atan2(dxEat, dzEat);
+          let yawDiff = aimYaw - state.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          state.yaw += yawDiff * clamp(safeDt * 10.0, 0, 1);
+        }
+      }
+    }
+
     // Camera-relative movement direction (+Z forward in local model)
-    let moveX = input.analogX || 0;
-    let moveZ = input.analogY || 0;
-    if (input.forward) moveZ -= 1;
-    if (input.backward) moveZ += 1;
-    if (input.left) moveX -= 1;
-    if (input.right) moveX += 1;
+    const moveLocked = state.isDead || state.isEating;
+    let moveX = moveLocked ? 0 : (input.analogX || 0);
+    let moveZ = moveLocked ? 0 : (input.analogY || 0);
+    if (!moveLocked) {
+      if (input.forward) moveZ -= 1;
+      if (input.backward) moveZ += 1;
+      if (input.left) moveX -= 1;
+      if (input.right) moveX += 1;
+    }
 
     const rawMag = Math.hypot(moveX, moveZ);
-    const hasInput = rawMag > 0.08;
+    const hasInput = !state.isDead && rawMag > 0.08;
+    if (state.isSitting && (hasInput || input.jump || state.isEating || !state.grounded)) {
+      state.isSitting = false;
+    }
+    state.sitBlend = mix(state.sitBlend, (!state.isDead && state.isSitting) ? 1.0 : 0.0, clamp(safeDt * 8.5, 0, 1));
     state.isSprinting = hasInput && (input.sprint || rawMag > 0.85 && (input.analogX || input.analogY));
     const speedScale = (input.analogX || input.analogY) ? clamp(rawMag, 0.25, 1.0) : 1.0;
     const maxSpeed = (state.isSprinting ? 7.4 : 3.45) * speedScale;
@@ -1373,7 +1618,7 @@ export function createPorter(scene, onFootstep) {
     const rawTurnRate = safeDt > 0.0001 ? clamp(yawDelta / safeDt, -3.2, 3.2) : 0;
     state.turnRate = mix(state.turnRate, rawTurnRate, clamp(safeDt * 6.5, 0, 1));
 
-    if (input.jump && state.grounded) {
+    if (!state.isDead && input.jump && state.grounded) {
       state.vel.y = 6.2;
       state.grounded = false;
       state.packBounceVel -= 0.85; // Heavy pack lags momentarily on takeoff
@@ -1511,8 +1756,14 @@ export function createPorter(scene, onFootstep) {
     const suspOffset = clamp(state.smoothBodyY - state.pos.y, -0.22, 0.09);
     state.smoothBodyY = state.pos.y + suspOffset;
 
-    // Classify ground surface & wading depth (rivers, wet river/pool caves, dry rocky caves, and glacial lake shallows)
-    const isWading = (caveInfo.inCave ? caveInfo.isWet : (_tmpSample.riverDepth > 0.18)) || lakeSubmerge > 0.16;
+    // Classify ground surface & actual water contact (dry riverbeds & gravel bars stay dry until feet touch water!)
+    let isWading = false;
+    if (waterSystem && waterSystem.getWaterSurfaceYAt) {
+      const wSurfY = waterSystem.getWaterSurfaceYAt(state.pos.x, state.pos.z, state.pos.y);
+      isWading = wSurfY > state.pos.y + 0.04;
+    } else {
+      isWading = (caveInfo.inCave ? (caveInfo.waterY > state.pos.y + 0.04) : false) || (lakeSubmerge > 0.16 && _tmpSample.lakeWaterY > state.pos.y + 0.04);
+    }
     if (isWading) state.surfaceType = 'water';
     else if (caveInfo.inCave || _tmpSample.scree > 0.45 || _tmpSample.path > 0.35) state.surfaceType = 'gravel';
     else state.surfaceType = 'moss';
@@ -1541,63 +1792,22 @@ export function createPorter(scene, onFootstep) {
     state.packBounceY = clamp(state.packBounceY + state.packBounceVel * safeDt, -0.055, 0.045);
 
     const t = ATMO_UNIFORMS.uTime.value;
+    state.plasmaRecoilAge += safeDt;
+    const plasmaPulse = Math.max(0, 1.0 - state.plasmaRecoilAge / 0.32);
 
-    // 4. Articulated 3-Joint Shoulder Mechanical Arm (Odradek Scanner & 3D Laser Printer!)
-    if (state.laserPrintActive) {
-      // Transform live 3D laser print focal point into upperTorsoGroup local space to articulate the mechanical arm!
-      upperTorsoGroup.updateMatrixWorld(true);
-      _invTorsoMat.copy(upperTorsoGroup.matrixWorld).invert();
-      _laserLocal.copy(state.laserTarget).applyMatrix4(_invTorsoMat).sub(odradekBase.position);
-      const aimYaw = clamp(Math.atan2(_laserLocal.x, Math.max(0.25, _laserLocal.z)), -1.15, 1.15);
-      const horizD = Math.hypot(_laserLocal.x, _laserLocal.z);
-      const aimPitch = clamp(Math.atan2(-_laserLocal.y, Math.max(0.35, horizD)), -0.55, 0.72);
+    // Wet suit sheen & slight fabric darkening when soaked (returns to dry look only after shelter fire!)
+    const wWet = clamp(state.wetness, 0, 1);
+    suitBlueMat.roughness = mix(0.74, 0.22, wWet);
+    suitDarkMat.roughness = mix(0.78, 0.24, wWet);
+    hoodMat.roughness = mix(0.74, 0.22, wWet);
+    tanGearMat.roughness = mix(0.84, 0.32, wWet);
+    const wetTint = 1.0 - wWet * 0.24;
+    suitBlueMat.color.setRGB(wetTint, wetTint, wetTint);
+    suitDarkMat.color.setRGB(wetTint, wetTint, wetTint);
+    hoodMat.color.setRGB(wetTint, wetTint, wetTint);
+    tanGearMat.color.setRGB(wetTint, wetTint, wetTint);
 
-      // Unfold arm high & forward over the shoulder and track the rising laser print plane!
-      odradekBase.rotation.y = mix(odradekBase.rotation.y, aimYaw * 0.85, clamp(safeDt * 12, 0, 1));
-      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.22, clamp(safeDt * 10, 0, 1));
-      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, 0.56 + aimPitch * 0.35, clamp(safeDt * 12, 0, 1));
-      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.14, clamp(safeDt * 10, 0, 1));
-      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0.34 + aimPitch * 0.45, clamp(safeDt * 12, 0, 1));
-      odradekHead.rotation.x = mix(odradekHead.rotation.x, aimPitch * 0.45, clamp(safeDt * 14, 0, 1));
-      odradekHead.rotation.z += safeDt * 18.0;
-      for (let i = 0; i < petals.length; i++) {
-        petals[i].rotation.x = mix(petals[i].rotation.x, -0.58, clamp(safeDt * 12, 0, 1));
-      }
-    } else if (state.scanActive) {
-      state.scanAge += safeDt;
-      const p = state.scanAge / state.scanDuration;
-      ATMO_UNIFORMS.uScanRadius.value = p * 125.0;
-      ATMO_UNIFORMS.uScanStrength.value = Math.sin(clamp(p, 0, 1) * Math.PI);
-      // Unfold arm dramatically up & forward, flare petals wide & spin optical head
-      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0, clamp(safeDt * 8, 0, 1));
-      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.14, clamp(safeDt * 10, 0, 1));
-      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, 0.28, clamp(safeDt * 10, 0, 1));
-      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.08, clamp(safeDt * 10, 0, 1));
-      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 8, 0, 1));
-      odradekHead.rotation.x = mix(odradekHead.rotation.x, 0, clamp(safeDt * 8, 0, 1));
-      odradekHead.rotation.z += safeDt * 15.0;
-      for (let i = 0; i < petals.length; i++) {
-        petals[i].rotation.x = mix(petals[i].rotation.x, -0.35, clamp(safeDt * 12, 0, 1));
-      }
-      if (p >= 1.0) {
-        state.scanActive = false;
-        ATMO_UNIFORMS.uScanStrength.value = 0.0;
-        ATMO_UNIFORMS.uScanRadius.value = -10.0;
-      }
-    } else {
-      // Subtle living mechanical idle micro-tracking & breathing sway
-      const idleWave = Math.sin(t * 1.4) * 0.04;
-      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0, clamp(safeDt * 5, 0, 1));
-      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.32 + idleWave, clamp(safeDt * 5, 0, 1));
-      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, -0.08 + state.sprintBlend * 0.16, clamp(safeDt * 5, 0, 1));
-      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.24 - idleWave * 0.8, clamp(safeDt * 5, 0, 1));
-      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 5, 0, 1));
-      odradekHead.rotation.x = mix(odradekHead.rotation.x, 0, clamp(safeDt * 6, 0, 1));
-      odradekHead.rotation.z += safeDt * (state.isMoving ? 2.1 : 0.48);
-      for (let i = 0; i < petals.length; i++) {
-        petals[i].rotation.x = mix(petals[i].rotation.x, 0.05, clamp(safeDt * 6, 0, 1));
-      }
-    }
+    // 4. (Mechanical arm solver runs after root/torso pose below so transforms are frame-exact)
 
     // 5. Full-Body Physically Grounded Procedural Animation (2-Bone Analytical Leg IK)
     const sp = state.sprintBlend;
@@ -1640,37 +1850,56 @@ export function createPorter(scene, onFootstep) {
     const walkHipYawY = Math.cos(ph) * mix(0.085, 0.13, sp);
     const turnBank = state.turnRate * g * mix(0.012, 0.024, sp);
 
-    const targetPelvisY = mix(0.92, 0.90, g) + suspOffset + mix(breathe * 0.006, strideBounce, g) + state.landSquash * 0.65 - airBlend * 0.04;
-    const targetPelvisX = mix(weightShift, walkHipSwayX, g);
-    const targetPelvisZ = 0;
+    const sb = state.sitBlend;
+    const targetPelvisY = mix(
+      mix(0.92, 0.90, g) + suspOffset + mix(breathe * 0.006, strideBounce, g) + state.landSquash * 0.65 - airBlend * 0.04,
+      0.24 + breathe * 0.004,
+      sb
+    );
+    const targetPelvisX = mix(mix(weightShift, walkHipSwayX, g), 0.0, sb);
+    const targetPelvisZ = mix(0, -0.08, sb);
 
     pelvisGroup.position.set(targetPelvisX, targetPelvisY, targetPelvisZ);
-    pelvisGroup.rotation.y = mix(weightShift * 1.4, walkHipYawY, g);
-    pelvisGroup.rotation.z = mix(-weightShift * 1.2, walkHipDropZ, g) - turnBank;
-    pelvisGroup.rotation.x = mix(0.03, mix(0.07, 0.14, sp), g) + Math.max(0, state.slopeLean) * 0.20 - state.landSquash * 0.55;
+    pelvisGroup.rotation.y = mix(mix(weightShift * 1.4, walkHipYawY, g), 0.0, sb);
+    pelvisGroup.rotation.z = mix(mix(-weightShift * 1.2, walkHipDropZ, g) - turnBank, 0.0, sb);
+    pelvisGroup.rotation.x = mix(
+      mix(0.03, mix(0.07, 0.14, sp), g) + Math.max(0, state.slopeLean) * 0.20 - state.landSquash * 0.55,
+      -0.14,
+      sb
+    );
 
     // Upper Torso: natural counter-rotation against pelvis + heavy-pack forward climb lean + subtle storm gale bracing
     const galeFactor = smoothstep(1.05, 1.75, ATMO_UNIFORMS.uWindStrength.value);
     const galeBuffet = galeFactor * Math.sin(t * 6.5 + Math.sin(t * 2.1) * 1.4) * 0.012;
     const torsoCounterYaw = -walkHipYawY * 1.42;
-    const torsoForwardLean =
+    const torsoForwardLean = mix(
       mix(0.05 + breathe * 0.014, mix(0.11, 0.26, sp), g) +
-      state.slopeLean * 0.34 -
-      state.landSquash * 0.85 +
-      airBlend * 0.16 +
-      galeFactor * 0.065;
+        state.slopeLean * 0.34 -
+        state.landSquash * 0.85 +
+        airBlend * 0.16 +
+        galeFactor * 0.065,
+      0.24 + breathe * 0.016,
+      sb
+    );
 
-    upperTorsoGroup.rotation.y = mix(idleLookYaw * 0.22, torsoCounterYaw, g);
+    upperTorsoGroup.rotation.y = mix(idleLookYaw * 0.22, torsoCounterYaw, g) * (1.0 - sb * 0.65);
     upperTorsoGroup.rotation.x = torsoForwardLean;
-    upperTorsoGroup.rotation.z = mix(weightShift * 1.1, -walkHipDropZ * 0.72, g) - turnBank * 0.55 + galeBuffet;
+    upperTorsoGroup.rotation.z = mix(weightShift * 1.1, -walkHipDropZ * 0.72, g) * (1.0 - sb) - turnBank * 0.55 + galeBuffet;
     upperTorsoGroup.position.y = 0.09 + breathe * 0.005 * (1.0 - g * 0.5);
 
     // Head stabilization: keeps eyes naturally level on the horizon & tracks turns/scans!
+    const eating = !state.isDead && state.isEating;
+    const eatWave = eating ? (0.5 - 0.5 * Math.cos(state.eatAge * Math.PI * 3.0)) : 0.0;
+    const chewBob = eating ? Math.sin(state.eatAge * 19.0) * 0.035 * eatWave : 0.0;
     const scanHeadYaw = state.scanActive ? Math.sin(state.scanAge * 2.6) * 0.28 : 0;
-    const targetHeadYaw = mix(idleLookYaw * 0.78, -torsoCounterYaw * 0.65 + clamp(state.turnRate * 0.12, -0.28, 0.28), g) + scanHeadYaw;
-    const targetHeadPitch = mix(idleLookPitch, -torsoForwardLean * 0.62 - state.slopeLean * 0.15, g) - (state.scanActive ? 0.08 : 0);
+    const targetHeadYaw = eating
+      ? Math.sin(state.eatAge * 2.2) * 0.06
+      : (mix(idleLookYaw * 0.78, -torsoCounterYaw * 0.65 + clamp(state.turnRate * 0.12, -0.28, 0.28), g) + scanHeadYaw);
+    const targetHeadPitch = eating
+      ? (0.26 - eatWave * 0.08 + chewBob)
+      : (mix(idleLookPitch, -torsoForwardLean * 0.62 - state.slopeLean * 0.15, g) - (state.scanActive ? 0.08 : 0));
     headGroup.rotation.y = mix(headGroup.rotation.y, targetHeadYaw, clamp(safeDt * 8.0, 0, 1));
-    headGroup.rotation.x = mix(headGroup.rotation.x, targetHeadPitch, clamp(safeDt * 8.0, 0, 1));
+    headGroup.rotation.x = mix(headGroup.rotation.x, targetHeadPitch, clamp(safeDt * 10.0, 0, 1));
     headGroup.rotation.z = -upperTorsoGroup.rotation.z * 0.65;
 
     // Secondary heavy backpack inertia bounce & lateral sway
@@ -1785,20 +2014,20 @@ export function createPorter(scene, onFootstep) {
     const lAnkleAir = 0.28;
     const rAnkleAir = 0.35;
 
-    leftLeg.hip.rotation.x = mix(lIK.hipX, lHipAir, airBlend);
-    rightLeg.hip.rotation.x = mix(rIK.hipX, rHipAir, airBlend);
-    leftLeg.hip.rotation.z = mix(lIK.hipZ, 0.04, airBlend);
-    rightLeg.hip.rotation.z = mix(rIK.hipZ, -0.04, airBlend);
-    leftLeg.hip.rotation.y = -pelvisGroup.rotation.y * 0.9;
-    rightLeg.hip.rotation.y = -pelvisGroup.rotation.y * 0.9;
+    leftLeg.hip.rotation.x = mix(mix(lIK.hipX, lHipAir, airBlend), -1.68, sb);
+    rightLeg.hip.rotation.x = mix(mix(rIK.hipX, rHipAir, airBlend), -1.68, sb);
+    leftLeg.hip.rotation.z = mix(mix(lIK.hipZ, 0.04, airBlend), 0.12, sb);
+    rightLeg.hip.rotation.z = mix(mix(rIK.hipZ, -0.04, airBlend), -0.12, sb);
+    leftLeg.hip.rotation.y = mix(-pelvisGroup.rotation.y * 0.9, 0.32, sb);
+    rightLeg.hip.rotation.y = mix(-pelvisGroup.rotation.y * 0.9, -0.32, sb);
 
-    leftLeg.knee.rotation.x = mix(lIK.kneeX, lKneeAir, airBlend);
-    rightLeg.knee.rotation.x = mix(rIK.kneeX, rKneeAir, airBlend);
+    leftLeg.knee.rotation.x = mix(mix(lIK.kneeX, lKneeAir, airBlend), 0.72, sb);
+    rightLeg.knee.rotation.x = mix(mix(rIK.kneeX, rKneeAir, airBlend), 0.72, sb);
 
-    leftLeg.ankle.rotation.x = mix(lIK.ankleX, lAnkleAir, airBlend);
-    rightLeg.ankle.rotation.x = mix(rIK.ankleX, rAnkleAir, airBlend);
-    leftLeg.ankle.rotation.z = mix(lIK.ankleZ, 0, airBlend);
-    rightLeg.ankle.rotation.z = mix(rIK.ankleZ, 0, airBlend);
+    leftLeg.ankle.rotation.x = mix(mix(lIK.ankleX, lAnkleAir, airBlend), 0.88, sb);
+    rightLeg.ankle.rotation.x = mix(mix(rIK.ankleX, rAnkleAir, airBlend), 0.88, sb);
+    leftLeg.ankle.rotation.z = mix(mix(lIK.ankleZ, 0, airBlend), -0.10, sb);
+    rightLeg.ankle.rotation.z = mix(mix(rIK.ankleZ, 0, airBlend), 0.10, sb);
 
     // Arms: opposite-phase weighted swing + elbow inertia + subtle strap-stabilizing posture on sprints/climbs!
     const armSwingAmp = mix(0.38, 0.74, sp);
@@ -1816,31 +2045,214 @@ export function createPorter(scene, onFootstep) {
     const rElbowWalkX = -mix(0.30, 0.92, sp) - Math.max(0, sArm) * 0.35 - climbStrapGrip * 0.45;
 
     const armLerp = clamp(safeDt * 14.0, 0, 1);
-    leftArm.shoulder.rotation.x = mix(leftArm.shoulder.rotation.x, mix(mix(lArmIdleX, lArmWalkX, g), lArmAirX, airBlend), armLerp);
-    rightArm.shoulder.rotation.x = mix(rightArm.shoulder.rotation.x, mix(mix(rArmIdleX, rArmWalkX, g), rArmAirX, airBlend), armLerp);
+    const holdingItem = state.heldItem !== 'none';
+    const rCarryShoulderX = -0.52 + breathe * 0.015 + g * Math.sin(ph) * 0.06;
+    const rCarryElbowX = -0.82 - g * 0.08;
+    const rCarryShoulderZ = -0.18;
 
-    leftArm.shoulder.rotation.z = mix(0.11 + breathe * 0.012, 0.14 + sp * 0.08 + wd * 0.10, g) + airBlend * 0.32;
-    rightArm.shoulder.rotation.z = mix(-0.11 - breathe * 0.012, -0.14 - sp * 0.08 - wd * 0.10, g) - airBlend * 0.32;
+    if (eating) {
+      const eatArmLerp = clamp(safeDt * 16.0, 0, 1);
+      leftArm.shoulder.rotation.x = mix(leftArm.shoulder.rotation.x, -0.34 + eatWave * 0.08, eatArmLerp);
+      leftArm.shoulder.rotation.z = mix(leftArm.shoulder.rotation.z, 0.16, eatArmLerp);
+      leftArm.shoulder.rotation.y = mix(leftArm.shoulder.rotation.y, -0.18, eatArmLerp);
+      leftArm.elbow.rotation.x = mix(leftArm.elbow.rotation.x, -0.68, eatArmLerp);
+      leftArm.wrist.rotation.x = mix(leftArm.wrist.rotation.x, 0.12, eatArmLerp);
 
-    leftArm.elbow.rotation.x = mix(leftArm.elbow.rotation.x, mix(mix(-0.26, lElbowWalkX, g), -0.65, airBlend), armLerp);
-    rightArm.elbow.rotation.x = mix(rightArm.elbow.rotation.x, mix(mix(-0.22, rElbowWalkX, g), -0.55, airBlend), armLerp);
+      rightArm.shoulder.rotation.x = mix(rightArm.shoulder.rotation.x, -0.88 - eatWave * 0.64, eatArmLerp);
+      rightArm.shoulder.rotation.z = mix(rightArm.shoulder.rotation.z, -0.04 + eatWave * 0.25, eatArmLerp);
+      rightArm.shoulder.rotation.y = mix(rightArm.shoulder.rotation.y, 0.24 + eatWave * 0.18, eatArmLerp);
+      rightArm.elbow.rotation.x = mix(rightArm.elbow.rotation.x, -1.08 - eatWave * 0.62, eatArmLerp);
+      rightArm.wrist.rotation.x = mix(rightArm.wrist.rotation.x, 0.26 - eatWave * 0.34, eatArmLerp);
+    } else {
+      const sitArmWave = Math.sin(t * 2.1) * 0.035 * sb;
+      leftArm.shoulder.rotation.x = mix(leftArm.shoulder.rotation.x, mix(mix(mix(lArmIdleX, lArmWalkX, g), lArmAirX, airBlend), -0.46 + sitArmWave, sb), armLerp);
+      rightArm.shoulder.rotation.x = mix(
+        rightArm.shoulder.rotation.x,
+        holdingItem ? rCarryShoulderX : mix(mix(mix(rArmIdleX, rArmWalkX, g), rArmAirX, airBlend), -0.46 - sitArmWave, sb),
+        armLerp
+      );
 
-    leftArm.wrist.rotation.x = mix(-0.08, -0.16 - sp * 0.14, g);
-    rightArm.wrist.rotation.x = mix(-0.08, -0.16 - sp * 0.14, g);
-    leftArm.shoulder.rotation.y = mix(leftArm.shoulder.rotation.y, 0, armLerp);
-    rightArm.shoulder.rotation.y = mix(rightArm.shoulder.rotation.y, 0, armLerp);
+      leftArm.shoulder.rotation.z = mix(mix(0.11 + breathe * 0.012, 0.14 + sp * 0.08 + wd * 0.10, g) + airBlend * 0.32, 0.12, sb);
+      rightArm.shoulder.rotation.z = mix(
+        rightArm.shoulder.rotation.z,
+        holdingItem ? rCarryShoulderZ : mix(mix(-0.11 - breathe * 0.012, -0.14 - sp * 0.08 - wd * 0.10, g) - airBlend * 0.32, -0.12, sb),
+        armLerp
+      );
+
+      leftArm.elbow.rotation.x = mix(leftArm.elbow.rotation.x, mix(mix(mix(-0.26, lElbowWalkX, g), -0.65, airBlend), -0.88, sb), armLerp);
+      rightArm.elbow.rotation.x = mix(
+        rightArm.elbow.rotation.x,
+        holdingItem ? rCarryElbowX : mix(mix(mix(-0.22, rElbowWalkX, g), -0.55, airBlend), -0.88, sb),
+        armLerp
+      );
+
+      leftArm.wrist.rotation.x = mix(mix(-0.08, -0.16 - sp * 0.14, g), -0.12, sb);
+      rightArm.wrist.rotation.x = holdingItem ? 0.18 : mix(mix(-0.08, -0.16 - sp * 0.14, g), -0.12, sb);
+      leftArm.shoulder.rotation.y = mix(leftArm.shoulder.rotation.y, mix(0, -0.22, sb), armLerp);
+      rightArm.shoulder.rotation.y = mix(rightArm.shoulder.rotation.y, holdingItem ? -0.14 : mix(0, 0.22, sb), armLerp);
+    }
+
+    // Cold shivering micro-tremor when freezing / cold & wet
+    if (!state.isDead && state.shiverFactor > 0.02) {
+      const shiv = state.shiverFactor * 0.028;
+      upperTorsoGroup.rotation.z += Math.sin(t * 28.0) * shiv;
+      headGroup.rotation.y += Math.sin(t * 34.0 + 0.7) * shiv * 0.9;
+      leftArm.elbow.rotation.x -= state.shiverFactor * (0.28 + Math.sin(t * 24.0) * 0.04);
+      if (!holdingItem) {
+        rightArm.elbow.rotation.x -= state.shiverFactor * (0.28 + Math.cos(t * 24.0) * 0.04);
+      }
+    }
 
     // Automatic night, subterranean cave & indoor building chest-lamp activation!
-    const lampNeed = Math.max(
-      smoothstep(0.35, 0.85, ATMO_UNIFORMS.uNightFactor.value),
-      caveInfo.darkness || 0,
-      ATMO_UNIFORMS.uInsideBuilding.value * 0.85,
-      ATMO_UNIFORMS.uIndoorDarkness.value
-    );
+    const lampNeed = state.isDead
+      ? 0.0
+      : Math.max(
+        smoothstep(0.35, 0.85, ATMO_UNIFORMS.uNightFactor.value),
+        caveInfo.darkness || 0,
+        ATMO_UNIFORMS.uInsideBuilding.value * 0.85,
+        ATMO_UNIFORMS.uIndoorDarkness.value
+      );
     chestLamp.intensity = lampNeed * 14.0;
 
-    root.position.copy(state.pos);
-    root.rotation.y = state.yaw;
+    if (state.isDead) {
+      state.deathTime += safeDt;
+      const buckleT = smoothstep(0.0, 0.35, state.deathTime);
+      const fallT = smoothstep(0.18, 1.05, state.deathTime);
+      const side = state.deathFallSide;
+
+      // Buckle knees & slump forward/sideways onto the ground cleanly
+      pelvisGroup.position.set(0, mix(0.92, 0.74, buckleT), 0);
+      pelvisGroup.rotation.set(mix(0.05, 0.28, buckleT), 0, side * fallT * 0.12);
+      upperTorsoGroup.rotation.set(mix(0.08, 0.38, fallT), side * fallT * 0.18, side * fallT * 0.15);
+      headGroup.rotation.set(mix(0, 0.30, fallT), -side * 0.45 * fallT, side * 0.24 * fallT);
+
+      leftLeg.hip.rotation.set(-0.35 * buckleT, 0, 0.08 * fallT);
+      rightLeg.hip.rotation.set(-0.22 * buckleT, 0, -0.10 * fallT);
+      leftLeg.knee.rotation.x = 0.65 * buckleT;
+      rightLeg.knee.rotation.x = 0.45 * buckleT;
+      leftLeg.ankle.rotation.x = 0.25 * buckleT;
+      rightLeg.ankle.rotation.x = 0.30 * buckleT;
+
+      // Arms flop forward/outward onto the ground
+      leftArm.shoulder.rotation.set(-1.15 * fallT, 0.15 * fallT, 0.48 * fallT);
+      rightArm.shoulder.rotation.set(-1.05 * fallT, -0.15 * fallT, -0.52 * fallT);
+      leftArm.elbow.rotation.x = -0.45 * fallT;
+      rightArm.elbow.rotation.x = -0.52 * fallT;
+
+      // Align fallen body angle with terrain slope ahead so the Porter lies cleanly ON TOP of slopes
+      const headGroundY = caveInfo.inCave
+        ? state.pos.y
+        : getTerrainHeight(state.pos.x + Math.sin(state.yaw) * 1.15, state.pos.z + Math.cos(state.yaw) * 1.15);
+      const slopeFallPitch = clamp(Math.atan2(state.pos.y - headGroundY, 1.15), -0.55, 0.55);
+      const liftY = fallT * (0.20 + Math.max(0, headGroundY - state.pos.y) * 0.25);
+      root.position.set(state.pos.x, state.pos.y + liftY, state.pos.z);
+      root.rotation.order = 'YXZ';
+      root.rotation.set(fallT * (1.42 + slopeFallPitch), state.yaw, side * fallT * 0.24);
+    } else {
+      root.position.copy(state.pos);
+      root.rotation.order = 'YXZ';
+      root.rotation.set(0, state.yaw, 0);
+    }
+
+    // 4. Articulated Mechanical Arm (Pitch rotates the arm, Yaw rotates the end toward crosshair!)
+    if (state.isDead) {
+      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0.15, clamp(safeDt * 4, 0, 1));
+      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.58, clamp(safeDt * 4, 0, 1));
+      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, -0.42, clamp(safeDt * 4, 0, 1));
+      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.45, clamp(safeDt * 4, 0, 1));
+      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, -0.25, clamp(safeDt * 4, 0, 1));
+      odradekEndLevel.rotation.set(0, 0, 0);
+      odradekEndYaw.rotation.y = mix(odradekEndYaw.rotation.y, 0, clamp(safeDt * 4, 0, 1));
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, 0, clamp(safeDt * 4, 0, 1));
+      for (let i = 0; i < petals.length; i++) {
+        petals[i].rotation.x = mix(petals[i].rotation.x, 0.35, clamp(safeDt * 5, 0, 1));
+      }
+      cyanLedMat.color.setRGB(0.06, 0.22, 0.28);
+    } else if (state.laserPrintActive || (state.armAimActive && !state.scanActive)) {
+      const tgt = state.laserPrintActive ? state.laserTarget : state.armAimTarget;
+      upperTorsoGroup.updateMatrixWorld(true);
+      _invTorsoMat.copy(upperTorsoGroup.matrixWorld).invert();
+      _laserLocal.copy(tgt).applyMatrix4(_invTorsoMat).sub(odradekBase.position);
+      const horizD = Math.hypot(_laserLocal.x, _laserLocal.z);
+      const armAimPitch = clamp(Math.atan2(-(_laserLocal.y - 0.36), Math.max(0.20, horizD)), -0.85, 1.05);
+
+      // Pitch rotates the arm (lower & upper booms stay over shoulder, zero head clipping)
+      const recoilKick = plasmaPulse * 0.16;
+      const lowerPitchTgt = clamp(0.24 + armAimPitch * 0.45 - recoilKick, -0.28, 0.88);
+      const upperPitchTgt = clamp(-0.24 + armAimPitch * 0.55 - recoilKick * 0.7, -0.82, 0.65);
+      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0.0, clamp(safeDt * 12, 0, 1));
+      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.14, clamp(safeDt * 12, 0, 1));
+      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, lowerPitchTgt, clamp(safeDt * 16, 0, 1));
+      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.14, clamp(safeDt * 12, 0, 1));
+      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, upperPitchTgt, clamp(safeDt * 16, 0, 1));
+
+      // Keep end turret level with torso, then Yaw rotates the end directly toward crosshair target!
+      odradekEndLevel.rotation.x = -(odradekLowerArm.rotation.x + odradekUpperArm.rotation.x);
+      odradekEndLevel.rotation.z = -(odradekLowerArm.rotation.z + odradekUpperArm.rotation.z);
+      odradekEndLevel.updateMatrixWorld(true);
+      _invTorsoMat.copy(odradekEndLevel.matrixWorld).invert();
+      _laserLocal.copy(tgt).applyMatrix4(_invTorsoMat);
+
+      const endYawTgt = Math.atan2(_laserLocal.x, _laserLocal.z);
+      const endHoriz = Math.hypot(_laserLocal.x, _laserLocal.z);
+      const endPitchTgt = clamp(Math.atan2(-_laserLocal.y, Math.max(0.05, endHoriz)), -1.15, 1.15);
+
+      let yawDiff = endYawTgt - odradekEndYaw.rotation.y;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      odradekEndYaw.rotation.y += yawDiff * clamp(safeDt * 22, 0, 1);
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, endPitchTgt, clamp(safeDt * 22, 0, 1));
+      odradekHead.rotation.x = 0;
+      odradekHead.rotation.z += safeDt * (state.laserPrintActive ? 18.0 : 3.5 + plasmaPulse * 24.0);
+      for (let i = 0; i < petals.length; i++) {
+        petals[i].rotation.x = mix(petals[i].rotation.x, state.laserPrintActive ? -0.58 : -0.30 - plasmaPulse * 0.35, clamp(safeDt * 14, 0, 1));
+      }
+      cyanLedMat.color.setRGB(
+        mix(0.22, 1.85, plasmaPulse),
+        mix(1.35, 1.65, plasmaPulse),
+        mix(1.75, 2.40, plasmaPulse)
+      );
+    } else if (state.scanActive) {
+      cyanLedMat.color.setRGB(0.22, 1.35, 1.75);
+      state.scanAge += safeDt;
+      const p = state.scanAge / state.scanDuration;
+      ATMO_UNIFORMS.uScanRadius.value = p * 125.0;
+      ATMO_UNIFORMS.uScanStrength.value = Math.sin(clamp(p, 0, 1) * Math.PI);
+      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0, clamp(safeDt * 8, 0, 1));
+      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.14, clamp(safeDt * 10, 0, 1));
+      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, 0.28, clamp(safeDt * 10, 0, 1));
+      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.08, clamp(safeDt * 10, 0, 1));
+      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 8, 0, 1));
+      odradekEndLevel.rotation.set(0, 0, 0);
+      odradekEndYaw.rotation.y = mix(odradekEndYaw.rotation.y, 0, clamp(safeDt * 8, 0, 1));
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, 0, clamp(safeDt * 8, 0, 1));
+      odradekHead.rotation.x = mix(odradekHead.rotation.x, 0, clamp(safeDt * 8, 0, 1));
+      odradekHead.rotation.z += safeDt * 15.0;
+      for (let i = 0; i < petals.length; i++) {
+        petals[i].rotation.x = mix(petals[i].rotation.x, -0.35, clamp(safeDt * 12, 0, 1));
+      }
+      if (p >= 1.0) {
+        state.scanActive = false;
+        ATMO_UNIFORMS.uScanStrength.value = 0.0;
+        ATMO_UNIFORMS.uScanRadius.value = -10.0;
+      }
+    } else {
+      cyanLedMat.color.setRGB(0.22, 1.35, 1.75);
+      const idleWave = Math.sin(t * 1.4) * 0.04;
+      odradekBase.rotation.y = mix(odradekBase.rotation.y, 0, clamp(safeDt * 5, 0, 1));
+      odradekLowerArm.rotation.z = mix(odradekLowerArm.rotation.z, -0.32 + idleWave, clamp(safeDt * 5, 0, 1));
+      odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, -0.08 + state.sprintBlend * 0.16, clamp(safeDt * 5, 0, 1));
+      odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.24 - idleWave * 0.8, clamp(safeDt * 5, 0, 1));
+      odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 5, 0, 1));
+      odradekEndLevel.rotation.set(0, 0, 0);
+      odradekEndYaw.rotation.y = mix(odradekEndYaw.rotation.y, 0, clamp(safeDt * 5, 0, 1));
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, 0, clamp(safeDt * 5, 0, 1));
+      odradekHead.rotation.x = mix(odradekHead.rotation.x, 0, clamp(safeDt * 6, 0, 1));
+      odradekHead.rotation.z += safeDt * (state.isMoving ? 2.1 : 0.48);
+      for (let i = 0; i < petals.length; i++) {
+        petals[i].rotation.x = mix(petals[i].rotation.x, 0.05, clamp(safeDt * 6, 0, 1));
+      }
+    }
   }
 
   /**
@@ -1897,6 +2309,9 @@ export function createPorter(scene, onFootstep) {
       odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, 0.28, clamp(safeDt * 10, 0, 1));
       odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.08, clamp(safeDt * 10, 0, 1));
       odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 8, 0, 1));
+      odradekEndLevel.rotation.set(0, 0, 0);
+      odradekEndYaw.rotation.y = mix(odradekEndYaw.rotation.y, 0, clamp(safeDt * 8, 0, 1));
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, 0, clamp(safeDt * 8, 0, 1));
       odradekHead.rotation.z += safeDt * 15.0;
       for (let i = 0; i < petals.length; i++) {
         petals[i].rotation.x = mix(petals[i].rotation.x, -0.35, clamp(safeDt * 12, 0, 1));
@@ -1912,6 +2327,9 @@ export function createPorter(scene, onFootstep) {
       odradekLowerArm.rotation.x = mix(odradekLowerArm.rotation.x, -0.16 - speedRatio * 0.14, clamp(safeDt * 5, 0, 1));
       odradekUpperArm.rotation.z = mix(odradekUpperArm.rotation.z, 0.28, clamp(safeDt * 5, 0, 1));
       odradekUpperArm.rotation.x = mix(odradekUpperArm.rotation.x, 0, clamp(safeDt * 5, 0, 1));
+      odradekEndLevel.rotation.set(0, 0, 0);
+      odradekEndYaw.rotation.y = mix(odradekEndYaw.rotation.y, 0, clamp(safeDt * 5, 0, 1));
+      odradekEndPitch.rotation.x = mix(odradekEndPitch.rotation.x, 0, clamp(safeDt * 5, 0, 1));
       odradekHead.rotation.x = mix(odradekHead.rotation.x, 0, clamp(safeDt * 6, 0, 1));
       odradekHead.rotation.z += safeDt * (1.2 + speedRatio * 3.5);
       for (let i = 0; i < petals.length; i++) {
@@ -1989,13 +2407,44 @@ export function createPorter(scene, onFootstep) {
     chestLamp.intensity = 0.0;
   }
 
+  const _footBoxTmp = new THREE.Box3();
+  const _footVecTmp = new THREE.Vector3();
+  function getFootBounds() {
+    root.updateMatrixWorld(true);
+    _footBoxTmp.setFromObject(leftLeg.ankle);
+    const leftMinY = _footBoxTmp.min.y;
+    leftLeg.ankle.getWorldPosition(_footVecTmp);
+    const leftAnkleY = _footVecTmp.y;
+    _footBoxTmp.setFromObject(rightLeg.ankle);
+    const rightMinY = _footBoxTmp.min.y;
+    rightLeg.ankle.getWorldPosition(_footVecTmp);
+    const rightAnkleY = _footVecTmp.y;
+    return {
+      groundY: Number(state.pos.y.toFixed(4)),
+      leftMinY: Number(leftMinY.toFixed(4)),
+      rightMinY: Number(rightMinY.toFixed(4)),
+      leftAnkleY: Number(leftAnkleY.toFixed(4)),
+      rightAnkleY: Number(rightAnkleY.toFixed(4))
+    };
+  }
+
   return {
     root,
     state,
     placeAt,
     triggerScan,
     setArmLaserTarget,
+    setArmAimTarget,
+    triggerPlasmaRecoil,
+    setHeldItem,
+    startEating,
+    setSitting,
+    getBodyDripAnchors,
+    getFootBounds,
+    die,
+    revive,
     getArmEmitterWorldPos,
+    getArmAimInfo,
     setRiding,
     syncRidingPose,
     update

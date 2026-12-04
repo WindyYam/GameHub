@@ -423,6 +423,81 @@ export function createLandmarkSystem(texLib, scene) {
   const emberGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.92, 0.22) });
   const candleGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.65, 0.62) });
 
+  // Tableware & Hot Meal Steam Materials (shared across indoor tables)
+  const dishPlateMat = new THREE.MeshStandardMaterial({
+    color: 0xf0ece2,
+    roughness: 0.28,
+    metalness: 0.06
+  });
+  const dishBowlMat = new THREE.MeshStandardMaterial({
+    color: 0xb65e3b,
+    roughness: 0.42,
+    metalness: 0.05
+  });
+  const dishStewMat = new THREE.MeshStandardMaterial({
+    color: 0x9c4d1e,
+    roughness: 0.22,
+    metalness: 0.08
+  });
+  const dishRoastMat = new THREE.MeshStandardMaterial({
+    color: 0x6e3116,
+    roughness: 0.65,
+    metalness: 0.02
+  });
+  const dishBreadMat = new THREE.MeshStandardMaterial({
+    color: 0xd99e52,
+    roughness: 0.85,
+    metalness: 0.0
+  });
+  const dishHerbMat = new THREE.MeshStandardMaterial({
+    color: 0x4c7e34,
+    roughness: 0.78,
+    metalness: 0.0
+  });
+  const dishSteamMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: ATMO_UNIFORMS.uTime
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vSeed;
+      void main() {
+        vUv = uv;
+        vec4 worldBase = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        vSeed = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.28318;
+        vec3 pos = position;
+        float sway = sin(uTime * 1.45 + vSeed + pos.y * 5.5) * 0.026 * uv.y;
+        float swirl = cos(uTime * 1.05 + vSeed * 1.7 + pos.y * 4.2) * 0.018 * uv.y;
+        pos.x += sway;
+        pos.z += swirl;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vSeed;
+      void main() {
+        float rise = vUv.y * 2.2 - uTime * 0.85 + vSeed;
+        float xCurl = vUv.x + 0.12 * sin(rise * 2.4 + vSeed) * vUv.y;
+        float dx = (xCurl - 0.5) * 2.0;
+        float horiz = exp(-dx * dx * 5.2) * smoothstep(1.0, 0.72, abs(dx));
+        float wispA = 0.5 + 0.5 * sin(rise * 5.2 + xCurl * 11.0);
+        float wispB = 0.5 + 0.5 * sin(rise * 8.4 - xCurl * 15.0 + vSeed);
+        float wispy = mix(wispA, wispB, 0.45);
+        float vertEnv = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
+        float alpha = horiz * vertEnv * (0.24 + 0.44 * wispy);
+        if (alpha < 0.015) discard;
+        vec3 col = mix(vec3(0.90, 0.92, 0.96), vec3(0.99, 0.97, 0.93), wispy);
+        gl_FragColor = vec4(col, alpha * 0.68);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+
   for (const pm of [
     floorTimberMat, interiorTimberMat, interiorDarkWoodMat, interiorPlasterMat,
     aisleRunnerMat, woolBlanketMat, nordicBlanketMat, hayStrawMat, ashlarStoneMat, emberGlowMat, candleGlowMat
@@ -4030,6 +4105,93 @@ export function createLandmarkSystem(texLib, scene) {
     rawInt.add(cap);
   }
 
+  const dishCooldownById = new Map();
+  let latestGameHours = 13.4;
+  let _curBuildBuilding = null;
+
+  const _dishStewGeo = new THREE.CylinderGeometry(0.095, 0.092, 0.012, 12);
+  const _dishRoastGeo = new THREE.SphereGeometry(0.026, 7, 5);
+  const _dishBreadGeo = new THREE.SphereGeometry(0.032, 8, 6);
+  const _dishHerbGeo = new THREE.BoxGeometry(0.024, 0.012, 0.016);
+  const _dishSteamGeo = new THREE.PlaneGeometry(0.24, 0.46, 4, 8);
+  _dishSteamGeo.translate(0, 0.23, 0);
+
+  function addSteamingDish(rawInt, x, y, z, scale = 1.0, yaw = 0.0) {
+    const grp = new THREE.Group();
+    grp.name = 'steamingDish';
+    grp.position.set(x, y, z);
+    grp.scale.setScalar(scale);
+    grp.rotation.y = yaw;
+
+    // Static dishware uses per-call geometries so batchStaticCellGroup merges & disposes them safely
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.115, 0.018, 12), dishPlateMat);
+    plate.position.y = 0.009;
+    plate.receiveShadow = true;
+    grp.add(plate);
+
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.068, 0.056, 12), dishBowlMat);
+    bowl.position.y = 0.044;
+    bowl.castShadow = true;
+    grp.add(bowl);
+
+    // Consumable food + steam live inside one dynamic subgroup toggled per-dish on a 4h regen timer
+    const foodGroup = new THREE.Group();
+    foodGroup.name = 'dishFood';
+    foodGroup.userData.keepDynamic = true;
+
+    const stew = new THREE.Mesh(_dishStewGeo, dishStewMat);
+    stew.position.y = 0.068;
+    foodGroup.add(stew);
+
+    for (let k = 0; k < 3; k++) {
+      const a = k * 2.1 + 0.4;
+      const chunk = new THREE.Mesh(_dishRoastGeo, dishRoastMat);
+      chunk.position.set(Math.cos(a) * 0.036, 0.074, Math.sin(a) * 0.036);
+      chunk.scale.set(1.25, 0.72, 1.0);
+      foodGroup.add(chunk);
+    }
+
+    const herb = new THREE.Mesh(_dishHerbGeo, dishHerbMat);
+    herb.position.set(0.012, 0.078, -0.010);
+    herb.rotation.y = 0.55;
+    foodGroup.add(herb);
+
+    const roll = new THREE.Mesh(_dishBreadGeo, dishBreadMat);
+    roll.position.set(0.118, 0.028, 0.032);
+    roll.scale.set(1.15, 0.72, 0.88);
+    foodGroup.add(roll);
+
+    for (let k = 0; k < 3; k++) {
+      const steam = new THREE.Mesh(_dishSteamGeo, dishSteamMat);
+      steam.name = 'dishSteam';
+      steam.position.set(0, 0.066, 0);
+      steam.rotation.y = k * (Math.PI / 3);
+      steam.renderOrder = 2;
+      foodGroup.add(steam);
+    }
+
+    grp.add(foodGroup);
+
+    if (_curBuildBuilding) {
+      const dishIdx = _curBuildBuilding.interiorDishes.length;
+      const dishId = `${_curBuildBuilding.id}_dish_${dishIdx}`;
+      const readyAt = dishCooldownById.get(dishId) || 0;
+      foodGroup.visible = latestGameHours >= readyAt;
+      const tw = localToWorldXZ(_curBuildBuilding, x, z);
+      const baseY = _curBuildBuilding.baseWorldY !== undefined ? _curBuildBuilding.baseWorldY : (_curBuildBuilding.gy - 0.35);
+      _curBuildBuilding.interiorDishes.push({
+        id: dishId,
+        worldX: tw.x,
+        worldY: baseY + y * _curBuildBuilding.sc,
+        worldZ: tw.z,
+        foodGroup
+      });
+    }
+
+    rawInt.add(grp);
+    return grp;
+  }
+
   function addRungLadder(rawInt, x, baseY, z, height = 2.65, width = 0.56, tiltX = -0.28) {
     const ladder = new THREE.Group();
     ladder.position.set(x, baseY + height * 0.48, z);
@@ -4099,6 +4261,24 @@ export function createLandmarkSystem(texLib, scene) {
   /**
    * On-Demand Detailed Interior Builders (only generated when player opens a door or enters!)
    */
+  function addSmallProvisionTable(rawInt, intCols, spec, sc, tx, tz, baseY, w = 0.94, d = 0.76, dishYaw = -0.35) {
+    const tTop = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(w, 0.06, d), w, 0.06, d, 1.5), interiorTimberMat);
+    tTop.position.set(tx, baseY + 0.75, tz);
+    tTop.castShadow = true;
+    rawInt.add(tTop);
+    const lxOff = w * 0.5 - 0.08;
+    const lzOff = d * 0.5 - 0.08;
+    for (const lx of [-lxOff, lxOff]) {
+      for (const lz of [-lzOff, lzOff]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.06), interiorDarkWoodMat);
+        leg.position.set(tx + lx, baseY + 0.36, tz + lz);
+        rawInt.add(leg);
+      }
+    }
+    addSteamingDish(rawInt, tx, baseY + 0.78, tz, 1.0, dishYaw);
+    intCols.push(addBoxCollider([], spec, tx, tz, w * 0.5 + 0.03, d * 0.5 + 0.04, sc, { isInterior: true }));
+  }
+
   function buildChurchInterior(b, rawInt, intCols) {
     const { w, h, len, roofH, wt, spec, sc } = b;
     const baseY = 0.95;
@@ -4266,6 +4446,9 @@ export function createLandmarkSystem(texLib, scene) {
       rawInt.add(fl);
     }
 
+    // Front-right Parish Hospitality Table + 1 Hot Steaming Dish
+    addSmallProvisionTable(rawInt, intCols, spec, sc, 2.32, 5.05, baseY, 0.94, 0.76, -0.35);
+
     b.interiorLightLocal = new THREE.Vector3(0, chandY - 0.15, -0.4);
     b.interiorLightBase = 15.0;
     b.interiorLightColor = 0xffbe74;
@@ -4343,6 +4526,8 @@ export function createLandmarkSystem(texLib, scene) {
       }
     }
     addBrassLantern(rawInt, tX, baseY + 0.82, tZ, 1.0);
+    addSteamingDish(rawInt, tX - 0.18, baseY + 0.82, tZ - 0.58, 1.0, 0.35);
+    addSteamingDish(rawInt, tX + 0.18, baseY + 0.82, tZ + 0.58, 1.0, -2.4);
     for (const bx of [-0.88, 0.88]) {
       const bench = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(0.36, 0.07, 1.85), 0.36, 0.07, 1.85, 1.6), interiorTimberMat);
       bench.position.set(tX + bx, baseY + 0.42, tZ);
@@ -4429,6 +4614,9 @@ export function createLandmarkSystem(texLib, scene) {
       intCols.push(addBoxCollider([], spec, cx, cz, 0.48, 0.48, sc, { isInterior: true }));
     }
 
+    // Front-right Barn Provision Table + 1 Hot Steaming Dish
+    addSmallProvisionTable(rawInt, intCols, spec, sc, 2.05, 2.95, baseY, 0.94, 0.76, -0.35);
+
     // Hanging brass barn lantern
     addBrassLantern(rawInt, 0, baseY + h - 0.65, 0.5, 1.15, true);
     b.interiorLightLocal = new THREE.Vector3(0, baseY + h - 0.72, 0.5);
@@ -4514,6 +4702,9 @@ export function createLandmarkSystem(texLib, scene) {
       }
     }
     addBrassLantern(rawInt, tX, baseY + 0.82, tZ, 1.0);
+    addSteamingDish(rawInt, tX - 0.24, baseY + 0.82, tZ - 0.58, 1.0, 0.6);
+    addSteamingDish(rawInt, tX + 0.26, baseY + 0.82, tZ + 0.14, 0.95, -1.2);
+    addSteamingDish(rawInt, tX - 0.18, baseY + 0.82, tZ + 0.62, 1.0, 2.2);
     addWoodenChair(rawInt, tX - 0.78, baseY, tZ - 0.45, Math.PI * 0.5);
     addWoodenChair(rawInt, tX - 0.78, baseY, tZ + 0.45, Math.PI * 0.5);
     addWoodenChair(rawInt, tX + 0.78, baseY, tZ, -Math.PI * 0.5);
@@ -4580,6 +4771,7 @@ export function createLandmarkSystem(texLib, scene) {
       ingot.position.set(-innerW * 0.5 + 0.55, baseY + 0.93, -0.8 + ii * 0.26);
       rawInt.add(ingot);
     }
+    addSteamingDish(rawInt, -innerW * 0.5 + 0.55, baseY + 0.88, 0.42, 1.0, 0.4);
     intCols.push(addBoxCollider([], spec, -innerW * 0.5 + 0.55, -0.4, 0.52, 1.25, sc, { isInterior: true }));
 
     addBrassLantern(rawInt, 0, baseY + h - 0.55, 0.3, 1.05, true);
@@ -4629,6 +4821,22 @@ export function createLandmarkSystem(texLib, scene) {
     hay.position.set(1.2, baseY + 0.4, 0.2);
     rawInt.add(hay);
     intCols.push(addBoxCollider([], spec, 1.2, 0.2, 0.58, 0.52, sc, { isInterior: true }));
+
+    // Front-right Warehouse Provision Table + 1 Hot Steaming Dish
+    const wtX = 1.28;
+    const wtZ = 1.18;
+    const wTop = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(0.88, 0.06, 0.72), 0.88, 0.06, 0.72, 1.5), interiorTimberMat);
+    wTop.position.set(wtX, baseY + 0.75, wtZ);
+    rawInt.add(wTop);
+    for (const lx of [-0.36, 0.36]) {
+      for (const lz of [-0.28, 0.28]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.06), interiorDarkWoodMat);
+        leg.position.set(wtX + lx, baseY + 0.36, wtZ + lz);
+        rawInt.add(leg);
+      }
+    }
+    addSteamingDish(rawInt, wtX, baseY + 0.78, wtZ, 1.0, -0.4);
+    intCols.push(addBoxCollider([], spec, wtX, wtZ, 0.48, 0.40, sc, { isInterior: true }));
 
     addBrassLantern(rawInt, 0, baseY + h - 0.55, 0.2, 1.0, true);
 
@@ -4834,6 +5042,10 @@ export function createLandmarkSystem(texLib, scene) {
     }
     addBrassLantern(rawInt, tX, baseY + 0.84, tZ - 1.0, 1.05);
     addBrassLantern(rawInt, tX, baseY + 0.84, tZ + 1.0, 1.05);
+    addSteamingDish(rawInt, tX - 0.36, baseY + 0.845, tZ - 1.38, 1.05, 0.4);
+    addSteamingDish(rawInt, tX + 0.36, baseY + 0.845, tZ - 0.25, 1.05, -0.9);
+    addSteamingDish(rawInt, tX - 0.36, baseY + 0.845, tZ + 0.32, 1.05, 1.7);
+    addSteamingDish(rawInt, tX + 0.36, baseY + 0.845, tZ + 1.42, 1.05, -2.5);
     for (const cz of [-1.2, 0.0, 1.2]) {
       addWoodenChair(rawInt, tX - 1.05, baseY, tZ + cz, Math.PI * 0.5);
       addWoodenChair(rawInt, tX + 1.05, baseY, tZ + cz, -Math.PI * 0.5);
@@ -4952,6 +5164,31 @@ export function createLandmarkSystem(texLib, scene) {
     addBrassLantern(rawInt, innerW * 0.5 - 2.35, baseY + 0.78, 1.4, 0.95);
     addWoodenChair(rawInt, innerW * 0.5 - 3.25, baseY, 1.4, Math.PI * 0.5);
     intCols.push(addBoxCollider([], spec, innerW * 0.5 - 2.35, 1.4, 0.65, 1.1, sc, { isInterior: true }));
+
+    // Left-Center Dining Banquet Hall Table + 4 Chairs + Dual Lanterns + 4 Steaming Dishes
+    const mtX = -2.85;
+    const mtZ = 1.6;
+    const mTable = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(1.45, 0.08, 3.40), 1.45, 0.08, 3.40, 2.0), interiorTimberMat);
+    mTable.position.set(mtX, baseY + 0.80, mtZ);
+    rawInt.add(mTable);
+    for (const lx of [-0.54, 0.54]) {
+      for (const lz of [-1.42, 0, 1.42]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.78, 0.09), interiorDarkWoodMat);
+        leg.position.set(mtX + lx, baseY + 0.39, mtZ + lz);
+        rawInt.add(leg);
+      }
+    }
+    addBrassLantern(rawInt, mtX, baseY + 0.84, mtZ - 0.85, 1.05);
+    addBrassLantern(rawInt, mtX, baseY + 0.84, mtZ + 0.85, 1.05);
+    addSteamingDish(rawInt, mtX - 0.34, baseY + 0.84, mtZ - 1.15, 1.05, 0.4);
+    addSteamingDish(rawInt, mtX + 0.34, baseY + 0.84, mtZ - 0.32, 1.05, -0.9);
+    addSteamingDish(rawInt, mtX - 0.34, baseY + 0.84, mtZ + 0.32, 1.05, 1.7);
+    addSteamingDish(rawInt, mtX + 0.34, baseY + 0.84, mtZ + 1.15, 1.05, -2.5);
+    for (const cz of [-1.05, 1.05]) {
+      addWoodenChair(rawInt, mtX - 0.95, baseY, mtZ + cz, Math.PI * 0.5);
+      addWoodenChair(rawInt, mtX + 0.95, baseY, mtZ + cz, -Math.PI * 0.5);
+    }
+    intCols.push(addBoxCollider([], spec, mtX, mtZ, 1.00, 1.85, sc, { isInterior: true }));
 
     // Twin Grand Brass Chandeliers
     addBrassChandelier(rawInt, -2.4, baseY + h + 0.35, 1.2, 1.1, roofH * 0.7, 8);
@@ -5136,6 +5373,17 @@ export function createLandmarkSystem(texLib, scene) {
     }
     for (const lz of [-2.4, 0.0, 2.4]) {
       addBrassLantern(rawInt, ftX, baseY + 0.90, ftZ + lz, 1.15);
+    }
+    const castleDishes = [
+      [-0.48, -3.10, 0.3],
+      [0.48, -1.35, -1.1],
+      [-0.48, -0.55, 2.1],
+      [0.48, 0.85, -0.4],
+      [-0.48, 1.55, 1.2],
+      [0.48, 3.15, -2.6]
+    ];
+    for (const [dx, dz, dyaw] of castleDishes) {
+      addSteamingDish(rawInt, ftX + dx, baseY + 0.90, ftZ + dz, 1.15, dyaw);
     }
     intCols.push(addBoxCollider([], spec, ftX, ftZ, 1.55, 4.05, sc, { isInterior: true }));
 
@@ -5329,11 +5577,45 @@ export function createLandmarkSystem(texLib, scene) {
       rawInt.add(handle);
     }
     intCols.push(addBoxCollider([], b.spec, 9.6, -0.4, 1.2, 3.2, 1.0, { isInterior: true }));
+
+    // 6. Front-Left Crew Ration Dining Table & Stools (eat meal here to regain stamina)
+    const rtX = -5.2;
+    const rtZ = 2.6;
+    const rtTop = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(1.28, 0.08, 1.95), 1.28, 0.08, 1.95, 1.8), outpostMat);
+    rtTop.position.set(rtX, baseY + 0.80, rtZ);
+    rtTop.castShadow = true;
+    rawInt.add(rtTop);
+    for (const lx of [-0.50, 0.50]) {
+      for (const lz of [-0.78, 0.78]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.78, 0.08), outpostTrimMat);
+        leg.position.set(rtX + lx, baseY + 0.39, rtZ + lz);
+        rawInt.add(leg);
+      }
+    }
+    for (const sz of [-0.45, 0.45]) {
+      const tray = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.30), outpostAccentTealMat);
+      tray.position.set(rtX + 0.22, baseY + 0.86, rtZ + sz);
+      rawInt.add(tray);
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.14), outpostAccentAmberMat);
+      pack.position.set(rtX + 0.20, baseY + 0.90, rtZ + sz);
+      rawInt.add(pack);
+      addSteamingDish(rawInt, rtX - 0.24, baseY + 0.84, rtZ + sz, 0.95, sz > 0 ? 0.8 : -0.6);
+      const stoolStem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.20, 0.48, 8), outpostTrimMat);
+      stoolStem.position.set(rtX + 0.88, baseY + 0.24, rtZ + sz);
+      rawInt.add(stoolStem);
+      const stoolTop = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.06, 10), outpostAccentTealMat);
+      stoolTop.position.set(rtX + 0.88, baseY + 0.50, rtZ + sz);
+      rawInt.add(stoolTop);
+    }
+    intCols.push(addBoxCollider([], b.spec, rtX, rtZ, 0.78, 1.08, 1.0, { isInterior: true }));
   }
 
   function ensureBuildingInterior(b, cell) {
     if (b.interiorBuilt) return;
     b.interiorBuilt = true;
+    if (!b.id) {
+      b.id = (b.door && b.door.id) || `${b.kind}_${Math.round(b.spec.x)}_${Math.round(b.spec.z)}`;
+    }
     const rawInt = new THREE.Group();
     const baseY = b.baseWorldY !== undefined ? b.baseWorldY : (b.gy - 0.35);
     rawInt.position.set(b.spec.x, baseY, b.spec.z);
@@ -5341,6 +5623,8 @@ export function createLandmarkSystem(texLib, scene) {
     rawInt.scale.setScalar(b.sc);
 
     const intCols = [];
+    b.interiorDishes = [];
+    _curBuildBuilding = b;
     if (b.kind === 'church') buildChurchInterior(b, rawInt, intCols);
     else if (b.kind === 'manor') buildManorInterior(b, rawInt, intCols);
     else if (b.kind === 'mansion') buildMansionInterior(b, rawInt, intCols);
@@ -5351,6 +5635,7 @@ export function createLandmarkSystem(texLib, scene) {
     else if (b.kind === 'storehouse') buildStorehouseInterior(b, rawInt, intCols);
     else if (b.kind === 'outpost') buildOutpostInterior(b, rawInt, intCols);
     else buildBarnInterior(b, rawInt, intCols);
+    _curBuildBuilding = null;
 
     const batched = batchStaticCellGroup(rawInt, b.interiorDisposables);
     b.interiorGroup = batched;
@@ -5371,6 +5656,7 @@ export function createLandmarkSystem(texLib, scene) {
     }
     b.interiorDisposables = [];
     b.interiorLights = [];
+    b.interiorDishes = [];
     if (b.interiorColliders.length > 0) {
       const colSet = new Set(b.interiorColliders);
       cell.colliders = cell.colliders.filter((c) => !colSet.has(c));
@@ -5434,7 +5720,10 @@ export function createLandmarkSystem(texLib, scene) {
     update(centerX, centerZ, 0.016);
   }
 
-  function update(centerX, centerZ, dt = 0.016, centerY = null) {
+  function update(centerX, centerZ, dt = 0.016, centerY = null, gameHours = null) {
+    if (typeof gameHours === 'number' && Number.isFinite(gameHours)) {
+      latestGameHours = gameHours;
+    }
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
     if (pcx !== lastLmPcx || pcz !== lastLmPcz) {
@@ -5498,6 +5787,16 @@ export function createLandmarkSystem(texLib, scene) {
         }
 
         ensureBuildingInterior(b, cell);
+        if (b.interiorDishes && b.interiorDishes.length > 0) {
+          for (let di = 0; di < b.interiorDishes.length; di++) {
+            const dish = b.interiorDishes[di];
+            const readyAt = dishCooldownById.get(dish.id) || 0;
+            const ready = latestGameHours >= readyAt;
+            if (dish.foodGroup && dish.foodGroup.visible !== ready) {
+              dish.foodGroup.visible = ready;
+            }
+          }
+        }
         const dist = Math.hypot(b.spec.x - centerX, b.spec.z - centerZ);
         if (dist < activeDist) {
           activeDist = dist;
@@ -5529,6 +5828,19 @@ export function createLandmarkSystem(texLib, scene) {
     }
   }
 
+  function getNearbyDoors(x, y, z, outList, maxDist = 2.55) {
+    outList.length = 0;
+    for (const cell of activeCells.values()) {
+      for (const d of cell.doors) {
+        const dist = Math.hypot(d.worldX - x, d.worldZ - z);
+        if (dist < maxDist && Math.abs(d.worldY - y) < 3.0) {
+          outList.push(d);
+        }
+      }
+    }
+    return outList;
+  }
+
   function getNearestDoor(x, y, z, maxDist = 2.55) {
     let best = null;
     let bestD = maxDist;
@@ -5549,6 +5861,192 @@ export function createLandmarkSystem(texLib, scene) {
     if (!door) return null;
     door.isOpen = !door.isOpen;
     return door;
+  }
+
+  function localToWorldXZ(b, lx, lz) {
+    return {
+      x: b.spec.x + (lx * b.cosY + lz * b.sinY) * b.sc,
+      z: b.spec.z + (-lx * b.sinY + lz * b.cosY) * b.sc
+    };
+  }
+
+  function getNearestOutpostConsole(x, y, z, maxDist = 3.85) {
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        if (b.kind !== 'outpost' || !b.interiorBuilt) continue;
+        if (Math.abs(y - b.floorWorldY) > 2.6) continue;
+        const dx = x - b.spec.x;
+        const dz = z - b.spec.z;
+        const lx = (dx * b.cosY - dz * b.sinY) / b.sc;
+        const lz = (dx * b.sinY + dz * b.cosY) / b.sc;
+        const d = Math.hypot(lx - 0.0, lz - 0.2);
+        if (d <= maxDist) {
+          const cw = localToWorldXZ(b, 0.0, 0.2);
+          const bw = localToWorldXZ(b, 0.0, 4.5);
+          return {
+            worldX: cw.x,
+            worldY: b.floorWorldY,
+            worldZ: cw.z,
+            bayX: bw.x,
+            bayY: b.floorWorldY,
+            bayZ: bw.z,
+            bayYaw: b.spec.yaw,
+            label: 'Center Console'
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  const TABLE_SPECS_BY_KIND = {
+    outpost: [{ x: -5.2, z: 2.6, hx: 0.68, hz: 1.0, label: 'Ration Table' }],
+    church: [{ x: 2.32, z: 5.05, hx: 0.50, hz: 0.42, label: 'Parish Table' }],
+    weathered_barn: [{ x: 2.05, z: 2.95, hx: 0.50, hz: 0.42, label: 'Barn Table' }],
+    turf_cottage: [{ x: 0.85, z: 0.85, hx: 0.65, hz: 1.05, label: 'Dining Table' }],
+    nordic_house: [{ x: 1.1, z: 0.9, hx: 0.65, hz: 1.1, label: 'Dining Table' }],
+    manor: [{ x: 0.65, z: 1.2, hx: 0.85, hz: 2.15, label: 'Banquet Table' }],
+    mansion: [{ x: -2.85, z: 1.6, hx: 0.80, hz: 1.80, label: 'Banquet Table' }],
+    smithy: [{ x: -2.21, z: 0.42, hx: 0.52, hz: 0.55, label: 'Smithy Bench' }],
+    storehouse: [{ x: 1.28, z: 1.18, hx: 0.48, hz: 0.40, label: 'Warehouse Table' }],
+    castle: [{ x: 2.4, z: 1.4, hx: 1.1, hz: 3.95, label: 'Banquet Table' }]
+  };
+
+  function consumeDish(dishId, cooldownHours = 4.0) {
+    if (!dishId) return false;
+    const readyAt = latestGameHours + cooldownHours;
+    dishCooldownById.set(dishId, readyAt);
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        if (!b.interiorBuilt || !b.interiorDishes) continue;
+        for (const dish of b.interiorDishes) {
+          if (dish.id === dishId) {
+            if (dish.foodGroup) dish.foodGroup.visible = false;
+            return true;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function getNearbyTableActions(x, y, z, outList, maxEdgeDist = 1.65) {
+    outList.length = 0;
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        if (!b.interiorBuilt) continue;
+        const specs = TABLE_SPECS_BY_KIND[b.kind];
+        if (!specs) continue;
+        if (Math.abs(y - b.floorWorldY) > 2.6) continue;
+        const dx = x - b.spec.x;
+        const dz = z - b.spec.z;
+        const lx = (dx * b.cosY - dz * b.sinY) / b.sc;
+        const lz = (dx * b.sinY + dz * b.cosY) / b.sc;
+        for (const t of specs) {
+          const ex = Math.max(0, Math.abs(lx - t.x) - t.hx);
+          const ez = Math.max(0, Math.abs(lz - t.z) - t.hz);
+          if (Math.hypot(ex, ez) <= maxEdgeDist) {
+            const tw = localToWorldXZ(b, t.x, t.z);
+            const dishes = b.interiorDishes || [];
+            let availableCount = 0;
+            let minRemHours = Infinity;
+            for (const dish of dishes) {
+              const readyAt = dishCooldownById.get(dish.id) || 0;
+              if (latestGameHours >= readyAt) {
+                availableCount++;
+              } else {
+                minRemHours = Math.min(minRemHours, readyAt - latestGameHours);
+              }
+            }
+            const totalDishes = dishes.length;
+            if (availableCount > 0) {
+              for (const dish of dishes) {
+                const readyAt = dishCooldownById.get(dish.id) || 0;
+                if (latestGameHours >= readyAt) {
+                  outList.push({
+                    worldX: dish.worldX,
+                    worldY: dish.worldY !== undefined ? dish.worldY : b.floorWorldY,
+                    worldZ: dish.worldZ,
+                    kind: b.kind,
+                    label: t.label,
+                    dishId: dish.id,
+                    availableDishes: availableCount,
+                    totalDishes,
+                    regenRemainingHours: 0
+                  });
+                }
+              }
+            } else {
+              outList.push({
+                worldX: tw.x,
+                worldY: b.floorWorldY,
+                worldZ: tw.z,
+                kind: b.kind,
+                label: t.label,
+                dishId: null,
+                availableDishes: 0,
+                totalDishes,
+                regenRemainingHours: Number.isFinite(minRemHours) ? Math.max(0, minRemHours) : 0
+              });
+            }
+          }
+        }
+      }
+    }
+    return outList;
+  }
+
+  function getNearestTable(x, y, z, maxEdgeDist = 1.65) {
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        if (!b.interiorBuilt) continue;
+        const specs = TABLE_SPECS_BY_KIND[b.kind];
+        if (!specs) continue;
+        if (Math.abs(y - b.floorWorldY) > 2.6) continue;
+        const dx = x - b.spec.x;
+        const dz = z - b.spec.z;
+        const lx = (dx * b.cosY - dz * b.sinY) / b.sc;
+        const lz = (dx * b.sinY + dz * b.cosY) / b.sc;
+        for (const t of specs) {
+          const ex = Math.max(0, Math.abs(lx - t.x) - t.hx);
+          const ez = Math.max(0, Math.abs(lz - t.z) - t.hz);
+          if (Math.hypot(ex, ez) <= maxEdgeDist) {
+            const tw = localToWorldXZ(b, t.x, t.z);
+            const dishes = b.interiorDishes || [];
+            let bestDish = null;
+            let bestDishDist = Infinity;
+            let availableCount = 0;
+            let minRemHours = Infinity;
+            for (const dish of dishes) {
+              const readyAt = dishCooldownById.get(dish.id) || 0;
+              if (latestGameHours >= readyAt) {
+                availableCount++;
+                const dd = Math.hypot(dish.worldX - x, dish.worldZ - z);
+                if (dd < bestDishDist) {
+                  bestDishDist = dd;
+                  bestDish = dish;
+                }
+              } else {
+                minRemHours = Math.min(minRemHours, readyAt - latestGameHours);
+              }
+            }
+            const totalDishes = dishes.length;
+            return {
+              worldX: bestDish ? bestDish.worldX : tw.x,
+              worldY: b.floorWorldY,
+              worldZ: bestDish ? bestDish.worldZ : tw.z,
+              kind: b.kind,
+              label: t.label,
+              dishId: bestDish ? bestDish.id : null,
+              availableDishes: availableCount,
+              totalDishes,
+              regenRemainingHours: availableCount > 0 ? 0 : (Number.isFinite(minRemHours) ? Math.max(0, minRemHours) : 0)
+            };
+          }
+        }
+      }
+    }
+    return null;
   }
 
   function getFloorHeightAt(x, z, y) {
@@ -5928,6 +6426,89 @@ export function createLandmarkSystem(texLib, scene) {
     return _shelterTmp;
   }
 
+  /** Push world XZ point strictly outside every building footprint (houses, outpost, castle) so airborne entities cannot pass through open doors or walls. */
+  function clampPointOutsideBuilding(b, px, pz, margin) {
+    const dx = px - b.spec.x;
+    const dz = pz - b.spec.z;
+    const lx = dx * b.cosY - dz * b.sinY;
+    const lz = dx * b.sinY + dz * b.cosY;
+
+    if (b.kind === 'outpost') {
+      const rPad = 17.4 * b.sc + margin;
+      const dist = Math.hypot(lx, lz);
+      if (dist < rPad) {
+        const ang = dist > 1e-4 ? Math.atan2(lz, lx) : 0;
+        const nx = Math.cos(ang) * rPad;
+        const nz = Math.sin(ang) * rPad;
+        return {
+          pushed: true,
+          x: b.spec.x + nx * b.cosY + nz * b.sinY,
+          z: b.spec.z - nx * b.sinY + nz * b.cosY
+        };
+      }
+      const aw = 2.75 * b.sc + margin;
+      const alMin = 16.5 * b.sc;
+      const alMax = 20.0 * b.sc + margin;
+      if (Math.abs(lx) < aw && lz >= alMin && lz < alMax) {
+        const pushX = (lx >= 0 ? 1 : -1) * aw;
+        return {
+          pushed: true,
+          x: b.spec.x + pushX * b.cosY + lz * b.sinY,
+          z: b.spec.z - pushX * b.sinY + lz * b.cosY
+        };
+      }
+      return null;
+    }
+
+    const hw = b.kind === 'castle' ? 21.8 * b.sc + margin : (b.w * 0.5 + 0.35) * b.sc + margin;
+    const hl = b.kind === 'castle' ? 22.6 * b.sc + margin : (b.len * 0.5 + 0.35) * b.sc + margin;
+    if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+      const penX = hw - Math.abs(lx);
+      const penZ = hl - Math.abs(lz);
+      let nlx = lx;
+      let nlz = lz;
+      if (penX < penZ) {
+        nlx = (lx >= 0 ? 1 : -1) * hw;
+      } else {
+        nlz = (lz >= 0 ? 1 : -1) * hl;
+      }
+      return {
+        pushed: true,
+        x: b.spec.x + nlx * b.cosY + nlz * b.sinY,
+        z: b.spec.z - nlx * b.sinY + nlz * b.cosY
+      };
+    }
+    return null;
+  }
+
+  function pushOutsideBuildings(pos, margin = 1.05) {
+    let anyPushed = false;
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        const range = (b.kind === 'castle' ? 32.0 : Math.max(b.w, b.len)) * b.sc + margin + 4.0;
+        if (Math.hypot(b.spec.x - pos.x, b.spec.z - pos.z) > range) continue;
+        const res = clampPointOutsideBuilding(b, pos.x, pos.z, margin);
+        if (res && res.pushed) {
+          pos.x = res.x;
+          pos.z = res.z;
+          anyPushed = true;
+        }
+      }
+    }
+    return anyPushed;
+  }
+
+  function isInsideOrNearBuilding(x, z, margin = 1.05) {
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        const range = (b.kind === 'castle' ? 32.0 : Math.max(b.w, b.len)) * b.sc + margin + 4.0;
+        if (Math.hypot(b.spec.x - x, b.spec.z - z) > range) continue;
+        if (clampPointOutsideBuilding(b, x, z, margin)) return true;
+      }
+    }
+    return false;
+  }
+
   function finishPrewarm() {
     if (prewarmGroup.parent) {
       scene.remove(prewarmGroup);
@@ -5940,9 +6521,16 @@ export function createLandmarkSystem(texLib, scene) {
     rebuildAll,
     getCollidersNear,
     getNearestDoor,
+    getNearbyDoors,
     toggleNearestDoor,
+    getNearestOutpostConsole,
+    getNearestTable,
+    getNearbyTableActions,
+    consumeDish,
     getFloorHeightAt,
     getNearestShelterBox,
+    pushOutsideBuildings,
+    isInsideOrNearBuilding,
     clampCameraPos,
     finishPrewarm
   };

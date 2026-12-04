@@ -25,6 +25,7 @@ import {
   getTrunkWaterYAt,
   getTrunkHalfW,
   getTrunkCenterOverburden,
+  sampleCaveState,
   sampleLake,
   sampleWorld,
   evalSingleLake,
@@ -947,6 +948,7 @@ function buildRiverGeometry(pts) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
+  geo.userData.riverMeta = { samples, spanWaterY };
   return geo;
 }
 
@@ -2581,9 +2583,12 @@ export function createWaterSystem(texLib, scene) {
     const group = new THREE.Group();
     const disposables = [];
     const cellWaterfalls = [];
+    let riverMeta = null;
+    const cellHotSprings = [];
 
     if (f.riverPts && f.riverPts.length >= 2) {
       const riverGeo = buildRiverGeometry(f.riverPts);
+      riverMeta = riverGeo.userData.riverMeta || null;
       const riverMesh = new THREE.Mesh(riverGeo, riverMat);
       riverMesh.renderOrder = 2;
       group.add(riverMesh);
@@ -2624,6 +2629,7 @@ export function createWaterSystem(texLib, scene) {
         poolMesh.renderOrder = 3;
         group.add(poolMesh);
         disposables.push(poolGeo);
+        cellHotSprings.push({ x: hs.x, z: hs.z, radius: hs.radius * 1.05, y: gy + 0.92 });
 
         for (let k = 0; k < 8; k++) {
           const ang = (k / 8) * Math.PI * 2;
@@ -2689,7 +2695,7 @@ export function createWaterSystem(texLib, scene) {
     }
 
     root.add(group);
-    return { key: `${cx},${cz}`, group, disposables, cellWaterfalls };
+    return { key: `${cx},${cz}`, group, disposables, cellWaterfalls, riverMeta, cellHotSprings };
   }
 
   let lastWaterPcx = 1e9;
@@ -2886,6 +2892,71 @@ export function createWaterSystem(texLib, scene) {
     }
   }
 
+  const _caveW = { inCave: false, waterY: -1e6 };
+  const _lakeW = { lake: null, shoreMeters: -9999, bedDepth: 0, waterY: 16, shoreGrade: 60, isletBoost: 0 };
+
+  function getWaterSurfaceYAt(x, z, curY = 0) {
+    const cave = sampleCaveState(x, curY, z, _caveW);
+    if (cave.inCave) {
+      return cave.waterY;
+    }
+
+    let bestWaterY = -1e6;
+
+    sampleLake(x, z, _lakeW);
+    if (_lakeW.lake && _lakeW.shoreMeters > 0.0 && _lakeW.bedDepth > 0.02) {
+      bestWaterY = Math.max(bestWaterY, _lakeW.waterY);
+    }
+
+    const inLakeFade = !!(_lakeW.lake && _lakeW.shoreMeters > -1.0);
+    if (!inLakeFade) {
+      const tBand = Math.round(x / TRUNK_SPACING);
+      const rx = getTrunkRiverX(z, tBand);
+      const rawDx = x - rx;
+      if (Math.abs(rawDx) < 160.0) {
+        const dxdz = (getTrunkRiverX(z + 4.0, tBand) - getTrunkRiverX(z - 4.0, tBand)) * 0.125;
+        const perpD = Math.abs(rawDx / Math.hypot(1.0, dxdz));
+        const rc = getNearestRiverCaveForBand(tBand, z);
+        const dIn = rc ? evalRiverCaveIntoDist(rc, rx, z) : -999.0;
+        const halfW = mix(getTrunkHalfW(z, tBand) * 1.43, 9.4, smoothstep(-20.0, -1.0, dIn));
+        if (perpD <= halfW) {
+          bestWaterY = Math.max(bestWaterY, getTrunkWaterYAt(rx, z));
+        }
+      }
+
+      for (const cell of activeCells.values()) {
+        if (!cell.riverMeta) continue;
+        const { samples, spanWaterY } = cell.riverMeta;
+        for (let i = 0; i < samples.length - 1; i++) {
+          const a = samples[i];
+          const b = samples[i + 1];
+          const vx = b.x - a.x;
+          const vz = b.z - a.z;
+          const segL2 = vx * vx + vz * vz;
+          if (segL2 < 1e-4) continue;
+          const t = clamp(((x - a.x) * vx + (z - a.z) * vz) / segL2, 0.0, 1.0);
+          const px = a.x + vx * t;
+          const pz = a.z + vz * t;
+          const hw = mix(a.hw, b.hw, t);
+          if (Math.hypot(x - px, z - pz) <= hw) {
+            bestWaterY = Math.max(bestWaterY, mix(spanWaterY[i], spanWaterY[i + 1], t));
+          }
+        }
+      }
+    }
+
+    for (const cell of activeCells.values()) {
+      if (!cell.cellHotSprings) continue;
+      for (const hs of cell.cellHotSprings) {
+        if (Math.hypot(x - hs.x, z - hs.z) <= hs.radius) {
+          bestWaterY = Math.max(bestWaterY, hs.y);
+        }
+      }
+    }
+
+    return bestWaterY;
+  }
+
   return {
     update,
     rebuildAll,
@@ -2893,6 +2964,7 @@ export function createWaterSystem(texLib, scene) {
     getBestVisibleLake,
     setReflMaxDist,
     updateLakeUniforms,
+    getWaterSurfaceYAt,
     getActiveLakeCount: () => activeLakes.size,
     getWaterfallPositions: () => waterfallPositions
   };

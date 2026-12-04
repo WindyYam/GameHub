@@ -1718,6 +1718,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
 
   const state = {
     timeOfDay: 13.4,
+    totalGameHours: 13.4,
     timeSpeed: 60.0, // Default: 1 real second = 1 game minute (60 game seconds / real second!)
     weather: 'overcast',
     autoWeather: true,
@@ -1761,7 +1762,11 @@ export function createEnvironmentController(scene, renderer, skyDome) {
   const _cB = new THREE.Color();
 
   function setTimeOfDay(hours) {
-    state.timeOfDay = ((hours % 24) + 24) % 24;
+    const nextMod = ((hours % 24) + 24) % 24;
+    let delta = nextMod - state.timeOfDay;
+    if (delta < -12) delta += 24;
+    state.totalGameHours = Math.max(0, state.totalGameHours + delta);
+    state.timeOfDay = nextMod;
   }
 
   function setWeather(presetName) {
@@ -1818,7 +1823,9 @@ export function createEnvironmentController(scene, renderer, skyDome) {
 
     if (state.timeSpeed > 0) {
       // Exact real-to-game time scaling: timeSpeed = 60 -> 60 game seconds (1 game minute) per 1 real second!
-      state.timeOfDay = (state.timeOfDay + (dt * state.timeSpeed) / 3600.0) % 24.0;
+      const dHours = (dt * state.timeSpeed) / 3600.0;
+      state.totalGameHours += dHours;
+      state.timeOfDay = (state.timeOfDay + dHours) % 24.0;
     }
 
     if (state.autoWeather) {

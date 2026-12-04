@@ -21,6 +21,8 @@ MODULE_ORDER = [
     'character.js',
     'motorcycle.js',
     'audio.js',
+    'enemies.js',
+    'survival.js',
     'main.js',
 ]
 
@@ -148,11 +150,33 @@ def build():
         <span>LIFESTRANDING // ICELANDIC SECTOR</span>
       </div>
       <div class="telemetry" id="telemetry">SEED: ICELAND-01 · 13:24 · OVERCAST MIST · 0m, 0m</div>
+      <div class="survival-vitals" id="survival-vitals">
+        <div class="stamina-row">
+          <span class="vital-label">STAMINA</span>
+          <div class="stamina-track"><div class="stamina-fill" id="stamina-fill"></div></div>
+          <span class="vital-num" id="stamina-val">100%</span>
+        </div>
+        <div class="stamina-row">
+          <span class="vital-label">PLASMA</span>
+          <div class="stamina-track"><div class="plasma-fill" id="plasma-fill"></div></div>
+          <span class="vital-num" id="plasma-val">100%</span>
+        </div>
+        <div class="stamina-row hidden" id="bike-vitals-row">
+          <span class="vital-label">BIKE</span>
+          <div class="stamina-track"><div class="plasma-fill" id="bike-energy-fill"></div></div>
+          <span class="vital-num" id="bike-energy-val">100%</span>
+        </div>
+        <div class="vital-badges">
+          <span class="vital-pill" id="env-temp-pill">8°C</span>
+          <span class="vital-pill" id="wetness-pill">DRY</span>
+          <span class="vital-pill" id="shelter-pill">EXPOSED</span>
+          <span class="vital-pill hidden" id="fire-pill">FIRE</span>
+        </div>
+      </div>
     </div>
 
     <div class="hud-top-right">
       <div class="toolbar">
-        <button id="btn-print-bike" type="button">3D Print Bike (B)</button>
         <button id="btn-env" type="button">Env Controls</button>
         <button id="btn-quality" type="button">Quality</button>
         <button id="btn-audio" type="button">Audio: Off</button>
@@ -259,14 +283,53 @@ def build():
       <div class="bike-banner-sub" id="bike-banner-sub"></div>
     </div>
 
+    <div id="crosshair" aria-hidden="true">
+      <div class="ch-ring"></div>
+      <div class="ch-dot"></div>
+      <span class="ch-tick ch-t"></span>
+      <span class="ch-tick ch-b"></span>
+      <span class="ch-tick ch-l"></span>
+      <span class="ch-tick ch-r"></span>
+      <div class="ch-label hidden" id="ch-label">IGNITE</div>
+    </div>
+
+    <div id="cold-vignette" aria-hidden="true"></div>
+    <div id="survival-toast" class="hidden" role="status"></div>
+    <div id="bike-energy-tag" class="hidden" aria-hidden="true">100%</div>
+
+    <div id="survival-bar">
+      <button id="slot-wood" class="surv-slot" type="button" title="Hold Wood (1)">
+        <span class="slot-key">1</span> Wood <b id="count-wood">0</b>
+      </button>
+      <button id="slot-grass" class="surv-slot" type="button" title="Hold Grass (2)">
+        <span class="slot-key">2</span> Grass <b id="count-grass">0</b>
+      </button>
+      <button id="btn-action" class="surv-btn" type="button" title="Action: Gather / Open Door / Eat / Console / Bike (E)">[E] Action</button>
+      <button id="btn-place" class="surv-btn" type="button" title="Place Held Item (F)">[F] Place</button>
+      <button id="btn-tent" class="surv-btn" type="button" title="Print Outdoor Expedition Tent [1 Charge] (T)">[T] Tent <b id="count-tent">1</b></button>
+      <button id="btn-sit" class="surv-btn" type="button" title="Sit on Ground for +50% Fire Warmth (X)">[X] Sit</button>
+      <button id="btn-aim" class="surv-btn" type="button" title="Toggle Aim (C / RMB)">[C] Aim</button>
+      <button id="btn-shoot" class="surv-btn surv-btn-plasma" type="button" title="Shoot Mechanic Arm Plasma (LMB / V)">[V] Plasma</button>
+    </div>
+
+    <div id="death-overlay" class="hidden" role="alertdialog" aria-modal="true">
+      <div class="death-card">
+        <div class="death-kicker">BRIDGES VITAL TELEMETRY // SIGNAL LOST</div>
+        <div class="death-title">EXPEDITION TERMINATED</div>
+        <div class="death-reason" id="death-reason">Hypothermia &amp; Stamina Collapse</div>
+        <button id="btn-respawn" class="start-btn" type="button">Respawn at Base (R)</button>
+      </div>
+    </div>
+
     <button id="door-prompt" class="hidden" type="button"></button>
 
     <div class="hud-bottom-left" id="hud-key-hints">
       <div class="key-chip"><b>WASD</b> Walk</div>
       <div class="key-chip"><b>Shift</b> Sprint</div>
       <div class="key-chip"><b>Space</b> Jump</div>
-      <div class="key-chip"><b>B</b> 3D Print Bike</div>
-      <div class="key-chip"><b>E</b> Ride Bike</div>
+      <div class="key-chip"><b>E</b> Action (Gather/Door/Eat/Console/Bike)</div>
+      <div class="key-chip"><b>T</b> Print Tent</div>
+      <div class="key-chip"><b>X</b> Sit (Boost Fire)</div>
       <div class="key-chip"><b>Q</b> Odradek Scan</div>
       <div class="key-chip"><b>Click / Mouse</b> Look</div>
       <div class="key-chip"><b>Scroll</b> Zoom</div>
@@ -289,7 +352,11 @@ def build():
       <div class="joy-knob" id="joy-knob"></div>
     </div>
     <div class="mobile-actions">
-      <button id="btn-m-bike" class="mobile-btn" type="button">Print</button>
+      <button id="btn-m-action" class="mobile-btn" type="button">Action</button>
+      <button id="btn-m-tent" class="mobile-btn" type="button">Tent</button>
+      <button id="btn-m-sit" class="mobile-btn" type="button">Sit</button>
+      <button id="btn-m-place" class="mobile-btn" type="button">Place</button>
+      <button id="btn-m-shoot" class="mobile-btn" type="button">Plasma</button>
       <button id="btn-m-scan" class="mobile-btn" type="button">Scan</button>
       <button id="btn-m-sprint" class="mobile-btn" type="button">Sprint</button>
       <button id="btn-m-jump" class="mobile-btn mobile-btn-lg" type="button">Jump</button>

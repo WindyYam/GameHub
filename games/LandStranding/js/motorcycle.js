@@ -949,6 +949,9 @@ export function createMotorcycleSystem(scene, audioSys) {
     wasGrounded: true,
     boosting: false,
     braking: false,
+    energy: 100.0,
+    maxEnergy: 100.0,
+    recharging: false,
     surfaceType: 'moss',
     terrainPitch: 0,
     terrainPitchVel: 0,
@@ -1040,10 +1043,14 @@ export function createMotorcycleSystem(scene, audioSys) {
     }
   }
 
-  function sampleBikeSurfaceY(x, z, refY, nearbyRocks, outInfo = null) {
+  function sampleBikeSurfaceY(x, z, refY, nearbyRocks, outInfo = null, landmarkSystem = null) {
     sampleWorld(x, z, _wheelSample);
     const caveInfo = getRiverCaveState(x, z, refY);
     let baseY = caveInfo.inCave ? caveInfo.floorY : _wheelSample.height;
+    if (landmarkSystem && landmarkSystem.getFloorHeightAt) {
+      const bFloor = landmarkSystem.getFloorHeightAt(x, z, refY + 1.0);
+      if (bFloor !== null) baseY = Math.max(baseY, bFloor);
+    }
     const lakeSub = _wheelSample.lakeDepth || 0;
     if (lakeSub > 0.75) {
       baseY = Math.max(baseY, _wheelSample.lakeWaterY - 0.75);
@@ -1081,11 +1088,19 @@ export function createMotorcycleSystem(scene, audioSys) {
     return y;
   }
 
-  function alignToTerrainImmediate(x, z, yaw, refY = null) {
+  function alignToTerrainImmediate(x, z, yaw, refY = null, landmarkSystem = null) {
     sampleWorld(x, z, _tmpSample);
     const checkY = typeof refY === 'number' ? refY : _tmpSample.height;
     const caveInfo = sampleCaveState(x, checkY, z);
     let y = caveInfo.inCave ? caveInfo.floorY : _tmpSample.height;
+    let onBuildingFloor = false;
+    if (landmarkSystem && landmarkSystem.getFloorHeightAt) {
+      const bFloor = landmarkSystem.getFloorHeightAt(x, z, checkY + 1.0);
+      if (bFloor !== null && bFloor >= y) {
+        y = bFloor;
+        onBuildingFloor = true;
+      }
+    }
     const lakeSub = _tmpSample.lakeDepth || 0;
     if (lakeSub > 0.75) y = Math.max(y, _tmpSample.lakeWaterY - 0.75);
 
@@ -1104,7 +1119,7 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.terrainPitchVel = 0;
     state.terrainRoll = 0;
     getTerrainNormal(x, z, _groundNorm, 1.4);
-    if (caveInfo.inCave || lakeSub > 0.4) _groundNorm.set(0, 1, 0);
+    if (caveInfo.inCave || onBuildingFloor || lakeSub > 0.4) _groundNorm.set(0, 1, 0);
     _smoothNorm.copy(_groundNorm);
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
@@ -1114,7 +1129,7 @@ export function createMotorcycleSystem(scene, audioSys) {
     const ry = getTerrainHeight(x - fwdX * 0.82, z - fwdZ * 0.82);
     const ly = getTerrainHeight(x + rightX * 0.48, z + rightZ * 0.48);
     const rty = getTerrainHeight(x - rightX * 0.48, z - rightZ * 0.48);
-    if (!caveInfo.inCave && lakeSub <= 0.4) {
+    if (!caveInfo.inCave && !onBuildingFloor && lakeSub <= 0.4) {
       state.terrainPitch = clamp(-Math.atan2(fy - ry, 1.66), -0.58, 0.58);
       state.terrainRoll = clamp(Math.atan2(ly - rty, 0.96), -0.42, 0.42);
     }
@@ -1150,7 +1165,11 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.printProgress = 0;
     state.printAge = 0;
     state.riding = false;
+    state.energy = 100.0;
+    state.recharging = false;
     state.speed = 0;
+    state.energy = 100.0;
+    state.recharging = false;
     state.vel.set(0, 0, 0);
     root.visible = false;
     fxGroup.visible = false;
@@ -1162,21 +1181,31 @@ export function createMotorcycleSystem(scene, audioSys) {
     if (audioSys && audioSys.setBikeAudio) audioSys.setBikeAudio(false, 0, false);
   }
 
-  function startPrint(porter) {
+  function startPrint(porter, landmarkSystem = null, printSpot = null) {
     if (state.riding) return false;
 
     const pPos = porter.state.pos;
     const pYaw = porter.state.yaw;
-    const fwdX = Math.sin(pYaw);
-    const fwdZ = Math.cos(pYaw);
-    const rightX = -Math.cos(pYaw);
-    const rightZ = Math.sin(pYaw);
+    let spawnX;
+    let spawnZ;
+    let bikeYaw;
+    let refY;
 
-    const dist = 3.35;
-    const sideOff = 1.15;
-    const spawnX = pPos.x + fwdX * dist + rightX * sideOff;
-    const spawnZ = pPos.z + fwdZ * dist + rightZ * sideOff;
-    const bikeYaw = pYaw + Math.PI * 0.32;
+    if (printSpot) {
+      spawnX = printSpot.x;
+      spawnZ = printSpot.z;
+      bikeYaw = printSpot.yaw;
+      refY = typeof printSpot.y === 'number' ? printSpot.y : pPos.y;
+    } else {
+      const fwdX = Math.sin(pYaw);
+      const fwdZ = Math.cos(pYaw);
+      const rightX = -Math.cos(pYaw);
+      const rightZ = Math.sin(pYaw);
+      spawnX = pPos.x + fwdX * 3.35 + rightX * 1.15;
+      spawnZ = pPos.z + fwdZ * 3.35 + rightZ * 1.15;
+      bikeYaw = pYaw + Math.PI * 0.32;
+      refY = pPos.y;
+    }
 
     state.exists = true;
     state.printing = true;
@@ -1184,7 +1213,11 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.printAge = 0.0;
     state.completeFlash = 0.0;
     state.riding = false;
+    state.energy = 100.0;
+    state.recharging = false;
     state.speed = 0;
+    state.energy = 100.0;
+    state.recharging = false;
     state.vel.set(0, 0, 0);
     state.steerAngle = 0;
     state.rollAngle = 0;
@@ -1194,7 +1227,7 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.grounded = true;
     state.wasGrounded = true;
 
-    alignToTerrainImmediate(spawnX, spawnZ, bikeYaw, pPos.y);
+    alignToTerrainImmediate(spawnX, spawnZ, bikeYaw, refY, landmarkSystem);
     steerPivot.rotation.y = 0;
 
     for (let i = 0; i < printMeshes.length; i++) {
@@ -1537,23 +1570,39 @@ export function createMotorcycleSystem(scene, audioSys) {
   }
 
   function updateDriving(dt, input, terrainSystem, landmarkSystem) {
-    let throttle = -(input.analogY || 0);
-    if (input.forward) throttle += 1;
-    if (input.backward) throttle -= 1;
-    throttle = clamp(throttle, -1, 1);
+    let rawThrottle = -(input.analogY || 0);
+    if (input.forward) rawThrottle += 1;
+    if (input.backward) rawThrottle -= 1;
+    rawThrottle = clamp(rawThrottle, -1, 1);
+
+    const hasEnergy = state.energy > 0.05;
+    const throttle = hasEnergy ? rawThrottle : 0.0;
 
     let steerIn = -(input.analogX || 0);
     if (input.left) steerIn += 1;
     if (input.right) steerIn -= 1;
     steerIn = clamp(steerIn, -1, 1);
 
-    state.boosting = input.sprint && throttle > 0.25 && state.speed > 2.0;
+    state.boosting = hasEnergy && input.sprint && throttle > 0.25 && state.speed > 2.0;
+    state.recharging = false;
     const maxFwd = state.boosting ? 28.0 : 18.5;
     const maxRev = -5.8;
 
+    if (hasEnergy) {
+      let drainRate = 0.0;
+      if (Math.abs(throttle) > 0.05) {
+        drainRate = state.boosting ? 2.4 : 0.85;
+      } else if (Math.abs(state.speed) > 1.2) {
+        drainRate = 0.15;
+      }
+      if (drainRate > 0) {
+        state.energy = Math.max(0.0, state.energy - drainRate * dt);
+      }
+    }
+
     state.braking = false;
 
-    if (input.jump && state.grounded && Math.abs(state.speed) > 1.5 && throttle <= 0.1) {
+    if ((input.jump || (!hasEnergy && Math.abs(rawThrottle) > 0.1)) && state.grounded && Math.abs(state.speed) > 1.5 && throttle <= 0.1) {
       state.braking = true;
       state.speed = mix(state.speed, 0, clamp(dt * 6.5, 0, 1));
     } else if (throttle > 0.05) {
@@ -1585,9 +1634,10 @@ export function createMotorcycleSystem(scene, audioSys) {
     const waterDrag = state.surfaceType === 'water' ? 0.62 : 1.0;
     state.speed = clamp(state.speed, maxRev * waterDrag, maxFwd * waterDrag);
 
-    if (input.jump && state.grounded && throttle > 0.05) {
+    if (input.jump && state.grounded && throttle > 0.05 && hasEnergy) {
       state.vel.y = 6.6;
       state.grounded = false;
+      state.energy = Math.max(0.0, state.energy - 0.55);
     }
 
     const maxSteer = mix(0.56, 0.28, clamp(Math.abs(state.speed) / 22.0, 0, 1));
@@ -1647,6 +1697,7 @@ export function createMotorcycleSystem(scene, audioSys) {
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i];
         if (c.kind === 'rock') continue;
+        if (c.doorRef && c.doorRef.openProgress > 0.65) continue;
         if (c.baseY !== undefined && (state.pos.y < c.baseY - 2.8 || state.pos.y > c.baseY + (c.h || 3.0) + 2.0)) continue;
         if (c.kind === 'box') {
           if (c.isInterior) continue;
@@ -1731,26 +1782,32 @@ export function createMotorcycleSystem(scene, audioSys) {
       state.pos.z + fwdZ2 * FRONT_Z,
       state.pos.y,
       terrainCols,
-      frontInfo
+      frontInfo,
+      landmarkSystem
     );
     const rearGroundY = sampleBikeSurfaceY(
       state.pos.x + fwdX2 * REAR_Z,
       state.pos.z + fwdZ2 * REAR_Z,
       state.pos.y,
       terrainCols,
-      rearInfo
+      rearInfo,
+      landmarkSystem
     );
     const leftGroundY = sampleBikeSurfaceY(
       state.pos.x + rightX2 * 0.48,
       state.pos.z + rightZ2 * 0.48,
       state.pos.y,
-      terrainCols
+      terrainCols,
+      null,
+      landmarkSystem
     );
     const rightGroundY = sampleBikeSurfaceY(
       state.pos.x - rightX2 * 0.48,
       state.pos.z - rightZ2 * 0.48,
       state.pos.y,
-      terrainCols
+      terrainCols,
+      null,
+      landmarkSystem
     );
 
     const wheelAvgY = (frontGroundY + rearGroundY) * 0.5;
@@ -1873,13 +1930,17 @@ export function createMotorcycleSystem(scene, audioSys) {
     emitRearDust(dt);
   }
 
-  function update(dt, input, porter, terrainSystem, landmarkSystem) {
+  function update(dt, input, porter, terrainSystem, landmarkSystem, envInfo = null) {
     const safeDt = Math.min(dt, 0.05);
     updateDust(safeDt);
 
-    if (!state.exists) return;
+    if (!state.exists) {
+      state.recharging = false;
+      return;
+    }
 
     if (state.printing) {
+      state.recharging = false;
       updatePrintSequence(safeDt, porter);
       applyRootTransform();
       return;
@@ -1891,18 +1952,36 @@ export function createMotorcycleSystem(scene, audioSys) {
 
     if (state.riding) {
       updateDriving(safeDt, input, terrainSystem, landmarkSystem);
-    } else if (Math.abs(state.speed) > 0.05) {
-      state.speed = mix(state.speed, 0, clamp(safeDt * 4.5, 0, 1));
-      state.pos.x += Math.sin(state.yaw) * state.speed * safeDt;
-      state.pos.z += Math.cos(state.yaw) * state.speed * safeDt;
-      const parkCols = terrainSystem ? terrainSystem.getCollidersNear(state.pos.x, state.pos.z, 6.0) : null;
-      const parkY = sampleBikeSurfaceY(state.pos.x, state.pos.z, state.pos.y, parkCols);
-      state.pos.y = mix(state.pos.y, parkY, clamp(safeDt * 10.0, 0, 1));
-      state.frontWheelTravel = mix(state.frontWheelTravel, 0, clamp(safeDt * 8.0, 0, 1));
-      state.rearWheelTravel = mix(state.rearWheelTravel, 0, clamp(safeDt * 8.0, 0, 1));
-      state.wheelSpinAngle += (state.speed / WHEEL_RADIUS) * safeDt;
-      frontWheelSpin.rotation.x = state.wheelSpinAngle;
-      rearWheelSpin.rotation.x = state.wheelSpinAngle;
+    } else {
+      if (Math.abs(state.speed) > 0.05) {
+        state.speed = mix(state.speed, 0, clamp(safeDt * 4.5, 0, 1));
+        state.pos.x += Math.sin(state.yaw) * state.speed * safeDt;
+        state.pos.z += Math.cos(state.yaw) * state.speed * safeDt;
+        const parkCols = terrainSystem ? terrainSystem.getCollidersNear(state.pos.x, state.pos.z, 6.0) : null;
+        const parkY = sampleBikeSurfaceY(state.pos.x, state.pos.z, state.pos.y, parkCols, null, landmarkSystem);
+        state.pos.y = mix(state.pos.y, parkY, clamp(safeDt * 10.0, 0, 1));
+        state.frontWheelTravel = mix(state.frontWheelTravel, 0, clamp(safeDt * 8.0, 0, 1));
+        state.rearWheelTravel = mix(state.rearWheelTravel, 0, clamp(safeDt * 8.0, 0, 1));
+        state.wheelSpinAngle += (state.speed / WHEEL_RADIUS) * safeDt;
+        frontWheelSpin.rotation.x = state.wheelSpinAngle;
+        rearWheelSpin.rotation.x = state.wheelSpinAngle;
+      }
+
+      // Solar recharge in daylight outdoors when player is off the bike!
+      const bikeCave = sampleCaveState(state.pos.x, state.pos.y, state.pos.z);
+      const bikeSh = landmarkSystem && landmarkSystem.getNearestShelterBox
+        ? landmarkSystem.getNearestShelterBox(state.pos.x, state.pos.y, state.pos.z)
+        : null;
+      const inBuilding = !!(bikeSh && bikeSh.inside);
+      const inTent = !!(envInfo && envInfo.isPointInsideTent && envInfo.isPointInsideTent(state.pos.x, state.pos.y, state.pos.z));
+      const inDaylight = ATMO_UNIFORMS.uNightFactor.value < 0.45;
+      const exposedToSun = inDaylight && !bikeCave.inCave && !inBuilding && !inTent;
+      state.recharging = exposedToSun && state.energy < state.maxEnergy - 0.05;
+      if (exposedToSun && state.energy < state.maxEnergy) {
+        const cloudCover = envInfo && typeof envInfo.cloudCoverage === 'number' ? envInfo.cloudCoverage : 0.35;
+        const sunStrength = clamp((1.0 - ATMO_UNIFORMS.uNightFactor.value * 1.4) * mix(1.0, 0.45, cloudCover), 0.30, 1.0);
+        state.energy = Math.min(state.maxEnergy, state.energy + 0.65 * sunStrength * safeDt);
+      }
     }
 
     applyRootTransform();
@@ -1919,7 +1998,9 @@ export function createMotorcycleSystem(scene, audioSys) {
     headlightSpot.intensity = state.riding ? (6.5 + darkNeed * 28.0) : darkNeed * 5.0;
 
     tailLedMat.emissiveIntensity = state.braking ? 3.2 : (state.riding ? 1.35 : 0.55);
-    cyanLedMat.emissiveIntensity = (state.boosting ? 2.8 : 1.75) * activeGlow + state.completeFlash * 2.0;
+    const chargeShimmer = state.recharging ? (0.85 + 0.35 * Math.sin(ATMO_UNIFORMS.uTime.value * 5.0)) : 1.0;
+    const energyGlow = state.energy > 0.5 ? 1.0 : 0.15;
+    cyanLedMat.emissiveIntensity = ((state.boosting ? 2.8 : 1.75) * activeGlow * energyGlow + state.completeFlash * 2.0) * chargeShimmer;
 
     if (state.riding && porter) {
       riderSeatAnchor.getWorldPosition(_seatWorldPos);
