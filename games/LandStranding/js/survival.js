@@ -2822,6 +2822,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     plasmaShotCost: PLASMA_SHOT_COST,
     maxInventoryCapacity: MAX_INVENTORY_CAPACITY,
     maxCarriedDishes: MAX_CARRIED_DISHES,
+    setMobileMode: (v) => getOrInitEnemySys().setMobileMode(v),
     getEnemies: () => getOrInitEnemySys().getEnemiesSummary(porter.state.pos.x, porter.state.pos.z),
     spawnGhostAt: (x, z, variant = null) => getOrInitEnemySys().spawnGhostAt(x, z, variant),
     getEnemySprayProjectiles: () => getOrInitEnemySys().getSprayProjectiles(),

@@ -2899,6 +2899,33 @@ const _projTmp = {
   baseFloorY: 0, rawRx: 4, rawRy: 4, effRx: 4, effRy: 4, floorY: 0, ceilingY: 0
 };
 
+/** Fast AABB test for whether a chunk overlaps any river-cave portal/tunnel or natural land cave. */
+export function hasTerrainCaveInBox(minX, maxX, minZ, maxZ) {
+  const b0 = Math.round((minX - 64) / TRUNK_SPACING);
+  const b1 = Math.round((maxX + 64) / TRUNK_SPACING);
+  for (let b = b0; b <= b1; b++) {
+    const rcs = getRiverCavesInZRange(b, minZ - 32.0, maxZ + 32.0);
+    for (let i = 0; i < rcs.length; i++) {
+      const rc = rcs[i];
+      if (rc.maxZ + 32.0 >= minZ && rc.minZ - 32.0 <= maxZ) {
+        const midZ = clamp(0.5 * (minZ + maxZ), rc.minZ, rc.maxZ);
+        const rx = getTrunkRiverX(midZ, b);
+        if (rx + 110.0 >= minX && rx - 110.0 <= maxX) return true;
+      }
+    }
+  }
+  const cx = Math.round(0.5 * (minX + maxX) / CELL_SIZE);
+  const cz = Math.round(0.5 * (minZ + maxZ) / CELL_SIZE);
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let i = 0; i < nearCaves.length; i++) {
+    const lc = nearCaves[i];
+    if (lc.maxX >= minX && lc.minX <= maxX && lc.maxZ >= minZ && lc.minZ <= maxZ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Fast per-vertex & per-prop cave metadata lookup at `(x, z)` for `terrain.js`:
  * - `nearPortal`: 1.0 if within portal arch cutout radius (activates pixel-exact portal discard in shader)

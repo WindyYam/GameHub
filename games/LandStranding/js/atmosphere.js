@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { clamp, mix, smoothstep } from './noise.js';
-import { getTerrainHeight } from './world.js';
+import { getTerrainHeight, sampleFarWorld } from './world.js';
 
 export const WEATHER_PRESETS = {
   overcast: {
@@ -1711,12 +1711,19 @@ export function createEnvironmentController(scene, renderer, skyDome) {
   let currentEnvRT = null;
   let lastEnvUpdate = -99;
   let lastEnvStateKey = '';
+  let lastEnvWeather = '';
 
+  let mobileMode = false;
   let lastShadowX = 1e9;
   let lastShadowZ = 1e9;
   const lastShadowDir = new THREE.Vector3(0, 1, 0);
   let shadowJob = null;
-  const SHADOW_STEPS = [120, 240, 360, 480, 620, 780, 960, 1180, 1440, 1750];
+  const SHADOW_STEPS = [150, 340, 600, 920, 1300, 1740];
+  const _shadowFarTmp = { height: 0 };
+
+  function setMobileMode(enabled) {
+    mobileMode = Boolean(enabled);
+  }
 
   function updateTerrainShadowMap(playerPos, keyDir) {
     const res = SHADOW_MAP_RES;
@@ -1726,9 +1733,10 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     const sz = Math.round(playerPos.z / snap) * snap;
     const isInit = lastShadowX > 1e8;
     const dirDot = keyDir.x * lastShadowDir.x + keyDir.y * lastShadowDir.y + keyDir.z * lastShadowDir.z;
+    const dirThresh = mobileMode ? 0.986 : 0.991;
 
     const isSwitch = isInit || dirDot < 0.5;
-    if (!shadowJob && (isSwitch || Math.hypot(playerPos.x - lastShadowX, playerPos.z - lastShadowZ) > 320.0 || dirDot < 0.996)) {
+    if (!shadowJob && (isSwitch || Math.hypot(playerPos.x - lastShadowX, playerPos.z - lastShadowZ) > 320.0 || dirDot < dirThresh)) {
       lastShadowX = sx;
       lastShadowZ = sz;
       lastShadowDir.copy(keyDir);
@@ -1740,12 +1748,14 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     }
     if (!shadowJob) return;
 
-    const rowsBudget = shadowJob.sync ? res : 10;
+    const rowsBudget = shadowJob.sync ? res : (mobileMode ? 2 : 4);
     const endIz = Math.min(res - 1, shadowJob.iz + rowsBudget - 1);
     const stepSize = (half * 2.0) / res;
     const minX = shadowJob.sx - half;
     const minZ = shadowJob.sz - half;
+    const tShadowStart = shadowJob.sync ? 0 : performance.now();
 
+    let lastDoneIz = shadowJob.iz - 1;
     for (let iz = shadowJob.iz; iz <= endIz; iz++) {
       const wz = minZ + (iz + 0.5) * stepSize;
       const row = iz * res;
@@ -1754,7 +1764,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
         let maxCeilY = -20.0;
         for (let s = 0; s < SHADOW_STEPS.length; s++) {
           const d = SHADOW_STEPS[s];
-          const mh = getTerrainHeight(wx + shadowJob.dx * d, wz + shadowJob.dz * d);
+          const mh = sampleFarWorld(wx + shadowJob.dx * d, wz + shadowJob.dz * d, _shadowFarTmp).height;
           const ceilY = mh - d * shadowJob.tanElev;
           if (ceilY > maxCeilY) maxCeilY = ceilY;
         }
@@ -1765,9 +1775,11 @@ export function createEnvironmentController(scene, renderer, skyDome) {
         _terrainShadowPixels[pIdx + 2] = enc;
         _terrainShadowPixels[pIdx + 3] = 255;
       }
+      lastDoneIz = iz;
+      if (!shadowJob.sync && (performance.now() - tShadowStart) >= 1.4) break;
     }
 
-    shadowJob.iz = endIz + 1;
+    shadowJob.iz = lastDoneIz + 1;
     if (shadowJob.iz >= res) {
       _terrainShadowTex.needsUpdate = true;
       ATMO_UNIFORMS.uTerrainShadowRect.value.set(shadowJob.sx, shadowJob.sz, 1.0 / half, 1.0);
@@ -2197,12 +2209,15 @@ export function createEnvironmentController(scene, renderer, skyDome) {
 
     updateTerrainShadowMap(playerPos, keyDir);
 
-    // Throttled PMREM environment bake for PBR wet basalt & metal (only rebake when sky/weather state actually changes!)
-    const envKey = `${Math.round(state.timeOfDay * 6)}_${state.weather}_${Math.round(auroraIntensity * 4)}_${Math.round(ap.z * 2)}_${Math.round(ap.w * 2)}`;
+    // Throttled PMREM environment bake for PBR wet basalt & metal (avoid GPU pipeline stalls on mobile dusk/clearing!)
+    const envKey = `${Math.round(state.timeOfDay * 3)}_${state.weather}_${Math.round(auroraIntensity * 2)}_${Math.round(ap.z)}_${Math.round(ap.w)}`;
     const now = ATMO_UNIFORMS.uTime.value;
-    if (envKey !== lastEnvStateKey && (now - lastEnvUpdate > 2.5 || lastEnvStateKey === '')) {
+    const pmremCooldown = mobileMode ? 12.0 : 7.0;
+    const weatherChanged = lastEnvWeather !== state.weather;
+    if (envKey !== lastEnvStateKey && (now - lastEnvUpdate > pmremCooldown || lastEnvStateKey === '' || weatherChanged)) {
       lastEnvUpdate = now;
       lastEnvStateKey = envKey;
+      lastEnvWeather = state.weather;
       for (const u of Object.keys(iblMat.uniforms)) {
         if (ATMO_UNIFORMS[u]) {
           iblMat.uniforms[u].value = ATMO_UNIFORMS[u].value;
@@ -2224,6 +2239,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     setTimeOfDay,
     setWeather,
     setAuroraMode,
+    setMobileMode,
     stepAuroraPhase,
     triggerAuroraBurst,
     consumeLightningStrike() {

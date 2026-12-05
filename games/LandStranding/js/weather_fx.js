@@ -12,7 +12,9 @@ import { getTerrainHeight } from './world.js';
 
 export function createWeatherFX(scene) {
   // 1. Ultra-Thin, Dense, Soft-Blurred Slanted Rain & Heavy Storm Curtains (GPU-instanced, 1 draw call!)
+  let mobileMode = false;
   const RAIN_COUNT = 10000;
+  const MOBILE_RAIN_COUNT = 3600;
   const BOX_W = 46;
   const BOX_H = 26;
 
@@ -398,6 +400,7 @@ export function createWeatherFX(scene) {
 
   // 5. Snowfall / blizzard: GPU-instanced tumbling flakes in a camera-centred wrapping box (1 draw call)
   const SNOW_COUNT = 9000;
+  const MOBILE_SNOW_COUNT = 3400;
   const SNOW_W = 40;
   const SNOW_H = 24;
   const snowGeo = new THREE.PlaneGeometry(1, 1);
@@ -636,7 +639,8 @@ export function createWeatherFX(scene) {
     snowMat.uniforms.uCamPos.value.copy(camera.position);
     snowMesh.visible = snowIntensity > 0.03;
     if (snowMesh.visible) {
-      snowMesh.count = Math.max(1500, Math.floor(SNOW_COUNT * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
+      const activeSnowMax = mobileMode ? MOBILE_SNOW_COUNT : SNOW_COUNT;
+      snowMesh.count = Math.max(1500, Math.floor(activeSnowMax * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
       if (shelter) {
         snowMat.uniforms.uShelterCenter.value.set(shelter.cx, shelter.roofY, shelter.cz, 1.0);
         snowMat.uniforms.uShelterBounds.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
@@ -668,7 +672,8 @@ export function createWeatherFX(scene) {
     rainMat.uniforms.uRainIntensity.value = rainIntensity;
     rainMesh.visible = rainIntensity > 0.02;
     if (rainMesh.visible) {
-      rainMesh.count = Math.max(1200, Math.floor(RAIN_COUNT * Math.min(1.0, 0.30 + rainIntensity * 0.70)));
+      const activeRainMax = mobileMode ? MOBILE_RAIN_COUNT : RAIN_COUNT;
+      rainMesh.count = Math.max(1200, Math.floor(activeRainMax * Math.min(1.0, 0.30 + rainIntensity * 0.70)));
     }
 
     // Update Wave-After-Wave Flowing Storm Cloud Billboards
@@ -740,5 +745,9 @@ export function createWeatherFX(scene) {
     group.visible = v;
   }
 
-  return { update, setVisible, triggerLightning };
+  function setMobileMode(enabled) {
+    mobileMode = Boolean(enabled);
+  }
+
+  return { update, setVisible, triggerLightning, setMobileMode };
 }

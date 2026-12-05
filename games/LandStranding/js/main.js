@@ -80,10 +80,12 @@ function createComposerTarget(w, h, samples, withDepth) {
 
 let msaaTarget = createComposerTarget(rtW, rtH, IS_MOBILE_PRIMARY ? 0 : 2, !IS_MOBILE_PRIMARY);
 
+let activeMobileMode = IS_MOBILE_PRIMARY;
+
 // Lightweight planar mirror reflection RT (scales with active render resolution -> fast even at 240p!)
-function calcReflSize(w, h) {
+function calcReflSize(w, h, isMob = activeMobileMode) {
   const aspect = w / Math.max(h, 1);
-  const maxW = IS_MOBILE_PRIMARY ? 360 : 640;
+  const maxW = isMob ? 360 : 640;
   const rw = Math.min(maxW, Math.max(200, Math.round(w * 0.42)));
   const rh = Math.max(112, Math.round(rw / Math.max(aspect, 0.5)));
   return [rw, rh];
@@ -706,9 +708,6 @@ reflSkyMesh.frustumCulled = false;
 reflSkyScene.add(reflSkyMesh);
 
 const envCtrl = createEnvironmentController(scene, renderer, skyDome);
-if (IS_MOBILE_PRIMARY && envCtrl.sunLight && envCtrl.sunLight.shadow) {
-  envCtrl.sunLight.shadow.mapSize.set(512, 512);
-}
 const weatherFX = createWeatherFX(scene);
 const snowTracks = createSnowTracks();
 const terrainSys = createTerrainSystem(texLib, scene);
@@ -1744,6 +1743,7 @@ const elLblTime = document.getElementById('lbl-time');
 const elBtnCycle = document.getElementById('btn-cycle');
 const elBtnAurora = document.getElementById('btn-aurora');
 const elBtnQuality = document.getElementById('btn-quality');
+const elBtnQMobile = document.getElementById('btn-q-mobile');
 const elBtnQBloom = document.getElementById('btn-q-bloom');
 const elBtnQMsaa = document.getElementById('btn-q-msaa');
 const elBtnQSsao = document.getElementById('btn-q-ssao');
@@ -2189,18 +2189,20 @@ const RES_PRESETS = [
 let resPresetIdx = 0;
 
 const qualityState = {
+  mobile: IS_MOBILE_PRIMARY,
   preset: IS_MOBILE_PRIMARY ? 'balanced' : 'high',
   bloom: !IS_MOBILE_PRIMARY,
   msaa: !IS_MOBILE_PRIMARY,
   ssao: !IS_MOBILE_PRIMARY,
-  reflections: true,
-  shadow: IS_MOBILE_PRIMARY ? 'med' : 'high', // 'high' (1024) | 'med' (512) | 'off'
+  reflections: !IS_MOBILE_PRIMARY,
+  shadow: IS_MOBILE_PRIMARY ? 'off' : 'high', // 'high' (1024) | 'med' (512) | 'off'
   terrainFast: IS_MOBILE_PRIMARY,
   cloudSteps: IS_MOBILE_PRIMARY ? 2 : 4,
   detailTier: IS_MOBILE_PRIMARY ? 'med' : 'high' // 'high' | 'med' | 'low'
 };
 
 function applyQualitySettings(rebuildDetail = true) {
+  activeMobileMode = qualityState.mobile;
   bloomPass.enabled = qualityState.bloom;
   ssaoPass.enabled = qualityState.ssao;
 
@@ -2225,6 +2227,15 @@ function applyQualitySettings(rebuildDetail = true) {
   }
 
   ATMO_UNIFORMS.uCloudSteps.value = qualityState.cloudSteps;
+  if (envCtrl && envCtrl.setMobileMode) {
+    envCtrl.setMobileMode(qualityState.mobile);
+  }
+  if (weatherFX && weatherFX.setMobileMode) {
+    weatherFX.setMobileMode(qualityState.mobile);
+  }
+  if (survivalSys && survivalSys.setMobileMode) {
+    survivalSys.setMobileMode(qualityState.mobile);
+  }
   if (terrainSys) {
     terrainSys.setTerrainShaderFast(qualityState.terrainFast);
     terrainSys.setDetailTier(
@@ -2234,7 +2245,7 @@ function applyQualitySettings(rebuildDetail = true) {
     );
   }
   if (waterSys) {
-    waterSys.setReflMaxDist(qualityState.preset === 'high' ? 10500.0 : 5200.0);
+    waterSys.setReflMaxDist(qualityState.mobile ? 4200.0 : (qualityState.preset === 'high' ? 10500.0 : 5200.0));
   }
 
   if (envCtrl.sunLight) {
@@ -2263,25 +2274,25 @@ function applyQualityPreset(name) {
   if (name === 'high') {
     resPresetIdx = 0; // Auto
     qualityState.bloom = true;
-    qualityState.msaa = !IS_MOBILE_PRIMARY;
-    qualityState.ssao = !IS_MOBILE_PRIMARY;
+    qualityState.msaa = !qualityState.mobile;
+    qualityState.ssao = !qualityState.mobile;
     qualityState.reflections = true;
     qualityState.shadow = 'high';
     qualityState.terrainFast = false;
     qualityState.cloudSteps = 4;
     qualityState.detailTier = 'high';
   } else if (name === 'balanced') {
-    resPresetIdx = 0; // Auto (540p cap on mobile)
+    resPresetIdx = 0; // Auto (540p cap in mobile mode)
     qualityState.bloom = false;
     qualityState.msaa = false;
     qualityState.ssao = false;
-    qualityState.reflections = true;
-    qualityState.shadow = 'med';
+    qualityState.reflections = !qualityState.mobile;
+    qualityState.shadow = qualityState.mobile ? 'off' : 'med';
     qualityState.terrainFast = true;
     qualityState.cloudSteps = 2;
     qualityState.detailTier = 'med';
   } else if (name === 'performance') {
-    resPresetIdx = IS_MOBILE_PRIMARY ? 2 : 3; // 360p mobile / 480p desktop
+    resPresetIdx = qualityState.mobile ? 2 : 3; // 360p mobile / 480p desktop
     qualityState.bloom = false;
     qualityState.msaa = false;
     qualityState.ssao = false;
@@ -2292,6 +2303,15 @@ function applyQualityPreset(name) {
     qualityState.detailTier = 'low';
   }
   applyQualitySettings(true);
+}
+
+function setMobileMode(enabled, applyPreset = true) {
+  qualityState.mobile = Boolean(enabled);
+  if (applyPreset) {
+    applyQualityPreset(qualityState.mobile ? 'balanced' : 'high');
+  } else {
+    applyQualitySettings(true);
+  }
 }
 
 function refreshQualityControls() {
@@ -2305,6 +2325,10 @@ function refreshQualityControls() {
   document.querySelectorAll('#res-btns button').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.res) === resPresetIdx);
   });
+  if (elBtnQMobile) {
+    elBtnQMobile.textContent = `Mobile: ${qualityState.mobile ? 'On' : 'Off'}`;
+    elBtnQMobile.classList.toggle('active', qualityState.mobile);
+  }
   if (elBtnQBloom) {
     elBtnQBloom.textContent = `Bloom: ${qualityState.bloom ? 'On' : 'Off'}`;
     elBtnQBloom.classList.toggle('active', qualityState.bloom);
@@ -2356,7 +2380,7 @@ function applyRenderResolution() {
   const preset = RES_PRESETS[resPresetIdx];
   if (preset && preset.height > 0) {
     dpr = preset.height / minDim;
-  } else if (IS_MOBILE_PRIMARY) {
+  } else if (qualityState.mobile) {
     dpr = Math.min(window.devicePixelRatio || 1, 1.0, 540 / minDim);
   } else if (isIntegratedGpu()) {
     // Cap Auto resolution on integrated GPUs so 1080p/1440p monitors stay fluid under MSAA+SSAO
@@ -2374,6 +2398,10 @@ function applyRenderResolution() {
     Math.max(1, Math.floor(w * dpr * 0.25)),
     Math.max(1, Math.floor(h * dpr * 0.25))
   );
+  const [rw, rh] = calcReflSize(w, h);
+  if (reflRT.width !== rw || reflRT.height !== rh) {
+    reflRT.setSize(rw, rh);
+  }
   resolvePass.uniforms.uAspect.value = w / h;
 }
 
@@ -2483,6 +2511,11 @@ if (elBtnQClouds) {
     applyQualitySettings(false);
   });
 }
+if (elBtnQMobile) {
+  elBtnQMobile.addEventListener('click', () => {
+    setMobileMode(!qualityState.mobile, true);
+  });
+}
 if (elBtnQDetail) {
   elBtnQDetail.addEventListener('click', () => {
     const order = ['high', 'med', 'low'];
@@ -2547,8 +2580,8 @@ function finishInGameBenchmark() {
     `CPU ms/f: sim=${avg(benchState.simMs).toFixed(2)} stream=${avg(benchState.streamMs).toFixed(2)} env=${avg(benchState.envMs).toFixed(2)} render=${avg(benchState.renderCpuMs).toFixed(2)} total=${avg(benchState.totalCpuMs).toFixed(2)}`,
     `Scene: calls=${avgCalls} tris=${avgTris.toLocaleString()} refl=${benchState.reflFrames}/${n}`,
     `Mem: geo=${mem.geometries || 0} tex=${mem.textures || 0} prog=${renderer.info.programs ? renderer.info.programs.length : 0}`,
-    `Quality: ${qualityState.preset} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} ssao=${qualityState.ssao} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
-    `Viewport: ${window.innerWidth}x${window.innerHeight} canvas=${c.width}x${c.height} dpr=${dpr.toFixed(2)} mobile=${IS_MOBILE_PRIMARY}`,
+    `Quality: ${qualityState.preset} mobile=${qualityState.mobile} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} ssao=${qualityState.ssao} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
+    `Viewport: ${window.innerWidth}x${window.innerHeight} canvas=${c.width}x${c.height} dpr=${dpr.toFixed(2)} touch=${IS_MOBILE_PRIMARY}`,
     `Env: wx=${envCtrl.state.weather} time=${formatClock(envCtrl.state.timeOfDay)} pos=${Math.round(porter.state.pos.x)},${Math.round(porter.state.pos.z)}`,
     `GPU: ${getGpuRendererName()}`,
     `UA: ${navigator.userAgent}`
@@ -2897,11 +2930,11 @@ function animate() {
 
   const px = porter.state.pos.x;
   const pz = porter.state.pos.z;
-  const t1 = bOn ? performance.now() : 0;
+  const t1 = performance.now();
 
   terrainSys.update(px, pz, false);
-  waterSys.update(px, pz);
-  landmarkSys.update(px, pz, dt, porter.state.pos.y, envCtrl.state.totalGameHours);
+  waterSys.update(px, pz, (performance.now() - t1) < 4.5);
+  landmarkSys.update(px, pz, dt, porter.state.pos.y, envCtrl.state.totalGameHours, (performance.now() - t1) < 4.5);
   const t2 = bOn ? performance.now() : 0;
 
   const buildingShelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
@@ -3638,6 +3671,20 @@ window.__LANDSTRANDING__ = {
     const ok = triggerFabricateConsoleTent();
     composer.render();
     return ok;
+  },
+  setMobileMode(enabled, applyPreset = true) {
+    setMobileMode(enabled, applyPreset);
+    composer.render();
+    return this.getQualityState();
+  },
+  getQualityState() {
+    return {
+      ...qualityState,
+      resLabel: RES_PRESETS[resPresetIdx].label,
+      dpr: Number(dpr.toFixed(3)),
+      reflWidth: reflRT.width,
+      reflHeight: reflRT.height
+    };
   },
   respawn() {
     survivalSys.respawn();

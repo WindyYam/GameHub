@@ -6224,6 +6224,7 @@ export function createLandmarkSystem(texLib, scene) {
 
   let lastLmPcx = 1e9;
   let lastLmPcz = 1e9;
+  let hasPendingLm = true;
 
   function rebuildAll(centerX, centerZ) {
     for (const c of activeCells.values()) {
@@ -6235,39 +6236,61 @@ export function createLandmarkSystem(texLib, scene) {
     syncVolcanoLandmark();
     lastLmPcx = 1e9;
     lastLmPcz = 1e9;
+    hasPendingLm = true;
     update(centerX, centerZ, 0.016);
   }
 
-  function update(centerX, centerZ, dt = 0.016, centerY = null, gameHours = null) {
+  function update(centerX, centerZ, dt = 0.016, centerY = null, gameHours = null, allowBuild = true) {
     if (typeof gameHours === 'number' && Number.isFinite(gameHours)) {
       latestGameHours = gameHours;
     }
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
-    if (pcx !== lastLmPcx || pcz !== lastLmPcz) {
-      lastLmPcx = pcx;
-      lastLmPcz = pcz;
-      const needed = new Set();
+    if (pcx !== lastLmPcx || pcz !== lastLmPcz || hasPendingLm) {
+      const isSync = lastLmPcx > 1e8 || Math.abs(pcx - lastLmPcx) > 1 || Math.abs(pcz - lastLmPcz) > 1;
+      if (!isSync && !allowBuild) {
+        hasPendingLm = true;
+      } else {
+        lastLmPcx = pcx;
+        lastLmPcz = pcz;
+        const needed = new Set();
+        const missing = [];
 
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const cx = pcx + dx;
-          const cz = pcz + dz;
-          const key = `${cx},${cz}`;
-          needed.add(key);
-          if (!activeCells.has(key)) {
-            activeCells.set(key, buildCellLandmarks(cx, cz));
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cx = pcx + dx;
+            const cz = pcz + dz;
+            const key = `${cx},${cz}`;
+            needed.add(key);
+            if (!activeCells.has(key)) {
+              missing.push({ cx, cz, key, d2: dx * dx + dz * dz });
+            }
           }
         }
-      }
 
-      for (const [key, cell] of activeCells.entries()) {
-        if (!needed.has(key)) {
-          for (const b of cell.buildings) disposeBuildingInterior(b, cell);
-          root.remove(cell.group);
-          if (cell.disposables) cell.disposables.forEach((d) => d.dispose && d.dispose());
-          activeCells.delete(key);
+        for (const [key, cell] of activeCells.entries()) {
+          if (!needed.has(key)) {
+            for (const b of cell.buildings) disposeBuildingInterior(b, cell);
+            root.remove(cell.group);
+            if (cell.disposables) cell.disposables.forEach((d) => d.dispose && d.dispose());
+            activeCells.delete(key);
+          }
         }
+
+        missing.sort((a, b) => a.d2 - b.d2);
+        const tStart = isSync ? 0 : performance.now();
+        let built = 0;
+        let deferred = false;
+        for (let i = 0; i < missing.length; i++) {
+          if (!isSync && built > 0 && (performance.now() - tStart) >= 2.8) {
+            deferred = true;
+            break;
+          }
+          const m = missing[i];
+          activeCells.set(m.key, buildCellLandmarks(m.cx, m.cz));
+          built++;
+        }
+        hasPendingLm = deferred;
       }
     }
 

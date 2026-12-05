@@ -2739,30 +2739,49 @@ export function createWaterSystem(texLib, scene) {
     lastWaterPcx = 1e9;
     lastWaterPcz = 1e9;
     lastWaterBand = 1e9;
+    hasPendingWater = true;
     glacialLakeMat.uniforms.uLocalDepthRect.value.w = 0.0;
     update(centerX, centerZ);
   }
 
-  function update(centerX, centerZ) {
+  let hasPendingWater = true;
+
+  function update(centerX, centerZ, allowBuild = true) {
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
     const pBand = Math.round(centerX / TRUNK_SPACING);
-    if (pcx === lastWaterPcx && pcz === lastWaterPcz && pBand === lastWaterBand) return;
+    const gridMoved = pcx !== lastWaterPcx || pcz !== lastWaterPcz || pBand !== lastWaterBand;
+    if (!gridMoved && !hasPendingWater) return;
+    const isSync = lastWaterPcx > 1e8 || Math.abs(pcx - lastWaterPcx) > 1 || Math.abs(pcz - lastWaterPcz) > 1 || Math.abs(pBand - lastWaterBand) > 1;
+    if (!isSync && !allowBuild) {
+      hasPendingWater = true;
+      return;
+    }
     lastWaterPcx = pcx;
     lastWaterPcz = pcz;
     lastWaterBand = pBand;
+    const tStart = isSync ? 0 : performance.now();
+    let builtCount = 0;
+    let deferred = false;
+    const canBuildMore = () => isSync || builtCount === 0 || (performance.now() - tStart) < 2.8;
     const needed = new Set();
 
+    const hydroPairs = [];
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const cx = pcx + dx;
         const cz = pcz + dz;
         const key = `${cx},${cz}`;
         needed.add(key);
-        if (!activeCells.has(key)) {
-          activeCells.set(key, buildCellHydro(cx, cz));
-        }
+        if (!activeCells.has(key)) hydroPairs.push({ cx, cz, key, d2: dx * dx + dz * dz });
       }
+    }
+    hydroPairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < hydroPairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = hydroPairs[i];
+      activeCells.set(p.key, buildCellHydro(p.cx, p.cz));
+      builtCount++;
     }
 
     for (const [key, cell] of activeCells.entries()) {
@@ -2775,18 +2794,24 @@ export function createWaterSystem(texLib, scene) {
 
     // Stream 3D natural random terrain caves (grottos, lava tubes & deep caverns) out to 2km (5x5 cells)!
     const neededCaveCells = new Set();
+    const cavePairs = [];
     for (let dz = -2; dz <= 2; dz++) {
       for (let dx = -2; dx <= 2; dx++) {
         const cx = pcx + dx;
         const cz = pcz + dz;
         const key = `${cx},${cz}`;
         neededCaveCells.add(key);
-        if (!activeCaveCells.has(key)) {
-          const built = buildCellLandCaves(cx, cz, caveRockMat, riverMat);
-          if (built) root.add(built.group);
-          activeCaveCells.set(key, built);
-        }
+        if (!activeCaveCells.has(key)) cavePairs.push({ cx, cz, key, d2: dx * dx + dz * dz });
       }
+    }
+    cavePairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < cavePairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = cavePairs[i];
+      const built = buildCellLandCaves(p.cx, p.cz, caveRockMat, riverMat);
+      if (built) root.add(built.group);
+      activeCaveCells.set(p.key, built);
+      builtCount++;
     }
     for (const [key, built] of activeCaveCells.entries()) {
       if (!neededCaveCells.has(key)) {
@@ -2800,28 +2825,34 @@ export function createWaterSystem(texLib, scene) {
 
     // Stream continuous unbroken 4km infinite glacial trunk rivers + sculpted 3D volcanic cave tunnels under mountains!
     const neededTrunks = new Set();
+    const trunkPairs = [];
     for (let db = -1; db <= 1; db++) {
       const band = pBand + db;
       for (let dz = -2; dz <= 2; dz++) {
         const zIdx = pcz + dz;
         const key = `${band},${zIdx}`;
         neededTrunks.add(key);
-        if (!activeTrunkSegs.has(key)) {
-          const segGroup = new THREE.Group();
-          const disposables = [];
-          const geo = buildTrunkRiverSegment(band, zIdx);
-          const mesh = new THREE.Mesh(geo, riverMat);
-          mesh.renderOrder = 2;
-          segGroup.add(mesh);
-          disposables.push(geo);
-
-          segGroup.updateMatrixWorld(true);
-          segGroup.matrixAutoUpdate = false;
-          mesh.matrixAutoUpdate = false;
-          root.add(segGroup);
-          activeTrunkSegs.set(key, { group: segGroup, disposables });
-        }
+        if (!activeTrunkSegs.has(key)) trunkPairs.push({ band, zIdx, key, d2: db * db * 4 + dz * dz });
       }
+    }
+    trunkPairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < trunkPairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = trunkPairs[i];
+      const segGroup = new THREE.Group();
+      const disposables = [];
+      const geo = buildTrunkRiverSegment(p.band, p.zIdx);
+      const mesh = new THREE.Mesh(geo, riverMat);
+      mesh.renderOrder = 2;
+      segGroup.add(mesh);
+      disposables.push(geo);
+
+      segGroup.updateMatrixWorld(true);
+      segGroup.matrixAutoUpdate = false;
+      mesh.matrixAutoUpdate = false;
+      root.add(segGroup);
+      activeTrunkSegs.set(p.key, { group: segGroup, disposables });
+      builtCount++;
     }
     for (const [key, seg] of activeTrunkSegs.entries()) {
       if (!neededTrunks.has(key)) {
@@ -2841,6 +2872,7 @@ export function createWaterSystem(texLib, scene) {
         const rc = rcList[i];
         neededRiverCaves.add(rc.id);
         if (!activeRiverCaves.has(rc.id)) {
+          if (!canBuildMore()) { deferred = true; continue; }
           const caveGeo = buildSingleRiverCaveGeo(rc);
           if (caveGeo) {
             const caveMesh = new THREE.Mesh(caveGeo, caveRockMat);
@@ -2851,6 +2883,7 @@ export function createWaterSystem(texLib, scene) {
             root.add(caveMesh);
             activeRiverCaves.set(rc.id, { mesh: caveMesh, geo: caveGeo });
           }
+          builtCount++;
         }
       }
     }
@@ -2869,6 +2902,7 @@ export function createWaterSystem(texLib, scene) {
       const lake = visibleLakes[i];
       neededLakes.add(lake.id);
       if (!activeLakes.has(lake.id)) {
+        if (!canBuildMore()) { deferred = true; continue; }
         const geo = buildLakeGeometry(lake);
         if (geo) {
           const mesh = new THREE.Mesh(geo, glacialLakeMat);
@@ -2879,6 +2913,7 @@ export function createWaterSystem(texLib, scene) {
           lakeGroup.add(mesh);
           activeLakes.set(lake.id, { lake, mesh, geo });
         }
+        builtCount++;
       }
     }
     for (const [id, entry] of activeLakes.entries()) {
@@ -2889,9 +2924,12 @@ export function createWaterSystem(texLib, scene) {
       }
     }
 
-    waterfallPositions.length = 0;
-    for (const cell of activeCells.values()) {
-      for (const p of cell.cellWaterfalls) waterfallPositions.push(p);
+    hasPendingWater = deferred;
+    if (gridMoved || builtCount > 0 || isSync) {
+      waterfallPositions.length = 0;
+      for (const cell of activeCells.values()) {
+        for (const p of cell.cellWaterfalls) waterfallPositions.push(p);
+      }
     }
   }
 

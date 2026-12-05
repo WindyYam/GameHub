@@ -206,6 +206,7 @@ def build():
         <div class="row">
           <label>Effects & Detail</label>
           <div class="btn-group">
+            <button id="btn-q-mobile" type="button">Mobile: Off</button>
             <button id="btn-q-bloom" type="button">Bloom: On</button>
             <button id="btn-q-msaa" type="button">MSAA: 2x</button>
             <button id="btn-q-ssao" type="button">SSAO: On</button>

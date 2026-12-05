@@ -1720,6 +1720,7 @@ body.touch-active .surv-slot .slot-key {
         <div class="row">
           <label>Effects & Detail</label>
           <div class="btn-group">
+            <button id="btn-q-mobile" type="button">Mobile: Off</button>
             <button id="btn-q-bloom" type="button">Bloom: On</button>
             <button id="btn-q-msaa" type="button">MSAA: 2x</button>
             <button id="btn-q-ssao" type="button">SSAO: On</button>
@@ -5051,6 +5052,33 @@ const _projTmp = {
   baseFloorY: 0, rawRx: 4, rawRy: 4, effRx: 4, effRy: 4, floorY: 0, ceilingY: 0
 };
 
+/** Fast AABB test for whether a chunk overlaps any river-cave portal/tunnel or natural land cave. */
+function hasTerrainCaveInBox(minX, maxX, minZ, maxZ) {
+  const b0 = Math.round((minX - 64) / TRUNK_SPACING);
+  const b1 = Math.round((maxX + 64) / TRUNK_SPACING);
+  for (let b = b0; b <= b1; b++) {
+    const rcs = getRiverCavesInZRange(b, minZ - 32.0, maxZ + 32.0);
+    for (let i = 0; i < rcs.length; i++) {
+      const rc = rcs[i];
+      if (rc.maxZ + 32.0 >= minZ && rc.minZ - 32.0 <= maxZ) {
+        const midZ = clamp(0.5 * (minZ + maxZ), rc.minZ, rc.maxZ);
+        const rx = getTrunkRiverX(midZ, b);
+        if (rx + 110.0 >= minX && rx - 110.0 <= maxX) return true;
+      }
+    }
+  }
+  const cx = Math.round(0.5 * (minX + maxX) / CELL_SIZE);
+  const cz = Math.round(0.5 * (minZ + maxZ) / CELL_SIZE);
+  const nearCaves = getNeighborCaves(cx, cz);
+  for (let i = 0; i < nearCaves.length; i++) {
+    const lc = nearCaves[i];
+    if (lc.maxX >= minX && lc.minX <= maxX && lc.maxZ >= minZ && lc.minZ <= maxZ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Fast per-vertex & per-prop cave metadata lookup at `(x, z)` for `terrain.js`:
  * - `nearPortal`: 1.0 if within portal arch cutout radius (activates pixel-exact portal discard in shader)
@@ -5863,7 +5891,7 @@ function findVolcanoOverlook() {
   return { x: fx, y: getTerrainHeight(fx, fz), z: fz, yaw: Math.atan2(v.x - fx, v.z - fz) };
 }
 
-return { DEFAULT_SEED_STR, CELL_SIZE, TRUNK_SPACING, MACRO_LAKE_CELL, MED_LAKE_CELL, getTrunkRiverX, getTrunkBaseHalfW, getTrunkHalfW, getTrunkWaterY, getTrunkWaterYAt, getNearestTrunkDist, setWorldSeed, getVolcanoSpec, evalSingleLake, sampleLake, getActiveLakesAround, getOriginLakes, sampleMacroHeight, getTrunkCenterOverburden, getWorldSeed, getCellFeatures, evalRiverCaveProfile, getRiverCavesInZRange, evalRiverCaveIntoDist, getNearestRiverCaveForBand, getCellCaves, sampleWorld, sampleFarWorld, getActiveCavePortalsNear, sampleTerrainCaveMeta, sampleCaveState, resolveCaveCollision, resolveCaveCameraPos, getRiverCaveState, findNearestCaveOverlook, getTerrainHeight, getTerrainNormal, getRiverSurfaceY, findSpawnPosition, findLakeOverlook, findVolcanoOverlook };
+return { DEFAULT_SEED_STR, CELL_SIZE, TRUNK_SPACING, MACRO_LAKE_CELL, MED_LAKE_CELL, getTrunkRiverX, getTrunkBaseHalfW, getTrunkHalfW, getTrunkWaterY, getTrunkWaterYAt, getNearestTrunkDist, setWorldSeed, getVolcanoSpec, evalSingleLake, sampleLake, getActiveLakesAround, getOriginLakes, sampleMacroHeight, getTrunkCenterOverburden, getWorldSeed, getCellFeatures, evalRiverCaveProfile, getRiverCavesInZRange, evalRiverCaveIntoDist, getNearestRiverCaveForBand, getCellCaves, sampleWorld, sampleFarWorld, getActiveCavePortalsNear, hasTerrainCaveInBox, sampleTerrainCaveMeta, sampleCaveState, resolveCaveCollision, resolveCaveCameraPos, getRiverCaveState, findNearestCaveOverlook, getTerrainHeight, getTerrainNormal, getRiverSurfaceY, findSpawnPosition, findLakeOverlook, findVolcanoOverlook };
 })();
 
 // --- textures.js ---
@@ -7473,7 +7501,7 @@ return { createTextureLibrary };
 // --- atmosphere.js ---
 const __mod_atmosphere = (() => {
 const {clamp, mix, smoothstep} = __mod_noise;
-const {getTerrainHeight} = __mod_world;
+const {getTerrainHeight, sampleFarWorld} = __mod_world;
 /**
  * Icelandic Volumetric-Style Storm Sky Dome, Multi-Layer Nimbostratus Clouds,
  * 3D Ray-Marched Aurora Borealis, Stratified Aerial Perspective & Height Fog,
@@ -9186,12 +9214,19 @@ function createEnvironmentController(scene, renderer, skyDome) {
   let currentEnvRT = null;
   let lastEnvUpdate = -99;
   let lastEnvStateKey = '';
+  let lastEnvWeather = '';
 
+  let mobileMode = false;
   let lastShadowX = 1e9;
   let lastShadowZ = 1e9;
   const lastShadowDir = new THREE.Vector3(0, 1, 0);
   let shadowJob = null;
-  const SHADOW_STEPS = [120, 240, 360, 480, 620, 780, 960, 1180, 1440, 1750];
+  const SHADOW_STEPS = [150, 340, 600, 920, 1300, 1740];
+  const _shadowFarTmp = { height: 0 };
+
+  function setMobileMode(enabled) {
+    mobileMode = Boolean(enabled);
+  }
 
   function updateTerrainShadowMap(playerPos, keyDir) {
     const res = SHADOW_MAP_RES;
@@ -9201,9 +9236,10 @@ function createEnvironmentController(scene, renderer, skyDome) {
     const sz = Math.round(playerPos.z / snap) * snap;
     const isInit = lastShadowX > 1e8;
     const dirDot = keyDir.x * lastShadowDir.x + keyDir.y * lastShadowDir.y + keyDir.z * lastShadowDir.z;
+    const dirThresh = mobileMode ? 0.986 : 0.991;
 
     const isSwitch = isInit || dirDot < 0.5;
-    if (!shadowJob && (isSwitch || Math.hypot(playerPos.x - lastShadowX, playerPos.z - lastShadowZ) > 320.0 || dirDot < 0.996)) {
+    if (!shadowJob && (isSwitch || Math.hypot(playerPos.x - lastShadowX, playerPos.z - lastShadowZ) > 320.0 || dirDot < dirThresh)) {
       lastShadowX = sx;
       lastShadowZ = sz;
       lastShadowDir.copy(keyDir);
@@ -9215,12 +9251,14 @@ function createEnvironmentController(scene, renderer, skyDome) {
     }
     if (!shadowJob) return;
 
-    const rowsBudget = shadowJob.sync ? res : 10;
+    const rowsBudget = shadowJob.sync ? res : (mobileMode ? 2 : 4);
     const endIz = Math.min(res - 1, shadowJob.iz + rowsBudget - 1);
     const stepSize = (half * 2.0) / res;
     const minX = shadowJob.sx - half;
     const minZ = shadowJob.sz - half;
+    const tShadowStart = shadowJob.sync ? 0 : performance.now();
 
+    let lastDoneIz = shadowJob.iz - 1;
     for (let iz = shadowJob.iz; iz <= endIz; iz++) {
       const wz = minZ + (iz + 0.5) * stepSize;
       const row = iz * res;
@@ -9229,7 +9267,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
         let maxCeilY = -20.0;
         for (let s = 0; s < SHADOW_STEPS.length; s++) {
           const d = SHADOW_STEPS[s];
-          const mh = getTerrainHeight(wx + shadowJob.dx * d, wz + shadowJob.dz * d);
+          const mh = sampleFarWorld(wx + shadowJob.dx * d, wz + shadowJob.dz * d, _shadowFarTmp).height;
           const ceilY = mh - d * shadowJob.tanElev;
           if (ceilY > maxCeilY) maxCeilY = ceilY;
         }
@@ -9240,9 +9278,11 @@ function createEnvironmentController(scene, renderer, skyDome) {
         _terrainShadowPixels[pIdx + 2] = enc;
         _terrainShadowPixels[pIdx + 3] = 255;
       }
+      lastDoneIz = iz;
+      if (!shadowJob.sync && (performance.now() - tShadowStart) >= 1.4) break;
     }
 
-    shadowJob.iz = endIz + 1;
+    shadowJob.iz = lastDoneIz + 1;
     if (shadowJob.iz >= res) {
       _terrainShadowTex.needsUpdate = true;
       ATMO_UNIFORMS.uTerrainShadowRect.value.set(shadowJob.sx, shadowJob.sz, 1.0 / half, 1.0);
@@ -9672,12 +9712,15 @@ function createEnvironmentController(scene, renderer, skyDome) {
 
     updateTerrainShadowMap(playerPos, keyDir);
 
-    // Throttled PMREM environment bake for PBR wet basalt & metal (only rebake when sky/weather state actually changes!)
-    const envKey = `${Math.round(state.timeOfDay * 6)}_${state.weather}_${Math.round(auroraIntensity * 4)}_${Math.round(ap.z * 2)}_${Math.round(ap.w * 2)}`;
+    // Throttled PMREM environment bake for PBR wet basalt & metal (avoid GPU pipeline stalls on mobile dusk/clearing!)
+    const envKey = `${Math.round(state.timeOfDay * 3)}_${state.weather}_${Math.round(auroraIntensity * 2)}_${Math.round(ap.z)}_${Math.round(ap.w)}`;
     const now = ATMO_UNIFORMS.uTime.value;
-    if (envKey !== lastEnvStateKey && (now - lastEnvUpdate > 2.5 || lastEnvStateKey === '')) {
+    const pmremCooldown = mobileMode ? 12.0 : 7.0;
+    const weatherChanged = lastEnvWeather !== state.weather;
+    if (envKey !== lastEnvStateKey && (now - lastEnvUpdate > pmremCooldown || lastEnvStateKey === '' || weatherChanged)) {
       lastEnvUpdate = now;
       lastEnvStateKey = envKey;
+      lastEnvWeather = state.weather;
       for (const u of Object.keys(iblMat.uniforms)) {
         if (ATMO_UNIFORMS[u]) {
           iblMat.uniforms[u].value = ATMO_UNIFORMS[u].value;
@@ -9699,6 +9742,7 @@ function createEnvironmentController(scene, renderer, skyDome) {
     setTimeOfDay,
     setWeather,
     setAuroraMode,
+    setMobileMode,
     stepAuroraPhase,
     triggerAuroraBurst,
     consumeLightningStrike() {
@@ -9731,7 +9775,9 @@ const {getTerrainHeight} = __mod_world;
 
 function createWeatherFX(scene) {
   // 1. Ultra-Thin, Dense, Soft-Blurred Slanted Rain & Heavy Storm Curtains (GPU-instanced, 1 draw call!)
+  let mobileMode = false;
   const RAIN_COUNT = 10000;
+  const MOBILE_RAIN_COUNT = 3600;
   const BOX_W = 46;
   const BOX_H = 26;
 
@@ -10117,6 +10163,7 @@ function createWeatherFX(scene) {
 
   // 5. Snowfall / blizzard: GPU-instanced tumbling flakes in a camera-centred wrapping box (1 draw call)
   const SNOW_COUNT = 9000;
+  const MOBILE_SNOW_COUNT = 3400;
   const SNOW_W = 40;
   const SNOW_H = 24;
   const snowGeo = new THREE.PlaneGeometry(1, 1);
@@ -10355,7 +10402,8 @@ function createWeatherFX(scene) {
     snowMat.uniforms.uCamPos.value.copy(camera.position);
     snowMesh.visible = snowIntensity > 0.03;
     if (snowMesh.visible) {
-      snowMesh.count = Math.max(1500, Math.floor(SNOW_COUNT * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
+      const activeSnowMax = mobileMode ? MOBILE_SNOW_COUNT : SNOW_COUNT;
+      snowMesh.count = Math.max(1500, Math.floor(activeSnowMax * Math.min(1.0, 0.3 + snowIntensity * 0.7)));
       if (shelter) {
         snowMat.uniforms.uShelterCenter.value.set(shelter.cx, shelter.roofY, shelter.cz, 1.0);
         snowMat.uniforms.uShelterBounds.value.set(shelter.cosY, shelter.sinY, shelter.halfW, shelter.halfL);
@@ -10387,7 +10435,8 @@ function createWeatherFX(scene) {
     rainMat.uniforms.uRainIntensity.value = rainIntensity;
     rainMesh.visible = rainIntensity > 0.02;
     if (rainMesh.visible) {
-      rainMesh.count = Math.max(1200, Math.floor(RAIN_COUNT * Math.min(1.0, 0.30 + rainIntensity * 0.70)));
+      const activeRainMax = mobileMode ? MOBILE_RAIN_COUNT : RAIN_COUNT;
+      rainMesh.count = Math.max(1200, Math.floor(activeRainMax * Math.min(1.0, 0.30 + rainIntensity * 0.70)));
     }
 
     // Update Wave-After-Wave Flowing Storm Cloud Billboards
@@ -10459,7 +10508,11 @@ function createWeatherFX(scene) {
     group.visible = v;
   }
 
-  return { update, setVisible, triggerLightning };
+  function setMobileMode(enabled) {
+    mobileMode = Boolean(enabled);
+  }
+
+  return { update, setVisible, triggerLightning, setMobileMode };
 }
 
 return { createWeatherFX };
@@ -10480,6 +10533,7 @@ const {CELL_SIZE,
   getTerrainHeight,
   getTerrainNormal,
   getActiveCavePortalsNear,
+  hasTerrainCaveInBox,
   sampleTerrainCaveMeta} = __mod_world;
 const {ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo, injectAtmoIndoorLighting} = __mod_atmosphere;
 /**
@@ -10496,7 +10550,8 @@ const CHUNK_SIZE = 160;
 const SKIRT_DROP = 18.0;
 const GRID_RADIUS = 9; // Circular 9-chunk radius (~1470..1550m, generous overlap with farMesh innerR=1200m)
 const LOD_SEGS = [48, 30, 20, 14];
-const MAX_BUILDS_PER_FRAME = 6;
+const LOD_SEGS_FAST = [28, 16, 10, 6];
+const MAX_BUILDS_PER_FRAME = 4;
 
 const chunkIndexCache = new Map();
 function getChunkIndices(segs) {
@@ -10572,10 +10627,17 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
   const totalVerts = mainVertCount + skirtVertCount;
 
   const positions = new Float32Array(totalVerts * 3);
+  const heights = new Float32Array(mainVertCount);
   const normals = new Float32Array(totalVerts * 3);
   const surfAttr = new Float32Array(totalVerts * 4);
   const hydroAttr = new Float32Array(totalVerts * 4);
   const caveAttr = new Float32Array(totalVerts * 3);
+  const checkCave = !skipCave && hasTerrainCaveInBox(
+    worldOriginX - CHUNK_SIZE * 0.5 - 24,
+    worldOriginX + CHUNK_SIZE * 0.5 + 24,
+    worldOriginZ - CHUNK_SIZE * 0.5 - 24,
+    worldOriginZ + CHUNK_SIZE * 0.5 + 24
+  );
 
   const tmpSample = {
     height: 0, moss: 0, cliff: 0, path: 0, scree: 0,
@@ -10597,6 +10659,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
       positions[vi * 3] = lx;
       positions[vi * 3 + 1] = tmpSample.height;
       positions[vi * 3 + 2] = lz;
+      heights[vi] = tmpSample.height;
 
       surfAttr[vi * 4] = tmpSample.glacier || 0;
       surfAttr[vi * 4 + 1] = tmpSample.cliff;
@@ -10608,7 +10671,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
       hydroAttr[vi * 4 + 2] = tmpSample.hummockAO;
       hydroAttr[vi * 4 + 3] = tmpSample.snow;
 
-      if (skipCave) {
+      if (!checkCave) {
         caveAttr[vi * 3] = 0.0;
         caveAttr[vi * 3 + 1] = 0.0;
         caveAttr[vi * 3 + 2] = -1e6;
@@ -10707,7 +10770,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
   geo.setIndex(new THREE.BufferAttribute(getChunkIndices(segs), 1));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return { geo, normals, segs };
+  return { geo, heights, normals, segs };
 }
 
 /**
@@ -12854,7 +12917,7 @@ function createTerrainSystem(texLib, scene) {
 
   clutterGroup.matrixAutoUpdate = false;
   clutterGroup.updateMatrix();
-  const terrainBatch = new THREE.BatchedMesh(360, 290000, 1280000, terrainMat);
+  const terrainBatch = new THREE.BatchedMesh(360, 480000, 2000000, terrainMat);
   terrainBatch.perObjectFrustumCulled = true;
   terrainBatch.sortObjects = false;
   terrainBatch.frustumCulled = false;
@@ -12961,9 +13024,11 @@ function createTerrainSystem(texLib, scene) {
     const surf = geo.attributes.aSurf;
     const hydro = geo.attributes.aHydro;
     const stride = FAR_RAD_SEGS + 1;
-    const rowsBudget = syncAll ? (FAR_RING_SEGS + 1) : (throttled ? 4 : (detailTier === 'high' ? 10 : 6));
+    const rowsBudget = syncAll ? (FAR_RING_SEGS + 1) : (throttled ? 2 : (detailTier === 'high' ? 4 : 3));
     const endR = Math.min(FAR_RING_SEGS, farJob.r + rowsBudget - 1);
+    const tFarStart = syncAll ? 0 : performance.now();
 
+    let lastDoneR = farJob.r - 1;
     for (let r = farJob.r; r <= endR; r++) {
       const rowRadius = mix(1200, 12800, Math.pow(r / FAR_RING_SEGS, 1.75));
       const overlapSink = (1.0 - smoothstep(1200, 1540, rowRadius)) * 2.2;
@@ -12978,9 +13043,11 @@ function createTerrainSystem(texLib, scene) {
         surf.setXYZW(i, _farTmpSample.glacier || 0, _farTmpSample.cliff, _farTmpSample.path, _farTmpSample.scree);
         hydro.setXYZW(i, _farTmpSample.wetness, _farTmpSample.riverMask, _farTmpSample.hummockAO, _farTmpSample.snow);
       }
+      lastDoneR = r;
+      if (!syncAll && (performance.now() - tFarStart) >= 1.4) break;
     }
 
-    farJob.r = endR + 1;
+    farJob.r = lastDoneR + 1;
     if (farJob.r > FAR_RING_SEGS) {
       finalizeFarRing(geo, farJob.sx, farJob.sz);
       farJob = null;
@@ -13020,6 +13087,27 @@ function createTerrainSystem(texLib, scene) {
     return outN;
   };
 
+  /** Bilinearly interpolate chunk-local height from precomputed height-grid (O(1), skips full sampleWorld). */
+  const sampleHeightFromGrid = (normGrid, lx, lz) => {
+    const { heights, segs } = normGrid;
+    const gridN = segs + 1;
+    const gx = Math.max(0, Math.min(segs - 1e-4, (lx / CHUNK_SIZE + 0.5) * segs));
+    const gz = Math.max(0, Math.min(segs - 1e-4, (lz / CHUNK_SIZE + 0.5) * segs));
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    const fx = gx - ix;
+    const fz = gz - iz;
+    const i00 = iz * gridN + ix;
+    const i10 = i00 + 1;
+    const i01 = i00 + gridN;
+    const i11 = i01 + 1;
+    const w00 = (1.0 - fx) * (1.0 - fz);
+    const w10 = fx * (1.0 - fz);
+    const w01 = (1.0 - fx) * fz;
+    const w11 = fx * fz;
+    return heights[i00] * w00 + heights[i10] * w10 + heights[i01] * w01 + heights[i11] * w11;
+  };
+
   /** Align dummy transform smoothly to hillside surface normal so flared rock/moss bases hug slopes seamlessly! */
   const alignToSlope = (wx, wz, yaw, slopeFollow = 0.85, normGrid = null, lx = 0, lz = 0) => {
     if (normGrid) {
@@ -13041,6 +13129,9 @@ function createTerrainSystem(texLib, scene) {
     }
     const getDetailNormal = (wx, wz, lx, lz, outN, step) => (
       chunkNormGrid ? sampleNormFromGrid(chunkNormGrid, lx, lz, outN) : getTerrainNormal(wx, wz, outN, step)
+    );
+    const getFastHeight = (wx, wz, lx, lz) => (
+      chunkNormGrid && chunkNormGrid.heights ? sampleHeightFromGrid(chunkNormGrid, lx, lz) : getTerrainHeight(wx, wz)
     );
 
     const ox = cx * CHUNK_SIZE;
@@ -13086,48 +13177,70 @@ function createTerrainSystem(texLib, scene) {
     }
 
     const _propCaveMeta = { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
-
-    const isInsideSettlementOrSpring = (wx, wz) => {
-      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
-      for (let k = 0; k < nearbyFeatures.length; k++) {
-        const f = nearbyFeatures[k];
-        if (f.village && Math.hypot(wx - f.village.x, wz - f.village.z) < f.village.radius + 6) return true;
-        for (let oi = 0; oi < f.outposts.length; oi++) {
-          if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 26) return true;
+    const chunkHasCave = hasTerrainCaveInBox(
+      ox - CHUNK_SIZE * 0.55,
+      ox + CHUNK_SIZE * 0.55,
+      oz - CHUNK_SIZE * 0.55,
+      oz + CHUNK_SIZE * 0.55
+    );
+    const settleZones = [];
+    const bldZones = [];
+    const chunkRad = CHUNK_SIZE * 0.72;
+    for (let k = 0; k < nearbyFeatures.length; k++) {
+      const f = nearbyFeatures[k];
+      if (f.village && Math.hypot(ox - f.village.x, oz - f.village.z) < f.village.radius + 6 + chunkRad) {
+        settleZones.push({ x: f.village.x, z: f.village.z, rSq: (f.village.radius + 6) * (f.village.radius + 6) });
+        for (let bi = 0; bi < f.village.buildings.length; bi++) {
+          const b = f.village.buildings[bi];
+          const br = b.radius + 1.8;
+          bldZones.push({ x: b.x, z: b.z, rSq: br * br });
         }
-        if (f.castles) {
-          for (let ci = 0; ci < f.castles.length; ci++) {
-            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 40) return true;
+      }
+      for (let oi = 0; oi < f.outposts.length; oi++) {
+        const op = f.outposts[oi];
+        if (Math.hypot(ox - op.x, oz - op.z) < 26 + chunkRad) {
+          settleZones.push({ x: op.x, z: op.z, rSq: 26 * 26 });
+          bldZones.push({ x: op.x, z: op.z, rSq: 22 * 22 });
+        }
+      }
+      if (f.castles) {
+        for (let ci = 0; ci < f.castles.length; ci++) {
+          const cs = f.castles[ci];
+          if (Math.hypot(ox - cs.x, oz - cs.z) < 40 + chunkRad) {
+            settleZones.push({ x: cs.x, z: cs.z, rSq: 40 * 40 });
+            bldZones.push({ x: cs.x, z: cs.z, rSq: 35 * 35 });
           }
         }
-        for (let hi = 0; hi < f.hotSprings.length; hi++) {
-          if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 4) return true;
+      }
+      for (let hi = 0; hi < f.hotSprings.length; hi++) {
+        const hs = f.hotSprings[hi];
+        if (Math.hypot(ox - hs.x, oz - hs.z) < hs.radius + 4 + chunkRad) {
+          const sr = hs.radius + 4;
+          const br = hs.radius + 1.5;
+          settleZones.push({ x: hs.x, z: hs.z, rSq: sr * sr });
+          bldZones.push({ x: hs.x, z: hs.z, rSq: br * br });
         }
+      }
+    }
+
+    const isInsideSettlementOrSpring = (wx, wz) => {
+      if (chunkHasCave && sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
+      for (let i = 0; i < settleZones.length; i++) {
+        const z = settleZones[i];
+        const dx = wx - z.x;
+        const dz = wz - z.z;
+        if (dx * dx + dz * dz < z.rSq) return true;
       }
       return false;
     };
 
     const isInsideBuildingFootprint = (wx, wz) => {
-      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
-      for (let k = 0; k < nearbyFeatures.length; k++) {
-        const f = nearbyFeatures[k];
-        if (f.village) {
-          for (let bi = 0; bi < f.village.buildings.length; bi++) {
-            const b = f.village.buildings[bi];
-            if (Math.hypot(wx - b.x, wz - b.z) < b.radius + 1.8) return true;
-          }
-        }
-        for (let oi = 0; oi < f.outposts.length; oi++) {
-          if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 22) return true;
-        }
-        if (f.castles) {
-          for (let ci = 0; ci < f.castles.length; ci++) {
-            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 35) return true;
-          }
-        }
-        for (let hi = 0; hi < f.hotSprings.length; hi++) {
-          if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 1.5) return true;
-        }
+      if (chunkHasCave && sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
+      for (let i = 0; i < bldZones.length; i++) {
+        const z = bldZones[i];
+        const dx = wx - z.x;
+        const dz = wz - z.z;
+        if (dx * dx + dz * dz < z.rSq) return true;
       }
       return false;
     };
@@ -13169,7 +13282,9 @@ function createTerrainSystem(texLib, scene) {
     // 2. Geologically Clustered Eldhraun Moss-Lava Fields, Basalt Rock Outcrops & Riverbank Shoals!
     // Cohesive sweeping lava-moss beds juxtapose densely piled mossy lava mounds & dark crags against open lupin/sedge meadows!
     const halfChunkRock = CHUNK_SIZE * 0.49;
-    const outcropCenters = lod === 0 ? 78 : lod === 1 ? 34 : 16;
+    const outcropScale = detailTier === 'high' ? 1.0 : (detailTier === 'med' ? 0.56 : 0.28);
+    const outcropBase = lod === 0 ? 78 : lod === 1 ? 34 : (detailTier === 'low' ? 0 : 16);
+    const outcropCenters = Math.round(outcropBase * outcropScale);
     for (let i = 0; i < outcropCenters; i++) {
       const cx0 = (hash2i(cx * 97 + i, cz * 53, 301) - 0.5) * CHUNK_SIZE;
       const cz0 = (hash2i(cx * 41, cz * 89 + i, 307) - 0.5) * CHUNK_SIZE;
@@ -13225,10 +13340,17 @@ function createTerrainSystem(texLib, scene) {
 
         const wx = ox + lx;
         const wz = oz + lz;
+        let bHeight = tmpSample.height;
+        const bScree = tmpSample.scree;
         if (b > 0) {
           if (isInsideSettlementOrSpring(wx, wz)) continue;
-          sampleWorld(wx, wz, tmpSample);
-          if (tmpSample.path > 0.24 || tmpSample.lakeDepth > 0.90) continue;
+          if (tmpSample.path > 0.08 || tmpSample.lakeShoreDist > -9.0) {
+            sampleWorld(wx, wz, tmpSample);
+            if (tmpSample.path > 0.24 || tmpSample.lakeDepth > 0.90) continue;
+            bHeight = tmpSample.height;
+          } else {
+            bHeight = getFastHeight(wx, wz, lx, lz);
+          }
         }
 
         const isCrag = !inRiver && hash2i(i + b * 3, 29, 503) > 0.30;
@@ -13238,11 +13360,11 @@ function createTerrainSystem(texLib, scene) {
           : (isCrag ? (0.72 + hash2i(i + b * 5, 31, 503) * 1.65) : (0.58 + hash2i(i + b * 5, 31, 503) * 1.25));
         const sc = baseSc * coreScale;
 
-        dummy.position.set(lx, tmpSample.height + (inRiver ? sc * 0.02 : -sc * 0.24), lz);
+        dummy.position.set(lx, bHeight + (inRiver ? sc * 0.02 : -sc * 0.24), lz);
         alignToSlope(wx, wz, hash2i(i + b, 33, 503) * 6.28, 0.78, chunkNormGrid, lx, lz);
         dummy.scale.set(sc * 1.24, sc * (isCrag ? 0.80 : 0.62), sc * 1.08);
         dummy.updateMatrix();
-        const mossAllow = inRiver ? 0.05 : clamp(1.0 - smoothstep(0.32, 0.76, tmpSample.scree), 0.08, 1.0);
+        const mossAllow = inRiver ? 0.05 : clamp(1.0 - smoothstep(0.32, 0.76, bScree), 0.08, 1.0);
         const rockTag = new THREE.Color(mossAllow, 1.0, 1.0);
         if (isCrag) {
           boulderMatsB.push(dummy.matrix.clone());
@@ -13292,8 +13414,9 @@ function createTerrainSystem(texLib, scene) {
 
       // Natural frost-heaved talus apron of smooth terrain-blended cobbles & pebbles spilling around every LOD0 outcrop!
       if (lod === 0) {
-        const satCobbles = 4 + Math.floor(hash2i(i, cx + cz * 7, 561) * 4);
-        for (let k = 0; k < satCobbles && cobbleMats.length < 220; k++) {
+        const satMaxCob = detailTier === 'high' ? 220 : (detailTier === 'med' ? 96 : 36);
+        const satCobbles = detailTier === 'low' ? 2 : (4 + Math.floor(hash2i(i, cx + cz * 7, 561) * 4));
+        for (let k = 0; k < satCobbles && cobbleMats.length < satMaxCob; k++) {
           const ang = hash2i(i * 13 + k, cx * 7 + cz, 563) * Math.PI * 2;
           const dist = 1.4 + Math.pow(hash2i(k * 7, i * 3, 569), 0.78) * 7.2;
           const ux = Math.cos(ang) * dist * stretch;
@@ -13304,7 +13427,7 @@ function createTerrainSystem(texLib, scene) {
           const swx = ox + slx;
           const swz = oz + slz;
           if (isInsideBuildingFootprint(swx, swz)) continue;
-          const sh = getTerrainHeight(swx, swz);
+          const sh = getFastHeight(swx, swz, slx, slz);
           const csc = (0.22 + hash2i(i + k, 71, 577) * 0.38) * mix(1.12, 0.72, dist / 8.6);
           dummy.position.set(slx, sh - csc * 0.22, slz);
           alignToSlope(swx, swz, hash2i(i, k, 593) * 6.28, 0.90, chunkNormGrid, slx, slz);
@@ -13314,8 +13437,9 @@ function createTerrainSystem(texLib, scene) {
           cobbleColors.push(pickStoneColor(i * 11 + k, cx * 17 + cz));
         }
 
-        const satStones = 3 + Math.floor(hash2i(i, cz + cx * 11, 603) * 3);
-        for (let k = 0; k < satStones && stoneMats.length < 220; k++) {
+        const satMaxSto = detailTier === 'high' ? 220 : (detailTier === 'med' ? 96 : 36);
+        const satStones = detailTier === 'low' ? 2 : (3 + Math.floor(hash2i(i, cz + cx * 11, 603) * 3));
+        for (let k = 0; k < satStones && stoneMats.length < satMaxSto; k++) {
           const pang = hash2i(i * 7 + k, cx + 19, 601) * Math.PI * 2;
           const pdist = 1.6 + Math.pow(hash2i(k * 5, i * 11, 605), 0.75) * 7.8;
           const plx = cx0 + Math.cos(pang) * pdist;
@@ -13324,7 +13448,7 @@ function createTerrainSystem(texLib, scene) {
           const pwx = ox + plx;
           const pwz = oz + plz;
           if (isInsideBuildingFootprint(pwx, pwz)) continue;
-          const ph = getTerrainHeight(pwx, pwz);
+          const ph = getFastHeight(pwx, pwz, plx, plz);
           const ps = 0.84 + hash2i(i + k, 83, 607) * 0.88;
           dummy.position.set(plx, ph - 0.02, plz);
           alignToSlope(pwx, pwz, hash2i(i + k, 87, 607) * 6.28, 0.96, chunkNormGrid, plx, plz);
@@ -13338,7 +13462,9 @@ function createTerrainSystem(texLib, scene) {
 
     // 3. Clustered Stony Gravel Pockets, Eroded Scree Patches & Mossy Cushion Groups (LOD0 — cohesive patches, not uniform scatter!)
     if (lod === 0) {
-      const stonePockets = 46;
+      const stonePockets = detailTier === 'high' ? 46 : (detailTier === 'med' ? 20 : 8);
+      const maxPocketCobbles = detailTier === 'high' ? 340 : (detailTier === 'med' ? 140 : 52);
+      const maxPocketStones = detailTier === 'high' ? 360 : (detailTier === 'med' ? 150 : 56);
       for (let i = 0; i < stonePockets; i++) {
         const cx0 = (hash2i(cx * 151 + i, cz * 67, 457) - 0.5) * CHUNK_SIZE;
         const cz0 = (hash2i(cx * 73, cz * 139 + i, 463) - 0.5) * CHUNK_SIZE;
@@ -13354,7 +13480,7 @@ function createTerrainSystem(texLib, scene) {
 
         const pRad = nearFeature ? (2.2 + hash2i(i, 11, 481) * 3.4) : (1.5 + hash2i(i, 11, 481) * 2.2);
         const cCount = 3 + Math.floor(hash2i(i, 13, 483) * 5);
-        for (let k = 0; k < cCount && cobbleMats.length < 340; k++) {
+        for (let k = 0; k < cCount && cobbleMats.length < maxPocketCobbles; k++) {
           const ang = hash2i(i * 17 + k, cx * 19 + cz, 485) * Math.PI * 2;
           const rFrac = k === 0 ? 0.0 : Math.pow(hash2i(k * 9 + i, cz * 13 + cx, 487), 0.72);
           const lx = cx0 + Math.cos(ang) * rFrac * pRad;
@@ -13363,7 +13489,7 @@ function createTerrainSystem(texLib, scene) {
           const wx = ox + lx;
           const wz = oz + lz;
           if (isInsideBuildingFootprint(wx, wz)) continue;
-          const hy = k === 0 ? tmpSample.height : getTerrainHeight(wx, wz);
+          const hy = k === 0 ? tmpSample.height : getFastHeight(wx, wz, lx, lz);
           const sc = (0.20 + hash2i(i + k, 19, 487) * 0.34) * mix(1.12, 0.72, rFrac);
           dummy.position.set(lx, hy - sc * 0.22, lz);
           alignToSlope(wx, wz, hash2i(i + k, 22, 487) * 6.28, 0.90, chunkNormGrid, lx, lz);
@@ -13374,7 +13500,7 @@ function createTerrainSystem(texLib, scene) {
         }
 
         const sCount = 4 + Math.floor(hash2i(i, 27, 521) * 5);
-        for (let k = 0; k < sCount && stoneMats.length < 360; k++) {
+        for (let k = 0; k < sCount && stoneMats.length < maxPocketStones; k++) {
           const ang = hash2i(i * 19 + k, cx * 23 + cz, 523) * Math.PI * 2;
           const rFrac = Math.pow(hash2i(k * 11 + i, cz * 17 + cx, 527), 0.75);
           const lx = cx0 + Math.cos(ang) * rFrac * (pRad * 1.25);
@@ -13383,7 +13509,7 @@ function createTerrainSystem(texLib, scene) {
           const wx = ox + lx;
           const wz = oz + lz;
           if (isInsideBuildingFootprint(wx, wz)) continue;
-          const hy = getTerrainHeight(wx, wz);
+          const hy = getFastHeight(wx, wz, lx, lz);
           const s = (nearFeature ? 0.88 : 0.74) + hash2i(i + k, 41, 547) * 0.90;
           dummy.position.set(lx, hy - 0.02, lz);
           alignToSlope(wx, wz, hash2i(i + k, 42, 547) * 6.28, 0.96, chunkNormGrid, lx, lz);
@@ -13431,6 +13557,7 @@ function createTerrainSystem(texLib, scene) {
         ? (7 + Math.floor(hash2i(i, cx + cz * 13, 687) * 6) + (lupinField > 0.54 ? 3 : 0))
         : (3 + Math.floor(hash2i(i, cx + cz * 13, 687) * 3));
 
+      const lupinNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
       for (let c = 0; c < count && lupinMats.length < maxLupins; c++) {
         const ang = hash2i(i * 19 + c, cz * 11 + cx, 689) * Math.PI * 2;
         const rFrac = Math.pow(hash2i(c * 23 + i, cx * 7 + cz, 691), 0.72);
@@ -13443,16 +13570,22 @@ function createTerrainSystem(texLib, scene) {
 
         const wxC = ox + lxC;
         const wzC = oz + lzC;
+        let lyC = tmpSample.height;
         if (c > 0) {
           if (isInsideBuildingFootprint(wxC, wzC)) continue;
-          sampleWorld(wxC, wzC, tmpSample);
-          if (tmpSample.path > 0.30 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.44 || tmpSample.snow > 0.20) continue;
+          if (lupinNearEdge) {
+            sampleWorld(wxC, wzC, tmpSample);
+            if (tmpSample.path > 0.30 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.44 || tmpSample.snow > 0.20) continue;
+            lyC = tmpSample.height;
+          } else {
+            lyC = getFastHeight(wxC, wzC, lxC, lzC);
+          }
         }
 
         // Tall, lush full blooms in colony core -> smaller buds around feathered rim
         const coreBoost = mix(1.24, 0.76, rFrac);
         const s = (0.86 + hash2i(i + c * 13, 61, 683) * 0.56) * coreBoost;
-        dummy.position.set(lxC, tmpSample.height - 0.06, lzC);
+        dummy.position.set(lxC, lyC - 0.06, lzC);
         dummy.rotation.set(
           (hash2i(i + c, 62, 683) - 0.5) * 0.14,
           hash2i(i + c, 63, 683) * 6.28,
@@ -13505,6 +13638,7 @@ function createTerrainSystem(texLib, scene) {
       const thicketRad = 1.45 + smoothstep(0.38, 0.76, bushField) * 2.15;
       const count = lod === 0 ? (3 + Math.floor(hash2i(i, cx * 19 + cz * 7, 661) * 5)) : 2;
 
+      const bushNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
       for (let c = 0; c < count && bushMats.length < maxBushes; c++) {
         const ang = hash2i(i * 13 + c, cx * 23 + cz, 663) * Math.PI * 2;
         const rFrac = c === 0 ? 0.0 : Math.pow(hash2i(c * 17 + i, cz * 19 + cx, 667), 0.72);
@@ -13515,15 +13649,21 @@ function createTerrainSystem(texLib, scene) {
 
         const wxC = ox + lxC;
         const wzC = oz + lzC;
+        let byC = tmpSample.height;
         if (c > 0) {
           if (isInsideBuildingFootprint(wxC, wzC)) continue;
-          sampleWorld(wxC, wzC, tmpSample);
-          if (tmpSample.path > 0.32 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.20) continue;
+          if (bushNearEdge) {
+            sampleWorld(wxC, wzC, tmpSample);
+            if (tmpSample.path > 0.32 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.20) continue;
+            byC = tmpSample.height;
+          } else {
+            byC = getFastHeight(wxC, wzC, lxC, lzC);
+          }
         }
 
         const coreScale = c === 0 ? 1.22 : mix(1.04, 0.70, rFrac);
         const s = (0.82 + hash2i(i + c * 11, 51, 661) * 0.64) * coreScale;
-        dummy.position.set(lxC, tmpSample.height - 0.05, lzC);
+        dummy.position.set(lxC, byC - 0.05, lzC);
         dummy.rotation.set(0, hash2i(i + c, 52, 661) * 6.28, 0);
         dummy.scale.set(s * 1.32, s * 0.92, s * 1.32);
         dummy.updateMatrix();
@@ -13536,7 +13676,7 @@ function createTerrainSystem(texLib, scene) {
           if (Math.abs(glx) <= halfChunk && Math.abs(glz) <= halfChunk) {
             const gwx = ox + glx;
             const gwz = oz + glz;
-            const gh = getTerrainHeight(gwx, gwz);
+            const gh = getFastHeight(gwx, gwz, glx, glz);
             const gs = 0.92 + hash2i(i, 47, 677) * 0.48;
             dummy.position.set(glx, gh - 0.06, glz);
             alignToSlope(gwx, gwz, hash2i(i, 48, 677) * 6.28, 0.92, chunkNormGrid, glx, glz);
@@ -13572,7 +13712,7 @@ function createTerrainSystem(texLib, scene) {
           const lxC = cx0 + Math.cos(ang) * r;
           const lzC = cz0 + Math.sin(ang) * r;
           if (Math.abs(lxC) > halfChunk || Math.abs(lzC) > halfChunk) continue;
-          const hy = c === 0 ? tmpSample.height : getTerrainHeight(ox + lxC, oz + lzC);
+          const hy = c === 0 ? tmpSample.height : getFastHeight(ox + lxC, oz + lzC, lxC, lzC);
           const s = 0.88 + hash2i(i + c, 71, 709) * 0.54;
           dummy.position.set(lxC, hy - 0.03, lzC);
           dummy.rotation.set(0, hash2i(i + c, 72, 709) * 6.28, 0);
@@ -13610,6 +13750,7 @@ function createTerrainSystem(texLib, scene) {
         const driftRad = isLushDrift ? (1.45 + smoothstep(0.38, 0.74, grassField) * 2.15) : 0.9;
         const count = isLushDrift ? (4 + Math.floor(hash2i(i, cx * 11 + cz * 19, 681) * 4)) : 1;
 
+        const grassNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
         for (let c = 0; c < count && grassMats.length < maxGrass; c++) {
           const ang = hash2i(i * 17 + c, cx * 31 + cz, 683) * Math.PI * 2;
           const rFrac = c === 0 ? 0.0 : Math.pow(hash2i(c * 13 + i, cz * 23 + cx, 685), 0.74);
@@ -13622,16 +13763,22 @@ function createTerrainSystem(texLib, scene) {
 
           const wxC = ox + lxC;
           const wzC = oz + lzC;
+          let gyC = tmpSample.height;
           if (c > 0) {
             if (isInsideBuildingFootprint(wxC, wzC)) continue;
-            sampleWorld(wxC, wzC, tmpSample);
-            if (tmpSample.path > 0.34 || tmpSample.riverMask > 0.24 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.22) continue;
+            if (grassNearEdge) {
+              sampleWorld(wxC, wzC, tmpSample);
+              if (tmpSample.path > 0.34 || tmpSample.riverMask > 0.24 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.22) continue;
+              gyC = tmpSample.height;
+            } else {
+              gyC = getFastHeight(wxC, wzC, lxC, lzC);
+            }
           }
 
           // Fuller, taller grass in drift core -> softer shorter tufts at cluster edge
           const coreBoost = mix(1.14, 0.76, rFrac);
           const s = (0.86 + hash2i(i + c * 9, 45, 677) * 0.58) * coreBoost;
-          dummy.position.set(lxC, tmpSample.height - 0.06, lzC);
+          dummy.position.set(lxC, gyC - 0.06, lzC);
           alignToSlope(wxC, wzC, hash2i(i + c, 46, 677) * 6.28, 0.92, chunkNormGrid, lxC, lzC);
           dummy.scale.set(s * 1.24, s, s * 1.24);
           dummy.updateMatrix();
@@ -13727,8 +13874,10 @@ function createTerrainSystem(texLib, scene) {
     // small flora/cobbles/cushions use tightly culled per-chunk InstancedMesh inside clutterGroup.
     const heroShadowMeshes = [];
     if (lod === 0) {
-      const mA = createInstancedProp(boulderGeoA, boulderMat, boulderMatsA, boulderColorsA, WHITE_COLOR, heroRockGroup, true, true, 10);
-      const mB = createInstancedProp(boulderGeoB, boulderMat, boulderMatsB, boulderColorsB, WHITE_COLOR, heroRockGroup, true, true, 10);
+      const geoA = detailTier === 'high' ? boulderGeoA : boulderGeoALod1;
+      const geoB = detailTier === 'high' ? boulderGeoB : boulderGeoBLod1;
+      const mA = createInstancedProp(geoA, boulderMat, boulderMatsA, boulderColorsA, WHITE_COLOR, heroRockGroup, true, true, 10);
+      const mB = createInstancedProp(geoB, boulderMat, boulderMatsB, boulderColorsB, WHITE_COLOR, heroRockGroup, true, true, 10);
       const mS = createInstancedProp(spireGeo, boulderMat, spireMats, null, WHITE_COLOR, heroRockGroup, true, true, 14);
       if (mA) heroShadowMeshes.push(mA);
       if (mB) heroShadowMeshes.push(mB);
@@ -13751,8 +13900,8 @@ function createTerrainSystem(texLib, scene) {
 
   const _chunkMat = new THREE.Matrix4();
   function buildChunkTerrainMesh(cx, cz, geoLod) {
-    const segs = LOD_SEGS[geoLod];
-    const { geo, normals } = buildChunkGeometry(cx, cz, segs, geoLod >= 3);
+    const segs = (terrainShaderFast || detailTier !== 'high') ? LOD_SEGS_FAST[geoLod] : LOD_SEGS[geoLod];
+    const { geo, heights, normals } = buildChunkGeometry(cx, cz, segs, geoLod >= 3);
     let terrainGeoId;
     try {
       terrainGeoId = terrainBatch.addGeometry(geo);
@@ -13768,7 +13917,7 @@ function createTerrainSystem(texLib, scene) {
       geoLod,
       terrainGeoId,
       terrainInstId,
-      normGrid: geoLod <= 1 ? { normals, segs } : null
+      normGrid: geoLod <= 1 ? { heights, normals, segs } : null
     };
   }
 
@@ -13794,9 +13943,10 @@ function createTerrainSystem(texLib, scene) {
   }
 
   function syncHeroRockShadows(pcx, pcz) {
+    const allowRockShadows = detailTier === 'high';
     for (const c of chunks.values()) {
       if (c.heroShadowMeshes.length === 0) continue;
-      const cast = (Math.abs(c.cx - pcx) + Math.abs(c.cz - pcz)) <= 1;
+      const cast = allowRockShadows && (Math.abs(c.cx - pcx) + Math.abs(c.cz - pcz)) <= 1;
       for (let i = 0; i < c.heroShadowMeshes.length; i++) {
         c.heroShadowMeshes[i].castShadow = cast;
       }
@@ -13853,23 +14003,28 @@ function createTerrainSystem(texLib, scene) {
     lastUpdatePcz = pcz;
 
     const needed = new Map();
-    for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
-      for (let dx = -GRID_RADIUS; dx <= GRID_RADIUS; dx++) {
-        // Circular chunk coverage guarantees >= 1400m overlap with farMesh while skipping outer corner LOD3 chunks.
-        if (dx * dx + dz * dz > 106) continue;
+    const activeGridR = detailTier === 'high' ? GRID_RADIUS : 8;
+    const activeRadSq = detailTier === 'high' ? 106 : 70;
+    for (let dz = -activeGridR; dz <= activeGridR; dz++) {
+      for (let dx = -activeGridR; dx <= activeGridR; dx++) {
+        // Circular chunk coverage guarantees >= 1280..1400m overlap with farMesh while skipping outer corner LOD3 chunks.
+        if (dx * dx + dz * dz > activeRadSq) continue;
         const cx = pcx + dx;
         const cz = pcz + dz;
         const ring = Math.max(Math.abs(dx), Math.abs(dz));
+        let dLod = getDetailLodForRing(ring);
+        if (detailTier !== 'high' && dLod === 2 && ring > 3) dLod = 3;
         needed.set(`${cx},${cz}`, {
           cx,
           cz,
           geoLod: getLodForRing(ring),
-          detailLod: getDetailLodForRing(ring),
+          detailLod: dLod,
           ring
         });
       }
     }
 
+    const buildStart = syncAll ? 0 : performance.now();
     for (const [key, chunk] of chunks.entries()) {
       if (!needed.has(key)) {
         disposeChunk(chunk);
@@ -13887,35 +14042,60 @@ function createTerrainSystem(texLib, scene) {
     queue.sort((a, b) => a.spec.ring - b.spec.ring);
 
     const budget = syncAll ? queue.length : MAX_BUILDS_PER_FRAME;
-    const maxHeavy = syncAll ? queue.length : (detailTier === 'high' ? 2 : 1);
-    const buildStart = syncAll ? 0 : performance.now();
+    const maxHeavy = syncAll ? queue.length : 1;
     let builtCount = 0;
     let heavyCount = 0;
-    for (let i = 0; i < queue.length && builtCount < budget; i++) {
+    let deferredWork = false;
+    for (let i = 0; i < queue.length; i++) {
+      if (!syncAll && (builtCount >= budget || (builtCount > 0 && (performance.now() - buildStart) > 3.5))) {
+        deferredWork = true;
+        break;
+      }
       const { key, spec, existing } = queue[i];
       const needGeo = !existing || existing.geoLod !== spec.geoLod;
       const needDetail = !existing || existing.detailLod !== spec.detailLod;
       const isHeavy = (needGeo && spec.geoLod <= 1) || (needDetail && spec.detailLod <= 1);
-      if (!syncAll && isHeavy && heavyCount >= maxHeavy) continue;
-      if (!syncAll && builtCount > 0 && (performance.now() - buildStart) > 4.5) break;
+      if (!syncAll && isHeavy && heavyCount >= maxHeavy) {
+        deferredWork = true;
+        continue;
+      }
 
       if (!existing) {
         const tMesh = buildChunkTerrainMesh(spec.cx, spec.cz, spec.geoLod);
-        const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, tMesh.normGrid);
-        chunks.set(key, {
-          key,
-          cx: spec.cx,
-          cz: spec.cz,
-          geoLod: spec.geoLod,
-          detailLod: spec.detailLod,
-          terrainGeoId: tMesh.terrainGeoId,
-          terrainInstId: tMesh.terrainInstId,
-          normGrid: tMesh.normGrid,
-          batchedRefs: details.batchedRefs,
-          propMeshes: details.propMeshes,
-          heroShadowMeshes: details.heroShadowMeshes,
-          colliders: details.colliders
-        });
+        const splitDetail = !syncAll && spec.geoLod <= 1 && spec.detailLod <= 1 && (performance.now() - buildStart) > 2.2;
+        if (splitDetail) {
+          deferredWork = true;
+          chunks.set(key, {
+            key,
+            cx: spec.cx,
+            cz: spec.cz,
+            geoLod: spec.geoLod,
+            detailLod: -1,
+            terrainGeoId: tMesh.terrainGeoId,
+            terrainInstId: tMesh.terrainInstId,
+            normGrid: tMesh.normGrid,
+            batchedRefs: [],
+            propMeshes: [],
+            heroShadowMeshes: [],
+            colliders: []
+          });
+        } else {
+          const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, tMesh.normGrid);
+          chunks.set(key, {
+            key,
+            cx: spec.cx,
+            cz: spec.cz,
+            geoLod: spec.geoLod,
+            detailLod: spec.detailLod,
+            terrainGeoId: tMesh.terrainGeoId,
+            terrainInstId: tMesh.terrainInstId,
+            normGrid: tMesh.normGrid,
+            batchedRefs: details.batchedRefs,
+            propMeshes: details.propMeshes,
+            heroShadowMeshes: details.heroShadowMeshes,
+            colliders: details.colliders
+          });
+        }
       } else {
         if (needGeo) {
           disposeChunkTerrainMesh(existing);
@@ -13925,7 +14105,14 @@ function createTerrainSystem(texLib, scene) {
           existing.terrainInstId = tMesh.terrainInstId;
           existing.normGrid = tMesh.normGrid;
         }
-        if (needDetail) {
+        const splitDetail = !syncAll && needGeo && needDetail && spec.detailLod <= 1 && (performance.now() - buildStart) > 2.2;
+        if (splitDetail) {
+          if (existing.detailLod !== -1) {
+            disposeChunkDetails(existing);
+            existing.detailLod = -1;
+          }
+          deferredWork = true;
+        } else if (needDetail) {
           disposeChunkDetails(existing);
           const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, existing.normGrid);
           existing.detailLod = spec.detailLod;
@@ -13942,8 +14129,10 @@ function createTerrainSystem(texLib, scene) {
     if (needGridUpdate || builtCount > 0 || syncAll) {
       syncHeroRockShadows(pcx, pcz);
     }
-    hasPendingChunks = queue.length > builtCount;
-    updateFarRing(centerX, centerZ, syncFar, heavyCount > 0);
+    hasPendingChunks = deferredWork;
+    if (syncAll || syncFar || builtCount === 0) {
+      updateFarRing(centerX, centerZ, syncFar, heavyCount > 0);
+    }
   }
 
   const _colOutTmp = [];
@@ -13981,16 +14170,27 @@ function createTerrainSystem(texLib, scene) {
     terrainShaderFast = next;
     terrainMat.defines = next ? { IS_MOBILE_TERRAIN: 1 } : undefined;
     terrainMat.needsUpdate = true;
+    if (chunks.size > 0 && detailTier === 'high') {
+      for (const c of chunks.values()) c.geoLod = -1;
+      hasPendingChunks = true;
+    }
   }
 
   function setDetailTier(tier, centerX, centerZ) {
     const next = tier === 'low' || tier === 'med' ? tier : 'high';
     if (detailTier === next) return;
+    const prevWasHigh = detailTier === 'high';
     detailTier = next;
-    if (chunks.size > 0 && typeof centerX === 'number' && typeof centerZ === 'number') {
-      for (const c of chunks.values()) c.detailLod = -1;
+    const nowIsHigh = next === 'high';
+    if (chunks.size > 0) {
+      for (const c of chunks.values()) {
+        c.detailLod = -1;
+        if (prevWasHigh !== nowIsHigh) c.geoLod = -1;
+      }
       hasPendingChunks = true;
-      update(centerX, centerZ, true, false);
+      if (typeof centerX === 'number' && typeof centerZ === 'number') {
+        update(centerX, centerZ, false, false);
+      }
     } else if (typeof centerX === 'number' && typeof centerZ === 'number') {
       rebuildAll(centerX, centerZ);
     }
@@ -16752,30 +16952,49 @@ function createWaterSystem(texLib, scene) {
     lastWaterPcx = 1e9;
     lastWaterPcz = 1e9;
     lastWaterBand = 1e9;
+    hasPendingWater = true;
     glacialLakeMat.uniforms.uLocalDepthRect.value.w = 0.0;
     update(centerX, centerZ);
   }
 
-  function update(centerX, centerZ) {
+  let hasPendingWater = true;
+
+  function update(centerX, centerZ, allowBuild = true) {
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
     const pBand = Math.round(centerX / TRUNK_SPACING);
-    if (pcx === lastWaterPcx && pcz === lastWaterPcz && pBand === lastWaterBand) return;
+    const gridMoved = pcx !== lastWaterPcx || pcz !== lastWaterPcz || pBand !== lastWaterBand;
+    if (!gridMoved && !hasPendingWater) return;
+    const isSync = lastWaterPcx > 1e8 || Math.abs(pcx - lastWaterPcx) > 1 || Math.abs(pcz - lastWaterPcz) > 1 || Math.abs(pBand - lastWaterBand) > 1;
+    if (!isSync && !allowBuild) {
+      hasPendingWater = true;
+      return;
+    }
     lastWaterPcx = pcx;
     lastWaterPcz = pcz;
     lastWaterBand = pBand;
+    const tStart = isSync ? 0 : performance.now();
+    let builtCount = 0;
+    let deferred = false;
+    const canBuildMore = () => isSync || builtCount === 0 || (performance.now() - tStart) < 2.8;
     const needed = new Set();
 
+    const hydroPairs = [];
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const cx = pcx + dx;
         const cz = pcz + dz;
         const key = `${cx},${cz}`;
         needed.add(key);
-        if (!activeCells.has(key)) {
-          activeCells.set(key, buildCellHydro(cx, cz));
-        }
+        if (!activeCells.has(key)) hydroPairs.push({ cx, cz, key, d2: dx * dx + dz * dz });
       }
+    }
+    hydroPairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < hydroPairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = hydroPairs[i];
+      activeCells.set(p.key, buildCellHydro(p.cx, p.cz));
+      builtCount++;
     }
 
     for (const [key, cell] of activeCells.entries()) {
@@ -16788,18 +17007,24 @@ function createWaterSystem(texLib, scene) {
 
     // Stream 3D natural random terrain caves (grottos, lava tubes & deep caverns) out to 2km (5x5 cells)!
     const neededCaveCells = new Set();
+    const cavePairs = [];
     for (let dz = -2; dz <= 2; dz++) {
       for (let dx = -2; dx <= 2; dx++) {
         const cx = pcx + dx;
         const cz = pcz + dz;
         const key = `${cx},${cz}`;
         neededCaveCells.add(key);
-        if (!activeCaveCells.has(key)) {
-          const built = buildCellLandCaves(cx, cz, caveRockMat, riverMat);
-          if (built) root.add(built.group);
-          activeCaveCells.set(key, built);
-        }
+        if (!activeCaveCells.has(key)) cavePairs.push({ cx, cz, key, d2: dx * dx + dz * dz });
       }
+    }
+    cavePairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < cavePairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = cavePairs[i];
+      const built = buildCellLandCaves(p.cx, p.cz, caveRockMat, riverMat);
+      if (built) root.add(built.group);
+      activeCaveCells.set(p.key, built);
+      builtCount++;
     }
     for (const [key, built] of activeCaveCells.entries()) {
       if (!neededCaveCells.has(key)) {
@@ -16813,28 +17038,34 @@ function createWaterSystem(texLib, scene) {
 
     // Stream continuous unbroken 4km infinite glacial trunk rivers + sculpted 3D volcanic cave tunnels under mountains!
     const neededTrunks = new Set();
+    const trunkPairs = [];
     for (let db = -1; db <= 1; db++) {
       const band = pBand + db;
       for (let dz = -2; dz <= 2; dz++) {
         const zIdx = pcz + dz;
         const key = `${band},${zIdx}`;
         neededTrunks.add(key);
-        if (!activeTrunkSegs.has(key)) {
-          const segGroup = new THREE.Group();
-          const disposables = [];
-          const geo = buildTrunkRiverSegment(band, zIdx);
-          const mesh = new THREE.Mesh(geo, riverMat);
-          mesh.renderOrder = 2;
-          segGroup.add(mesh);
-          disposables.push(geo);
-
-          segGroup.updateMatrixWorld(true);
-          segGroup.matrixAutoUpdate = false;
-          mesh.matrixAutoUpdate = false;
-          root.add(segGroup);
-          activeTrunkSegs.set(key, { group: segGroup, disposables });
-        }
+        if (!activeTrunkSegs.has(key)) trunkPairs.push({ band, zIdx, key, d2: db * db * 4 + dz * dz });
       }
+    }
+    trunkPairs.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < trunkPairs.length; i++) {
+      if (!canBuildMore()) { deferred = true; break; }
+      const p = trunkPairs[i];
+      const segGroup = new THREE.Group();
+      const disposables = [];
+      const geo = buildTrunkRiverSegment(p.band, p.zIdx);
+      const mesh = new THREE.Mesh(geo, riverMat);
+      mesh.renderOrder = 2;
+      segGroup.add(mesh);
+      disposables.push(geo);
+
+      segGroup.updateMatrixWorld(true);
+      segGroup.matrixAutoUpdate = false;
+      mesh.matrixAutoUpdate = false;
+      root.add(segGroup);
+      activeTrunkSegs.set(p.key, { group: segGroup, disposables });
+      builtCount++;
     }
     for (const [key, seg] of activeTrunkSegs.entries()) {
       if (!neededTrunks.has(key)) {
@@ -16854,6 +17085,7 @@ function createWaterSystem(texLib, scene) {
         const rc = rcList[i];
         neededRiverCaves.add(rc.id);
         if (!activeRiverCaves.has(rc.id)) {
+          if (!canBuildMore()) { deferred = true; continue; }
           const caveGeo = buildSingleRiverCaveGeo(rc);
           if (caveGeo) {
             const caveMesh = new THREE.Mesh(caveGeo, caveRockMat);
@@ -16864,6 +17096,7 @@ function createWaterSystem(texLib, scene) {
             root.add(caveMesh);
             activeRiverCaves.set(rc.id, { mesh: caveMesh, geo: caveGeo });
           }
+          builtCount++;
         }
       }
     }
@@ -16882,6 +17115,7 @@ function createWaterSystem(texLib, scene) {
       const lake = visibleLakes[i];
       neededLakes.add(lake.id);
       if (!activeLakes.has(lake.id)) {
+        if (!canBuildMore()) { deferred = true; continue; }
         const geo = buildLakeGeometry(lake);
         if (geo) {
           const mesh = new THREE.Mesh(geo, glacialLakeMat);
@@ -16892,6 +17126,7 @@ function createWaterSystem(texLib, scene) {
           lakeGroup.add(mesh);
           activeLakes.set(lake.id, { lake, mesh, geo });
         }
+        builtCount++;
       }
     }
     for (const [id, entry] of activeLakes.entries()) {
@@ -16902,9 +17137,12 @@ function createWaterSystem(texLib, scene) {
       }
     }
 
-    waterfallPositions.length = 0;
-    for (const cell of activeCells.values()) {
-      for (const p of cell.cellWaterfalls) waterfallPositions.push(p);
+    hasPendingWater = deferred;
+    if (gridMoved || builtCount > 0 || isSync) {
+      waterfallPositions.length = 0;
+      for (const cell of activeCells.values()) {
+        for (const p of cell.cellWaterfalls) waterfallPositions.push(p);
+      }
     }
   }
 
@@ -23219,6 +23457,7 @@ function createLandmarkSystem(texLib, scene) {
 
   let lastLmPcx = 1e9;
   let lastLmPcz = 1e9;
+  let hasPendingLm = true;
 
   function rebuildAll(centerX, centerZ) {
     for (const c of activeCells.values()) {
@@ -23230,39 +23469,61 @@ function createLandmarkSystem(texLib, scene) {
     syncVolcanoLandmark();
     lastLmPcx = 1e9;
     lastLmPcz = 1e9;
+    hasPendingLm = true;
     update(centerX, centerZ, 0.016);
   }
 
-  function update(centerX, centerZ, dt = 0.016, centerY = null, gameHours = null) {
+  function update(centerX, centerZ, dt = 0.016, centerY = null, gameHours = null, allowBuild = true) {
     if (typeof gameHours === 'number' && Number.isFinite(gameHours)) {
       latestGameHours = gameHours;
     }
     const pcx = Math.round(centerX / CELL_SIZE);
     const pcz = Math.round(centerZ / CELL_SIZE);
-    if (pcx !== lastLmPcx || pcz !== lastLmPcz) {
-      lastLmPcx = pcx;
-      lastLmPcz = pcz;
-      const needed = new Set();
+    if (pcx !== lastLmPcx || pcz !== lastLmPcz || hasPendingLm) {
+      const isSync = lastLmPcx > 1e8 || Math.abs(pcx - lastLmPcx) > 1 || Math.abs(pcz - lastLmPcz) > 1;
+      if (!isSync && !allowBuild) {
+        hasPendingLm = true;
+      } else {
+        lastLmPcx = pcx;
+        lastLmPcz = pcz;
+        const needed = new Set();
+        const missing = [];
 
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const cx = pcx + dx;
-          const cz = pcz + dz;
-          const key = `${cx},${cz}`;
-          needed.add(key);
-          if (!activeCells.has(key)) {
-            activeCells.set(key, buildCellLandmarks(cx, cz));
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cx = pcx + dx;
+            const cz = pcz + dz;
+            const key = `${cx},${cz}`;
+            needed.add(key);
+            if (!activeCells.has(key)) {
+              missing.push({ cx, cz, key, d2: dx * dx + dz * dz });
+            }
           }
         }
-      }
 
-      for (const [key, cell] of activeCells.entries()) {
-        if (!needed.has(key)) {
-          for (const b of cell.buildings) disposeBuildingInterior(b, cell);
-          root.remove(cell.group);
-          if (cell.disposables) cell.disposables.forEach((d) => d.dispose && d.dispose());
-          activeCells.delete(key);
+        for (const [key, cell] of activeCells.entries()) {
+          if (!needed.has(key)) {
+            for (const b of cell.buildings) disposeBuildingInterior(b, cell);
+            root.remove(cell.group);
+            if (cell.disposables) cell.disposables.forEach((d) => d.dispose && d.dispose());
+            activeCells.delete(key);
+          }
         }
+
+        missing.sort((a, b) => a.d2 - b.d2);
+        const tStart = isSync ? 0 : performance.now();
+        let built = 0;
+        let deferred = false;
+        for (let i = 0; i < missing.length; i++) {
+          if (!isSync && built > 0 && (performance.now() - tStart) >= 2.8) {
+            deferred = true;
+            break;
+          }
+          const m = missing[i];
+          activeCells.set(m.key, buildCellLandmarks(m.cx, m.cz));
+          built++;
+        }
+        hasPendingLm = deferred;
       }
     }
 
@@ -29830,19 +30091,16 @@ const {getWorldSeed,
 
 
 const ENEMY_CELL_SIZE = 200.0;
-const ENEMY_GRID_RANGE = 4;
 const MIN_SPAWN_DIST_M = 85.0;
-const LOD_SWITCH_DIST = 95.0;
-const DEGEN_SWITCH_DIST = 360.0;
 const MAX_ACTIVE_RIGS = 12;
 const MAX_LOD_RIGS = 48;
 const MAX_DEGEN_INSTANCES = 2048;
 const NIGHT_SPAWN_THRESHOLD = 0.45;
 const DAY_CELL_GROUPS = 1;
-const NIGHT_CELL_GROUPS = 3;
+const NIGHT_CELL_GROUPS = 2;
 const DAY_WAVE_INTERVAL_SEC = 75.0;
 const NIGHT_WAVE_INTERVAL_SEC = 18.0;
-const MAX_DYNAMIC_WAVE_GHOSTS = 45;
+const MAX_DYNAMIC_WAVE_GHOSTS = 30;
 const GROUP_MIN_SIZE = 2;
 const GROUP_MAX_SIZE = 5;
 const DETECT_RADIUS = 50.0;
@@ -30182,8 +30440,31 @@ function createEnemySystem({
   const pendingProvokes = [];
 
   let activeSeedInt = seedFromString(getWorldSeed());
+  let mobileMode = false;
+  let enemyGridRange = 3;
+  let lodSwitchDist = 95.0;
+  let degenSwitchDist = 360.0;
+  let activeRigCap = MAX_ACTIVE_RIGS;
+  let lodRigCap = MAX_LOD_RIGS;
   let lastCellX = 1e9;
   let lastCellZ = 1e9;
+  let hasPendingEnemyCells = false;
+  let pendingNightSync = false;
+
+  function setMobileMode(enabled) {
+    const next = Boolean(enabled);
+    const changed = next !== mobileMode;
+    mobileMode = next;
+    enemyGridRange = mobileMode ? 2 : 3;
+    lodSwitchDist = mobileMode ? 58.0 : 95.0;
+    degenSwitchDist = mobileMode ? 260.0 : 360.0;
+    activeRigCap = mobileMode ? 6 : MAX_ACTIVE_RIGS;
+    lodRigCap = mobileMode ? 20 : MAX_LOD_RIGS;
+    if (changed) {
+      lastCellX = 1e9;
+      lastCellZ = 1e9;
+    }
+  }
   let timeSec = 0.0;
   let enemiesNeutralized = 0;
   let nearestAlertId = null;
@@ -30328,14 +30609,9 @@ function createEnemySystem({
     enemyCells.set(key, list);
   }
 
-  function syncNightCells(px, pz, sp, nightActive) {
-    for (const [key, list] of enemyCells.entries()) {
-      if (nightActive) {
-        const comma = key.indexOf(',');
-        const cx = Number(key.slice(0, comma));
-        const cz = Number(key.slice(comma + 1));
-        populateCellGroups(cx, cz, list, sp, px, pz, true);
-      } else {
+  function syncNightCells(px, pz, sp, nightActive, maxCells = Infinity) {
+    if (!nightActive) {
+      for (const list of enemyCells.values()) {
         for (let i = list.length - 1; i >= 0; i--) {
           const g = list[i];
           if (g.isNightSpawn && !g.aggroed && g.forcedChaseTimer <= 0 && g.state === 'idle') {
@@ -30344,8 +30620,6 @@ function createEnemySystem({
           }
         }
       }
-    }
-    if (!nightActive) {
       for (let i = manualGhosts.length - 1; i >= 0; i--) {
         const g = manualGhosts[i];
         if (g.isDynamicWave && g.isNightSpawn && !g.aggroed && g.forcedChaseTimer <= 0 && g.state === 'idle') {
@@ -30353,7 +30627,20 @@ function createEnemySystem({
           manualGhosts.splice(i, 1);
         }
       }
+      return false;
     }
+
+    let built = 0;
+    for (const [key, list] of enemyCells.entries()) {
+      if (list.some((g) => g.nightSlot >= DAY_CELL_GROUPS)) continue;
+      if (built >= maxCells) return true;
+      const comma = key.indexOf(',');
+      const cx = Number(key.slice(0, comma));
+      const cz = Number(key.slice(comma + 1));
+      populateCellGroups(cx, cz, list, sp, px, pz, true);
+      built++;
+    }
+    return false;
   }
 
   function spawnPeriodicWaveGroup(px, pz, nightActive) {
@@ -30436,27 +30723,37 @@ function createEnemySystem({
     const ecx = Math.round(px / ENEMY_CELL_SIZE);
     const ecz = Math.round(pz / ENEMY_CELL_SIZE);
     const cellMoved = ecx !== lastCellX || ecz !== lastCellZ;
-    if (!cellMoved && nightActive === lastNightActive) return;
+    if (!cellMoved && nightActive === lastNightActive && !hasPendingEnemyCells && !pendingNightSync) return;
 
     const sp = findSpawnPosition();
-    if (cellMoved) {
+    if (cellMoved || hasPendingEnemyCells) {
+      const isSync = lastCellX > 1e8 || Math.abs(ecx - lastCellX) > 1 || Math.abs(ecz - lastCellZ) > 1;
       lastCellX = ecx;
       lastCellZ = ecz;
       const keep = new Set();
-      for (let dz = -ENEMY_GRID_RANGE; dz <= ENEMY_GRID_RANGE; dz++) {
-        for (let dx = -ENEMY_GRID_RANGE; dx <= ENEMY_GRID_RANGE; dx++) {
+      const missing = [];
+      for (let dz = -enemyGridRange; dz <= enemyGridRange; dz++) {
+        for (let dx = -enemyGridRange; dx <= enemyGridRange; dx++) {
           const key = `${ecx + dx},${ecz + dz}`;
           keep.add(key);
-          buildEnemyCell(ecx + dx, ecz + dz, sp, px, pz, nightActive);
+          if (!enemyCells.has(key)) {
+            missing.push({ cx: ecx + dx, cz: ecz + dz, d2: dx * dx + dz * dz });
+          }
         }
       }
       for (const key of Array.from(enemyCells.keys())) {
         if (!keep.has(key)) disposeEnemyCell(key);
       }
+      missing.sort((a, b) => a.d2 - b.d2);
+      const maxBuild = isSync ? missing.length : 2;
+      for (let i = 0; i < missing.length && i < maxBuild; i++) {
+        buildEnemyCell(missing[i].cx, missing[i].cz, sp, px, pz, nightActive);
+      }
+      hasPendingEnemyCells = missing.length > maxBuild;
     }
-    if (nightActive !== lastNightActive) {
+    if (nightActive !== lastNightActive || pendingNightSync) {
       lastNightActive = nightActive;
-      syncNightCells(px, pz, sp, nightActive);
+      pendingNightSync = syncNightCells(px, pz, sp, nightActive, 3);
       if (nightActive) nightWaveTimer = Math.min(nightWaveTimer, 2.5);
     }
   }
@@ -30864,9 +31161,9 @@ function createEnemySystem({
           targetVx = (moveDx / moveDist) * speed;
           targetVz = (moveDz / moveDist) * speed;
         }
-      } else {
+      } else if (distP < 165.0) {
         g.sprayWindupTimer = 0.0;
-        // Gentle idle drift around tether anchor
+        // Gentle idle drift around tether anchor (skip far horizon ghosts >165m!)
         const patrolSpeed = g.isGolden ? GOLDEN_PATROL_SPEED : PATROL_SPEED;
         const patrolX = g.homeX + Math.sin(timeSec * (g.isGolden ? 0.58 : 0.38) + g.phase) * 3.8;
         const patrolZ = g.homeZ + Math.cos(timeSec * (g.isGolden ? 0.48 : 0.31) + g.phase * 1.4) * 3.8;
@@ -30878,6 +31175,12 @@ function createEnemySystem({
           targetVz = (dpz / dpd) * patrolSpeed;
           g.yaw = mix(g.yaw, Math.atan2(dpx, dpz), clamp(safeDt * 2.5, 0, 1));
         }
+      } else {
+        g.sprayWindupTimer = 0.0;
+        g._distTmp = distP;
+        const farBob = Math.sin(timeSec * 1.55 + g.phase) * 0.22;
+        g.y = g.groundY + hoverBase + farBob;
+        continue;
       }
 
       // Skip expensive O(N^2) separation on hundreds of distant idle horizon ghosts
@@ -30939,8 +31242,8 @@ function createEnemySystem({
     for (let i = 0; i < _allGhosts.length; i++) {
       const g = _allGhosts[i];
       const d = g._distTmp !== undefined ? g._distTmp : Math.hypot(g.x - porterPos.x, g.z - porterPos.z);
-      const wantDetail = (d < LOD_SWITCH_DIST || g.state === 'dying') && detailUsed < MAX_ACTIVE_RIGS;
-      const wantFar = !wantDetail && d < DEGEN_SWITCH_DIST && lodUsed < MAX_LOD_RIGS;
+      const wantDetail = (d < lodSwitchDist || g.state === 'dying') && detailUsed < activeRigCap;
+      const wantFar = !wantDetail && d < degenSwitchDist && lodUsed < lodRigCap;
 
       if (wantDetail) {
         if (g.lodRig) {
@@ -30997,7 +31300,7 @@ function createEnemySystem({
         // Ultra-far ghosts never disappear at a distance cap; they degenerate into a single minimal tapered needle
         if (g.rig || g.lodRig) releaseRig(g);
         g.lodTier = 'degenerate';
-        const farFactor = clamp((d - DEGEN_SWITCH_DIST) / 3600.0, 0.0, 1.0);
+        const farFactor = clamp((d - degenSwitchDist) / 3600.0, 0.0, 1.0);
         const xzScale = mix(1.0, 1.65, farFactor);
         const yScale = mix(1.0, 0.42, farFactor);
         const off = degenUsed * 16;
@@ -31454,6 +31757,7 @@ function createEnemySystem({
     spawnGhostAt,
     clear,
     prewarmMaterials,
+    setMobileMode,
     getEnemiesSummary,
     getSprayProjectiles,
     getNeutralizedCount: () => enemiesNeutralized,
@@ -34291,6 +34595,7 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     plasmaShotCost: PLASMA_SHOT_COST,
     maxInventoryCapacity: MAX_INVENTORY_CAPACITY,
     maxCarriedDishes: MAX_CARRIED_DISHES,
+    setMobileMode: (v) => getOrInitEnemySys().setMobileMode(v),
     getEnemies: () => getOrInitEnemySys().getEnemiesSummary(porter.state.pos.x, porter.state.pos.z),
     spawnGhostAt: (x, z, variant = null) => getOrInitEnemySys().spawnGhostAt(x, z, variant),
     getEnemySprayProjectiles: () => getOrInitEnemySys().getSprayProjectiles(),
@@ -34414,10 +34719,12 @@ function createComposerTarget(w, h, samples, withDepth) {
 
 let msaaTarget = createComposerTarget(rtW, rtH, IS_MOBILE_PRIMARY ? 0 : 2, !IS_MOBILE_PRIMARY);
 
+let activeMobileMode = IS_MOBILE_PRIMARY;
+
 // Lightweight planar mirror reflection RT (scales with active render resolution -> fast even at 240p!)
-function calcReflSize(w, h) {
+function calcReflSize(w, h, isMob = activeMobileMode) {
   const aspect = w / Math.max(h, 1);
-  const maxW = IS_MOBILE_PRIMARY ? 360 : 640;
+  const maxW = isMob ? 360 : 640;
   const rw = Math.min(maxW, Math.max(200, Math.round(w * 0.42)));
   const rh = Math.max(112, Math.round(rw / Math.max(aspect, 0.5)));
   return [rw, rh];
@@ -35040,9 +35347,6 @@ reflSkyMesh.frustumCulled = false;
 reflSkyScene.add(reflSkyMesh);
 
 const envCtrl = createEnvironmentController(scene, renderer, skyDome);
-if (IS_MOBILE_PRIMARY && envCtrl.sunLight && envCtrl.sunLight.shadow) {
-  envCtrl.sunLight.shadow.mapSize.set(512, 512);
-}
 const weatherFX = createWeatherFX(scene);
 const snowTracks = createSnowTracks();
 const terrainSys = createTerrainSystem(texLib, scene);
@@ -36078,6 +36382,7 @@ const elLblTime = document.getElementById('lbl-time');
 const elBtnCycle = document.getElementById('btn-cycle');
 const elBtnAurora = document.getElementById('btn-aurora');
 const elBtnQuality = document.getElementById('btn-quality');
+const elBtnQMobile = document.getElementById('btn-q-mobile');
 const elBtnQBloom = document.getElementById('btn-q-bloom');
 const elBtnQMsaa = document.getElementById('btn-q-msaa');
 const elBtnQSsao = document.getElementById('btn-q-ssao');
@@ -36523,18 +36828,20 @@ const RES_PRESETS = [
 let resPresetIdx = 0;
 
 const qualityState = {
+  mobile: IS_MOBILE_PRIMARY,
   preset: IS_MOBILE_PRIMARY ? 'balanced' : 'high',
   bloom: !IS_MOBILE_PRIMARY,
   msaa: !IS_MOBILE_PRIMARY,
   ssao: !IS_MOBILE_PRIMARY,
-  reflections: true,
-  shadow: IS_MOBILE_PRIMARY ? 'med' : 'high', // 'high' (1024) | 'med' (512) | 'off'
+  reflections: !IS_MOBILE_PRIMARY,
+  shadow: IS_MOBILE_PRIMARY ? 'off' : 'high', // 'high' (1024) | 'med' (512) | 'off'
   terrainFast: IS_MOBILE_PRIMARY,
   cloudSteps: IS_MOBILE_PRIMARY ? 2 : 4,
   detailTier: IS_MOBILE_PRIMARY ? 'med' : 'high' // 'high' | 'med' | 'low'
 };
 
 function applyQualitySettings(rebuildDetail = true) {
+  activeMobileMode = qualityState.mobile;
   bloomPass.enabled = qualityState.bloom;
   ssaoPass.enabled = qualityState.ssao;
 
@@ -36559,6 +36866,15 @@ function applyQualitySettings(rebuildDetail = true) {
   }
 
   ATMO_UNIFORMS.uCloudSteps.value = qualityState.cloudSteps;
+  if (envCtrl && envCtrl.setMobileMode) {
+    envCtrl.setMobileMode(qualityState.mobile);
+  }
+  if (weatherFX && weatherFX.setMobileMode) {
+    weatherFX.setMobileMode(qualityState.mobile);
+  }
+  if (survivalSys && survivalSys.setMobileMode) {
+    survivalSys.setMobileMode(qualityState.mobile);
+  }
   if (terrainSys) {
     terrainSys.setTerrainShaderFast(qualityState.terrainFast);
     terrainSys.setDetailTier(
@@ -36568,7 +36884,7 @@ function applyQualitySettings(rebuildDetail = true) {
     );
   }
   if (waterSys) {
-    waterSys.setReflMaxDist(qualityState.preset === 'high' ? 10500.0 : 5200.0);
+    waterSys.setReflMaxDist(qualityState.mobile ? 4200.0 : (qualityState.preset === 'high' ? 10500.0 : 5200.0));
   }
 
   if (envCtrl.sunLight) {
@@ -36597,25 +36913,25 @@ function applyQualityPreset(name) {
   if (name === 'high') {
     resPresetIdx = 0; // Auto
     qualityState.bloom = true;
-    qualityState.msaa = !IS_MOBILE_PRIMARY;
-    qualityState.ssao = !IS_MOBILE_PRIMARY;
+    qualityState.msaa = !qualityState.mobile;
+    qualityState.ssao = !qualityState.mobile;
     qualityState.reflections = true;
     qualityState.shadow = 'high';
     qualityState.terrainFast = false;
     qualityState.cloudSteps = 4;
     qualityState.detailTier = 'high';
   } else if (name === 'balanced') {
-    resPresetIdx = 0; // Auto (540p cap on mobile)
+    resPresetIdx = 0; // Auto (540p cap in mobile mode)
     qualityState.bloom = false;
     qualityState.msaa = false;
     qualityState.ssao = false;
-    qualityState.reflections = true;
-    qualityState.shadow = 'med';
+    qualityState.reflections = !qualityState.mobile;
+    qualityState.shadow = qualityState.mobile ? 'off' : 'med';
     qualityState.terrainFast = true;
     qualityState.cloudSteps = 2;
     qualityState.detailTier = 'med';
   } else if (name === 'performance') {
-    resPresetIdx = IS_MOBILE_PRIMARY ? 2 : 3; // 360p mobile / 480p desktop
+    resPresetIdx = qualityState.mobile ? 2 : 3; // 360p mobile / 480p desktop
     qualityState.bloom = false;
     qualityState.msaa = false;
     qualityState.ssao = false;
@@ -36626,6 +36942,15 @@ function applyQualityPreset(name) {
     qualityState.detailTier = 'low';
   }
   applyQualitySettings(true);
+}
+
+function setMobileMode(enabled, applyPreset = true) {
+  qualityState.mobile = Boolean(enabled);
+  if (applyPreset) {
+    applyQualityPreset(qualityState.mobile ? 'balanced' : 'high');
+  } else {
+    applyQualitySettings(true);
+  }
 }
 
 function refreshQualityControls() {
@@ -36639,6 +36964,10 @@ function refreshQualityControls() {
   document.querySelectorAll('#res-btns button').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.res) === resPresetIdx);
   });
+  if (elBtnQMobile) {
+    elBtnQMobile.textContent = `Mobile: ${qualityState.mobile ? 'On' : 'Off'}`;
+    elBtnQMobile.classList.toggle('active', qualityState.mobile);
+  }
   if (elBtnQBloom) {
     elBtnQBloom.textContent = `Bloom: ${qualityState.bloom ? 'On' : 'Off'}`;
     elBtnQBloom.classList.toggle('active', qualityState.bloom);
@@ -36690,7 +37019,7 @@ function applyRenderResolution() {
   const preset = RES_PRESETS[resPresetIdx];
   if (preset && preset.height > 0) {
     dpr = preset.height / minDim;
-  } else if (IS_MOBILE_PRIMARY) {
+  } else if (qualityState.mobile) {
     dpr = Math.min(window.devicePixelRatio || 1, 1.0, 540 / minDim);
   } else if (isIntegratedGpu()) {
     // Cap Auto resolution on integrated GPUs so 1080p/1440p monitors stay fluid under MSAA+SSAO
@@ -36708,6 +37037,10 @@ function applyRenderResolution() {
     Math.max(1, Math.floor(w * dpr * 0.25)),
     Math.max(1, Math.floor(h * dpr * 0.25))
   );
+  const [rw, rh] = calcReflSize(w, h);
+  if (reflRT.width !== rw || reflRT.height !== rh) {
+    reflRT.setSize(rw, rh);
+  }
   resolvePass.uniforms.uAspect.value = w / h;
 }
 
@@ -36817,6 +37150,11 @@ if (elBtnQClouds) {
     applyQualitySettings(false);
   });
 }
+if (elBtnQMobile) {
+  elBtnQMobile.addEventListener('click', () => {
+    setMobileMode(!qualityState.mobile, true);
+  });
+}
 if (elBtnQDetail) {
   elBtnQDetail.addEventListener('click', () => {
     const order = ['high', 'med', 'low'];
@@ -36881,8 +37219,8 @@ function finishInGameBenchmark() {
     `CPU ms/f: sim=${avg(benchState.simMs).toFixed(2)} stream=${avg(benchState.streamMs).toFixed(2)} env=${avg(benchState.envMs).toFixed(2)} render=${avg(benchState.renderCpuMs).toFixed(2)} total=${avg(benchState.totalCpuMs).toFixed(2)}`,
     `Scene: calls=${avgCalls} tris=${avgTris.toLocaleString()} refl=${benchState.reflFrames}/${n}`,
     `Mem: geo=${mem.geometries || 0} tex=${mem.textures || 0} prog=${renderer.info.programs ? renderer.info.programs.length : 0}`,
-    `Quality: ${qualityState.preset} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} ssao=${qualityState.ssao} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
-    `Viewport: ${window.innerWidth}x${window.innerHeight} canvas=${c.width}x${c.height} dpr=${dpr.toFixed(2)} mobile=${IS_MOBILE_PRIMARY}`,
+    `Quality: ${qualityState.preset} mobile=${qualityState.mobile} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} ssao=${qualityState.ssao} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
+    `Viewport: ${window.innerWidth}x${window.innerHeight} canvas=${c.width}x${c.height} dpr=${dpr.toFixed(2)} touch=${IS_MOBILE_PRIMARY}`,
     `Env: wx=${envCtrl.state.weather} time=${formatClock(envCtrl.state.timeOfDay)} pos=${Math.round(porter.state.pos.x)},${Math.round(porter.state.pos.z)}`,
     `GPU: ${getGpuRendererName()}`,
     `UA: ${navigator.userAgent}`
@@ -37231,11 +37569,11 @@ function animate() {
 
   const px = porter.state.pos.x;
   const pz = porter.state.pos.z;
-  const t1 = bOn ? performance.now() : 0;
+  const t1 = performance.now();
 
   terrainSys.update(px, pz, false);
-  waterSys.update(px, pz);
-  landmarkSys.update(px, pz, dt, porter.state.pos.y, envCtrl.state.totalGameHours);
+  waterSys.update(px, pz, (performance.now() - t1) < 4.5);
+  landmarkSys.update(px, pz, dt, porter.state.pos.y, envCtrl.state.totalGameHours, (performance.now() - t1) < 4.5);
   const t2 = bOn ? performance.now() : 0;
 
   const buildingShelter = landmarkSys.getNearestShelterBox(px, porter.state.pos.y, pz);
@@ -37972,6 +38310,20 @@ window.__LANDSTRANDING__ = {
     const ok = triggerFabricateConsoleTent();
     composer.render();
     return ok;
+  },
+  setMobileMode(enabled, applyPreset = true) {
+    setMobileMode(enabled, applyPreset);
+    composer.render();
+    return this.getQualityState();
+  },
+  getQualityState() {
+    return {
+      ...qualityState,
+      resLabel: RES_PRESETS[resPresetIdx].label,
+      dpr: Number(dpr.toFixed(3)),
+      reflWidth: reflRT.width,
+      reflHeight: reflRT.height
+    };
   },
   respawn() {
     survivalSys.respawn();

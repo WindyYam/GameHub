@@ -19,19 +19,16 @@ import {
 } from './world.js';
 
 const ENEMY_CELL_SIZE = 200.0;
-const ENEMY_GRID_RANGE = 4;
 const MIN_SPAWN_DIST_M = 85.0;
-const LOD_SWITCH_DIST = 95.0;
-const DEGEN_SWITCH_DIST = 360.0;
 const MAX_ACTIVE_RIGS = 12;
 const MAX_LOD_RIGS = 48;
 const MAX_DEGEN_INSTANCES = 2048;
 const NIGHT_SPAWN_THRESHOLD = 0.45;
 const DAY_CELL_GROUPS = 1;
-const NIGHT_CELL_GROUPS = 3;
+const NIGHT_CELL_GROUPS = 2;
 const DAY_WAVE_INTERVAL_SEC = 75.0;
 const NIGHT_WAVE_INTERVAL_SEC = 18.0;
-const MAX_DYNAMIC_WAVE_GHOSTS = 45;
+const MAX_DYNAMIC_WAVE_GHOSTS = 30;
 const GROUP_MIN_SIZE = 2;
 const GROUP_MAX_SIZE = 5;
 const DETECT_RADIUS = 50.0;
@@ -371,8 +368,31 @@ export function createEnemySystem({
   const pendingProvokes = [];
 
   let activeSeedInt = seedFromString(getWorldSeed());
+  let mobileMode = false;
+  let enemyGridRange = 3;
+  let lodSwitchDist = 95.0;
+  let degenSwitchDist = 360.0;
+  let activeRigCap = MAX_ACTIVE_RIGS;
+  let lodRigCap = MAX_LOD_RIGS;
   let lastCellX = 1e9;
   let lastCellZ = 1e9;
+  let hasPendingEnemyCells = false;
+  let pendingNightSync = false;
+
+  function setMobileMode(enabled) {
+    const next = Boolean(enabled);
+    const changed = next !== mobileMode;
+    mobileMode = next;
+    enemyGridRange = mobileMode ? 2 : 3;
+    lodSwitchDist = mobileMode ? 58.0 : 95.0;
+    degenSwitchDist = mobileMode ? 260.0 : 360.0;
+    activeRigCap = mobileMode ? 6 : MAX_ACTIVE_RIGS;
+    lodRigCap = mobileMode ? 20 : MAX_LOD_RIGS;
+    if (changed) {
+      lastCellX = 1e9;
+      lastCellZ = 1e9;
+    }
+  }
   let timeSec = 0.0;
   let enemiesNeutralized = 0;
   let nearestAlertId = null;
@@ -517,14 +537,9 @@ export function createEnemySystem({
     enemyCells.set(key, list);
   }
 
-  function syncNightCells(px, pz, sp, nightActive) {
-    for (const [key, list] of enemyCells.entries()) {
-      if (nightActive) {
-        const comma = key.indexOf(',');
-        const cx = Number(key.slice(0, comma));
-        const cz = Number(key.slice(comma + 1));
-        populateCellGroups(cx, cz, list, sp, px, pz, true);
-      } else {
+  function syncNightCells(px, pz, sp, nightActive, maxCells = Infinity) {
+    if (!nightActive) {
+      for (const list of enemyCells.values()) {
         for (let i = list.length - 1; i >= 0; i--) {
           const g = list[i];
           if (g.isNightSpawn && !g.aggroed && g.forcedChaseTimer <= 0 && g.state === 'idle') {
@@ -533,8 +548,6 @@ export function createEnemySystem({
           }
         }
       }
-    }
-    if (!nightActive) {
       for (let i = manualGhosts.length - 1; i >= 0; i--) {
         const g = manualGhosts[i];
         if (g.isDynamicWave && g.isNightSpawn && !g.aggroed && g.forcedChaseTimer <= 0 && g.state === 'idle') {
@@ -542,7 +555,20 @@ export function createEnemySystem({
           manualGhosts.splice(i, 1);
         }
       }
+      return false;
     }
+
+    let built = 0;
+    for (const [key, list] of enemyCells.entries()) {
+      if (list.some((g) => g.nightSlot >= DAY_CELL_GROUPS)) continue;
+      if (built >= maxCells) return true;
+      const comma = key.indexOf(',');
+      const cx = Number(key.slice(0, comma));
+      const cz = Number(key.slice(comma + 1));
+      populateCellGroups(cx, cz, list, sp, px, pz, true);
+      built++;
+    }
+    return false;
   }
 
   function spawnPeriodicWaveGroup(px, pz, nightActive) {
@@ -625,27 +651,37 @@ export function createEnemySystem({
     const ecx = Math.round(px / ENEMY_CELL_SIZE);
     const ecz = Math.round(pz / ENEMY_CELL_SIZE);
     const cellMoved = ecx !== lastCellX || ecz !== lastCellZ;
-    if (!cellMoved && nightActive === lastNightActive) return;
+    if (!cellMoved && nightActive === lastNightActive && !hasPendingEnemyCells && !pendingNightSync) return;
 
     const sp = findSpawnPosition();
-    if (cellMoved) {
+    if (cellMoved || hasPendingEnemyCells) {
+      const isSync = lastCellX > 1e8 || Math.abs(ecx - lastCellX) > 1 || Math.abs(ecz - lastCellZ) > 1;
       lastCellX = ecx;
       lastCellZ = ecz;
       const keep = new Set();
-      for (let dz = -ENEMY_GRID_RANGE; dz <= ENEMY_GRID_RANGE; dz++) {
-        for (let dx = -ENEMY_GRID_RANGE; dx <= ENEMY_GRID_RANGE; dx++) {
+      const missing = [];
+      for (let dz = -enemyGridRange; dz <= enemyGridRange; dz++) {
+        for (let dx = -enemyGridRange; dx <= enemyGridRange; dx++) {
           const key = `${ecx + dx},${ecz + dz}`;
           keep.add(key);
-          buildEnemyCell(ecx + dx, ecz + dz, sp, px, pz, nightActive);
+          if (!enemyCells.has(key)) {
+            missing.push({ cx: ecx + dx, cz: ecz + dz, d2: dx * dx + dz * dz });
+          }
         }
       }
       for (const key of Array.from(enemyCells.keys())) {
         if (!keep.has(key)) disposeEnemyCell(key);
       }
+      missing.sort((a, b) => a.d2 - b.d2);
+      const maxBuild = isSync ? missing.length : 2;
+      for (let i = 0; i < missing.length && i < maxBuild; i++) {
+        buildEnemyCell(missing[i].cx, missing[i].cz, sp, px, pz, nightActive);
+      }
+      hasPendingEnemyCells = missing.length > maxBuild;
     }
-    if (nightActive !== lastNightActive) {
+    if (nightActive !== lastNightActive || pendingNightSync) {
       lastNightActive = nightActive;
-      syncNightCells(px, pz, sp, nightActive);
+      pendingNightSync = syncNightCells(px, pz, sp, nightActive, 3);
       if (nightActive) nightWaveTimer = Math.min(nightWaveTimer, 2.5);
     }
   }
@@ -1053,9 +1089,9 @@ export function createEnemySystem({
           targetVx = (moveDx / moveDist) * speed;
           targetVz = (moveDz / moveDist) * speed;
         }
-      } else {
+      } else if (distP < 165.0) {
         g.sprayWindupTimer = 0.0;
-        // Gentle idle drift around tether anchor
+        // Gentle idle drift around tether anchor (skip far horizon ghosts >165m!)
         const patrolSpeed = g.isGolden ? GOLDEN_PATROL_SPEED : PATROL_SPEED;
         const patrolX = g.homeX + Math.sin(timeSec * (g.isGolden ? 0.58 : 0.38) + g.phase) * 3.8;
         const patrolZ = g.homeZ + Math.cos(timeSec * (g.isGolden ? 0.48 : 0.31) + g.phase * 1.4) * 3.8;
@@ -1067,6 +1103,12 @@ export function createEnemySystem({
           targetVz = (dpz / dpd) * patrolSpeed;
           g.yaw = mix(g.yaw, Math.atan2(dpx, dpz), clamp(safeDt * 2.5, 0, 1));
         }
+      } else {
+        g.sprayWindupTimer = 0.0;
+        g._distTmp = distP;
+        const farBob = Math.sin(timeSec * 1.55 + g.phase) * 0.22;
+        g.y = g.groundY + hoverBase + farBob;
+        continue;
       }
 
       // Skip expensive O(N^2) separation on hundreds of distant idle horizon ghosts
@@ -1128,8 +1170,8 @@ export function createEnemySystem({
     for (let i = 0; i < _allGhosts.length; i++) {
       const g = _allGhosts[i];
       const d = g._distTmp !== undefined ? g._distTmp : Math.hypot(g.x - porterPos.x, g.z - porterPos.z);
-      const wantDetail = (d < LOD_SWITCH_DIST || g.state === 'dying') && detailUsed < MAX_ACTIVE_RIGS;
-      const wantFar = !wantDetail && d < DEGEN_SWITCH_DIST && lodUsed < MAX_LOD_RIGS;
+      const wantDetail = (d < lodSwitchDist || g.state === 'dying') && detailUsed < activeRigCap;
+      const wantFar = !wantDetail && d < degenSwitchDist && lodUsed < lodRigCap;
 
       if (wantDetail) {
         if (g.lodRig) {
@@ -1186,7 +1228,7 @@ export function createEnemySystem({
         // Ultra-far ghosts never disappear at a distance cap; they degenerate into a single minimal tapered needle
         if (g.rig || g.lodRig) releaseRig(g);
         g.lodTier = 'degenerate';
-        const farFactor = clamp((d - DEGEN_SWITCH_DIST) / 3600.0, 0.0, 1.0);
+        const farFactor = clamp((d - degenSwitchDist) / 3600.0, 0.0, 1.0);
         const xzScale = mix(1.0, 1.65, farFactor);
         const yScale = mix(1.0, 0.42, farFactor);
         const off = degenUsed * 16;
@@ -1643,6 +1685,7 @@ export function createEnemySystem({
     spawnGhostAt,
     clear,
     prewarmMaterials,
+    setMobileMode,
     getEnemiesSummary,
     getSprayProjectiles,
     getNeutralizedCount: () => enemiesNeutralized,

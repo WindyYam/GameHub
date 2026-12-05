@@ -21,6 +21,7 @@ import {
   getTerrainHeight,
   getTerrainNormal,
   getActiveCavePortalsNear,
+  hasTerrainCaveInBox,
   sampleTerrainCaveMeta
 } from './world.js';
 import { ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo, injectAtmoIndoorLighting } from './atmosphere.js';
@@ -29,7 +30,8 @@ export const CHUNK_SIZE = 160;
 const SKIRT_DROP = 18.0;
 const GRID_RADIUS = 9; // Circular 9-chunk radius (~1470..1550m, generous overlap with farMesh innerR=1200m)
 const LOD_SEGS = [48, 30, 20, 14];
-const MAX_BUILDS_PER_FRAME = 6;
+const LOD_SEGS_FAST = [28, 16, 10, 6];
+const MAX_BUILDS_PER_FRAME = 4;
 
 const chunkIndexCache = new Map();
 function getChunkIndices(segs) {
@@ -105,10 +107,17 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
   const totalVerts = mainVertCount + skirtVertCount;
 
   const positions = new Float32Array(totalVerts * 3);
+  const heights = new Float32Array(mainVertCount);
   const normals = new Float32Array(totalVerts * 3);
   const surfAttr = new Float32Array(totalVerts * 4);
   const hydroAttr = new Float32Array(totalVerts * 4);
   const caveAttr = new Float32Array(totalVerts * 3);
+  const checkCave = !skipCave && hasTerrainCaveInBox(
+    worldOriginX - CHUNK_SIZE * 0.5 - 24,
+    worldOriginX + CHUNK_SIZE * 0.5 + 24,
+    worldOriginZ - CHUNK_SIZE * 0.5 - 24,
+    worldOriginZ + CHUNK_SIZE * 0.5 + 24
+  );
 
   const tmpSample = {
     height: 0, moss: 0, cliff: 0, path: 0, scree: 0,
@@ -130,6 +139,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
       positions[vi * 3] = lx;
       positions[vi * 3 + 1] = tmpSample.height;
       positions[vi * 3 + 2] = lz;
+      heights[vi] = tmpSample.height;
 
       surfAttr[vi * 4] = tmpSample.glacier || 0;
       surfAttr[vi * 4 + 1] = tmpSample.cliff;
@@ -141,7 +151,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
       hydroAttr[vi * 4 + 2] = tmpSample.hummockAO;
       hydroAttr[vi * 4 + 3] = tmpSample.snow;
 
-      if (skipCave) {
+      if (!checkCave) {
         caveAttr[vi * 3] = 0.0;
         caveAttr[vi * 3 + 1] = 0.0;
         caveAttr[vi * 3 + 2] = -1e6;
@@ -240,7 +250,7 @@ function buildChunkGeometry(cx, cz, segs, skipCave = false) {
   geo.setIndex(new THREE.BufferAttribute(getChunkIndices(segs), 1));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return { geo, normals, segs };
+  return { geo, heights, normals, segs };
 }
 
 /**
@@ -2387,7 +2397,7 @@ export function createTerrainSystem(texLib, scene) {
 
   clutterGroup.matrixAutoUpdate = false;
   clutterGroup.updateMatrix();
-  const terrainBatch = new THREE.BatchedMesh(360, 290000, 1280000, terrainMat);
+  const terrainBatch = new THREE.BatchedMesh(360, 480000, 2000000, terrainMat);
   terrainBatch.perObjectFrustumCulled = true;
   terrainBatch.sortObjects = false;
   terrainBatch.frustumCulled = false;
@@ -2494,9 +2504,11 @@ export function createTerrainSystem(texLib, scene) {
     const surf = geo.attributes.aSurf;
     const hydro = geo.attributes.aHydro;
     const stride = FAR_RAD_SEGS + 1;
-    const rowsBudget = syncAll ? (FAR_RING_SEGS + 1) : (throttled ? 4 : (detailTier === 'high' ? 10 : 6));
+    const rowsBudget = syncAll ? (FAR_RING_SEGS + 1) : (throttled ? 2 : (detailTier === 'high' ? 4 : 3));
     const endR = Math.min(FAR_RING_SEGS, farJob.r + rowsBudget - 1);
+    const tFarStart = syncAll ? 0 : performance.now();
 
+    let lastDoneR = farJob.r - 1;
     for (let r = farJob.r; r <= endR; r++) {
       const rowRadius = mix(1200, 12800, Math.pow(r / FAR_RING_SEGS, 1.75));
       const overlapSink = (1.0 - smoothstep(1200, 1540, rowRadius)) * 2.2;
@@ -2511,9 +2523,11 @@ export function createTerrainSystem(texLib, scene) {
         surf.setXYZW(i, _farTmpSample.glacier || 0, _farTmpSample.cliff, _farTmpSample.path, _farTmpSample.scree);
         hydro.setXYZW(i, _farTmpSample.wetness, _farTmpSample.riverMask, _farTmpSample.hummockAO, _farTmpSample.snow);
       }
+      lastDoneR = r;
+      if (!syncAll && (performance.now() - tFarStart) >= 1.4) break;
     }
 
-    farJob.r = endR + 1;
+    farJob.r = lastDoneR + 1;
     if (farJob.r > FAR_RING_SEGS) {
       finalizeFarRing(geo, farJob.sx, farJob.sz);
       farJob = null;
@@ -2553,6 +2567,27 @@ export function createTerrainSystem(texLib, scene) {
     return outN;
   };
 
+  /** Bilinearly interpolate chunk-local height from precomputed height-grid (O(1), skips full sampleWorld). */
+  const sampleHeightFromGrid = (normGrid, lx, lz) => {
+    const { heights, segs } = normGrid;
+    const gridN = segs + 1;
+    const gx = Math.max(0, Math.min(segs - 1e-4, (lx / CHUNK_SIZE + 0.5) * segs));
+    const gz = Math.max(0, Math.min(segs - 1e-4, (lz / CHUNK_SIZE + 0.5) * segs));
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    const fx = gx - ix;
+    const fz = gz - iz;
+    const i00 = iz * gridN + ix;
+    const i10 = i00 + 1;
+    const i01 = i00 + gridN;
+    const i11 = i01 + 1;
+    const w00 = (1.0 - fx) * (1.0 - fz);
+    const w10 = fx * (1.0 - fz);
+    const w01 = (1.0 - fx) * fz;
+    const w11 = fx * fz;
+    return heights[i00] * w00 + heights[i10] * w10 + heights[i01] * w01 + heights[i11] * w11;
+  };
+
   /** Align dummy transform smoothly to hillside surface normal so flared rock/moss bases hug slopes seamlessly! */
   const alignToSlope = (wx, wz, yaw, slopeFollow = 0.85, normGrid = null, lx = 0, lz = 0) => {
     if (normGrid) {
@@ -2574,6 +2609,9 @@ export function createTerrainSystem(texLib, scene) {
     }
     const getDetailNormal = (wx, wz, lx, lz, outN, step) => (
       chunkNormGrid ? sampleNormFromGrid(chunkNormGrid, lx, lz, outN) : getTerrainNormal(wx, wz, outN, step)
+    );
+    const getFastHeight = (wx, wz, lx, lz) => (
+      chunkNormGrid && chunkNormGrid.heights ? sampleHeightFromGrid(chunkNormGrid, lx, lz) : getTerrainHeight(wx, wz)
     );
 
     const ox = cx * CHUNK_SIZE;
@@ -2619,48 +2657,70 @@ export function createTerrainSystem(texLib, scene) {
     }
 
     const _propCaveMeta = { nearPortal: 0.0, inApron: false, skirtCeilY: -1e6 };
-
-    const isInsideSettlementOrSpring = (wx, wz) => {
-      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
-      for (let k = 0; k < nearbyFeatures.length; k++) {
-        const f = nearbyFeatures[k];
-        if (f.village && Math.hypot(wx - f.village.x, wz - f.village.z) < f.village.radius + 6) return true;
-        for (let oi = 0; oi < f.outposts.length; oi++) {
-          if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 26) return true;
+    const chunkHasCave = hasTerrainCaveInBox(
+      ox - CHUNK_SIZE * 0.55,
+      ox + CHUNK_SIZE * 0.55,
+      oz - CHUNK_SIZE * 0.55,
+      oz + CHUNK_SIZE * 0.55
+    );
+    const settleZones = [];
+    const bldZones = [];
+    const chunkRad = CHUNK_SIZE * 0.72;
+    for (let k = 0; k < nearbyFeatures.length; k++) {
+      const f = nearbyFeatures[k];
+      if (f.village && Math.hypot(ox - f.village.x, oz - f.village.z) < f.village.radius + 6 + chunkRad) {
+        settleZones.push({ x: f.village.x, z: f.village.z, rSq: (f.village.radius + 6) * (f.village.radius + 6) });
+        for (let bi = 0; bi < f.village.buildings.length; bi++) {
+          const b = f.village.buildings[bi];
+          const br = b.radius + 1.8;
+          bldZones.push({ x: b.x, z: b.z, rSq: br * br });
         }
-        if (f.castles) {
-          for (let ci = 0; ci < f.castles.length; ci++) {
-            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 40) return true;
+      }
+      for (let oi = 0; oi < f.outposts.length; oi++) {
+        const op = f.outposts[oi];
+        if (Math.hypot(ox - op.x, oz - op.z) < 26 + chunkRad) {
+          settleZones.push({ x: op.x, z: op.z, rSq: 26 * 26 });
+          bldZones.push({ x: op.x, z: op.z, rSq: 22 * 22 });
+        }
+      }
+      if (f.castles) {
+        for (let ci = 0; ci < f.castles.length; ci++) {
+          const cs = f.castles[ci];
+          if (Math.hypot(ox - cs.x, oz - cs.z) < 40 + chunkRad) {
+            settleZones.push({ x: cs.x, z: cs.z, rSq: 40 * 40 });
+            bldZones.push({ x: cs.x, z: cs.z, rSq: 35 * 35 });
           }
         }
-        for (let hi = 0; hi < f.hotSprings.length; hi++) {
-          if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 4) return true;
+      }
+      for (let hi = 0; hi < f.hotSprings.length; hi++) {
+        const hs = f.hotSprings[hi];
+        if (Math.hypot(ox - hs.x, oz - hs.z) < hs.radius + 4 + chunkRad) {
+          const sr = hs.radius + 4;
+          const br = hs.radius + 1.5;
+          settleZones.push({ x: hs.x, z: hs.z, rSq: sr * sr });
+          bldZones.push({ x: hs.x, z: hs.z, rSq: br * br });
         }
+      }
+    }
+
+    const isInsideSettlementOrSpring = (wx, wz) => {
+      if (chunkHasCave && sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
+      for (let i = 0; i < settleZones.length; i++) {
+        const z = settleZones[i];
+        const dx = wx - z.x;
+        const dz = wz - z.z;
+        if (dx * dx + dz * dz < z.rSq) return true;
       }
       return false;
     };
 
     const isInsideBuildingFootprint = (wx, wz) => {
-      if (sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
-      for (let k = 0; k < nearbyFeatures.length; k++) {
-        const f = nearbyFeatures[k];
-        if (f.village) {
-          for (let bi = 0; bi < f.village.buildings.length; bi++) {
-            const b = f.village.buildings[bi];
-            if (Math.hypot(wx - b.x, wz - b.z) < b.radius + 1.8) return true;
-          }
-        }
-        for (let oi = 0; oi < f.outposts.length; oi++) {
-          if (Math.hypot(wx - f.outposts[oi].x, wz - f.outposts[oi].z) < 22) return true;
-        }
-        if (f.castles) {
-          for (let ci = 0; ci < f.castles.length; ci++) {
-            if (Math.hypot(wx - f.castles[ci].x, wz - f.castles[ci].z) < 35) return true;
-          }
-        }
-        for (let hi = 0; hi < f.hotSprings.length; hi++) {
-          if (Math.hypot(wx - f.hotSprings[hi].x, wz - f.hotSprings[hi].z) < f.hotSprings[hi].radius + 1.5) return true;
-        }
+      if (chunkHasCave && sampleTerrainCaveMeta(wx, wz, _propCaveMeta).inApron) return true;
+      for (let i = 0; i < bldZones.length; i++) {
+        const z = bldZones[i];
+        const dx = wx - z.x;
+        const dz = wz - z.z;
+        if (dx * dx + dz * dz < z.rSq) return true;
       }
       return false;
     };
@@ -2702,7 +2762,9 @@ export function createTerrainSystem(texLib, scene) {
     // 2. Geologically Clustered Eldhraun Moss-Lava Fields, Basalt Rock Outcrops & Riverbank Shoals!
     // Cohesive sweeping lava-moss beds juxtapose densely piled mossy lava mounds & dark crags against open lupin/sedge meadows!
     const halfChunkRock = CHUNK_SIZE * 0.49;
-    const outcropCenters = lod === 0 ? 78 : lod === 1 ? 34 : 16;
+    const outcropScale = detailTier === 'high' ? 1.0 : (detailTier === 'med' ? 0.56 : 0.28);
+    const outcropBase = lod === 0 ? 78 : lod === 1 ? 34 : (detailTier === 'low' ? 0 : 16);
+    const outcropCenters = Math.round(outcropBase * outcropScale);
     for (let i = 0; i < outcropCenters; i++) {
       const cx0 = (hash2i(cx * 97 + i, cz * 53, 301) - 0.5) * CHUNK_SIZE;
       const cz0 = (hash2i(cx * 41, cz * 89 + i, 307) - 0.5) * CHUNK_SIZE;
@@ -2758,10 +2820,17 @@ export function createTerrainSystem(texLib, scene) {
 
         const wx = ox + lx;
         const wz = oz + lz;
+        let bHeight = tmpSample.height;
+        const bScree = tmpSample.scree;
         if (b > 0) {
           if (isInsideSettlementOrSpring(wx, wz)) continue;
-          sampleWorld(wx, wz, tmpSample);
-          if (tmpSample.path > 0.24 || tmpSample.lakeDepth > 0.90) continue;
+          if (tmpSample.path > 0.08 || tmpSample.lakeShoreDist > -9.0) {
+            sampleWorld(wx, wz, tmpSample);
+            if (tmpSample.path > 0.24 || tmpSample.lakeDepth > 0.90) continue;
+            bHeight = tmpSample.height;
+          } else {
+            bHeight = getFastHeight(wx, wz, lx, lz);
+          }
         }
 
         const isCrag = !inRiver && hash2i(i + b * 3, 29, 503) > 0.30;
@@ -2771,11 +2840,11 @@ export function createTerrainSystem(texLib, scene) {
           : (isCrag ? (0.72 + hash2i(i + b * 5, 31, 503) * 1.65) : (0.58 + hash2i(i + b * 5, 31, 503) * 1.25));
         const sc = baseSc * coreScale;
 
-        dummy.position.set(lx, tmpSample.height + (inRiver ? sc * 0.02 : -sc * 0.24), lz);
+        dummy.position.set(lx, bHeight + (inRiver ? sc * 0.02 : -sc * 0.24), lz);
         alignToSlope(wx, wz, hash2i(i + b, 33, 503) * 6.28, 0.78, chunkNormGrid, lx, lz);
         dummy.scale.set(sc * 1.24, sc * (isCrag ? 0.80 : 0.62), sc * 1.08);
         dummy.updateMatrix();
-        const mossAllow = inRiver ? 0.05 : clamp(1.0 - smoothstep(0.32, 0.76, tmpSample.scree), 0.08, 1.0);
+        const mossAllow = inRiver ? 0.05 : clamp(1.0 - smoothstep(0.32, 0.76, bScree), 0.08, 1.0);
         const rockTag = new THREE.Color(mossAllow, 1.0, 1.0);
         if (isCrag) {
           boulderMatsB.push(dummy.matrix.clone());
@@ -2825,8 +2894,9 @@ export function createTerrainSystem(texLib, scene) {
 
       // Natural frost-heaved talus apron of smooth terrain-blended cobbles & pebbles spilling around every LOD0 outcrop!
       if (lod === 0) {
-        const satCobbles = 4 + Math.floor(hash2i(i, cx + cz * 7, 561) * 4);
-        for (let k = 0; k < satCobbles && cobbleMats.length < 220; k++) {
+        const satMaxCob = detailTier === 'high' ? 220 : (detailTier === 'med' ? 96 : 36);
+        const satCobbles = detailTier === 'low' ? 2 : (4 + Math.floor(hash2i(i, cx + cz * 7, 561) * 4));
+        for (let k = 0; k < satCobbles && cobbleMats.length < satMaxCob; k++) {
           const ang = hash2i(i * 13 + k, cx * 7 + cz, 563) * Math.PI * 2;
           const dist = 1.4 + Math.pow(hash2i(k * 7, i * 3, 569), 0.78) * 7.2;
           const ux = Math.cos(ang) * dist * stretch;
@@ -2837,7 +2907,7 @@ export function createTerrainSystem(texLib, scene) {
           const swx = ox + slx;
           const swz = oz + slz;
           if (isInsideBuildingFootprint(swx, swz)) continue;
-          const sh = getTerrainHeight(swx, swz);
+          const sh = getFastHeight(swx, swz, slx, slz);
           const csc = (0.22 + hash2i(i + k, 71, 577) * 0.38) * mix(1.12, 0.72, dist / 8.6);
           dummy.position.set(slx, sh - csc * 0.22, slz);
           alignToSlope(swx, swz, hash2i(i, k, 593) * 6.28, 0.90, chunkNormGrid, slx, slz);
@@ -2847,8 +2917,9 @@ export function createTerrainSystem(texLib, scene) {
           cobbleColors.push(pickStoneColor(i * 11 + k, cx * 17 + cz));
         }
 
-        const satStones = 3 + Math.floor(hash2i(i, cz + cx * 11, 603) * 3);
-        for (let k = 0; k < satStones && stoneMats.length < 220; k++) {
+        const satMaxSto = detailTier === 'high' ? 220 : (detailTier === 'med' ? 96 : 36);
+        const satStones = detailTier === 'low' ? 2 : (3 + Math.floor(hash2i(i, cz + cx * 11, 603) * 3));
+        for (let k = 0; k < satStones && stoneMats.length < satMaxSto; k++) {
           const pang = hash2i(i * 7 + k, cx + 19, 601) * Math.PI * 2;
           const pdist = 1.6 + Math.pow(hash2i(k * 5, i * 11, 605), 0.75) * 7.8;
           const plx = cx0 + Math.cos(pang) * pdist;
@@ -2857,7 +2928,7 @@ export function createTerrainSystem(texLib, scene) {
           const pwx = ox + plx;
           const pwz = oz + plz;
           if (isInsideBuildingFootprint(pwx, pwz)) continue;
-          const ph = getTerrainHeight(pwx, pwz);
+          const ph = getFastHeight(pwx, pwz, plx, plz);
           const ps = 0.84 + hash2i(i + k, 83, 607) * 0.88;
           dummy.position.set(plx, ph - 0.02, plz);
           alignToSlope(pwx, pwz, hash2i(i + k, 87, 607) * 6.28, 0.96, chunkNormGrid, plx, plz);
@@ -2871,7 +2942,9 @@ export function createTerrainSystem(texLib, scene) {
 
     // 3. Clustered Stony Gravel Pockets, Eroded Scree Patches & Mossy Cushion Groups (LOD0 — cohesive patches, not uniform scatter!)
     if (lod === 0) {
-      const stonePockets = 46;
+      const stonePockets = detailTier === 'high' ? 46 : (detailTier === 'med' ? 20 : 8);
+      const maxPocketCobbles = detailTier === 'high' ? 340 : (detailTier === 'med' ? 140 : 52);
+      const maxPocketStones = detailTier === 'high' ? 360 : (detailTier === 'med' ? 150 : 56);
       for (let i = 0; i < stonePockets; i++) {
         const cx0 = (hash2i(cx * 151 + i, cz * 67, 457) - 0.5) * CHUNK_SIZE;
         const cz0 = (hash2i(cx * 73, cz * 139 + i, 463) - 0.5) * CHUNK_SIZE;
@@ -2887,7 +2960,7 @@ export function createTerrainSystem(texLib, scene) {
 
         const pRad = nearFeature ? (2.2 + hash2i(i, 11, 481) * 3.4) : (1.5 + hash2i(i, 11, 481) * 2.2);
         const cCount = 3 + Math.floor(hash2i(i, 13, 483) * 5);
-        for (let k = 0; k < cCount && cobbleMats.length < 340; k++) {
+        for (let k = 0; k < cCount && cobbleMats.length < maxPocketCobbles; k++) {
           const ang = hash2i(i * 17 + k, cx * 19 + cz, 485) * Math.PI * 2;
           const rFrac = k === 0 ? 0.0 : Math.pow(hash2i(k * 9 + i, cz * 13 + cx, 487), 0.72);
           const lx = cx0 + Math.cos(ang) * rFrac * pRad;
@@ -2896,7 +2969,7 @@ export function createTerrainSystem(texLib, scene) {
           const wx = ox + lx;
           const wz = oz + lz;
           if (isInsideBuildingFootprint(wx, wz)) continue;
-          const hy = k === 0 ? tmpSample.height : getTerrainHeight(wx, wz);
+          const hy = k === 0 ? tmpSample.height : getFastHeight(wx, wz, lx, lz);
           const sc = (0.20 + hash2i(i + k, 19, 487) * 0.34) * mix(1.12, 0.72, rFrac);
           dummy.position.set(lx, hy - sc * 0.22, lz);
           alignToSlope(wx, wz, hash2i(i + k, 22, 487) * 6.28, 0.90, chunkNormGrid, lx, lz);
@@ -2907,7 +2980,7 @@ export function createTerrainSystem(texLib, scene) {
         }
 
         const sCount = 4 + Math.floor(hash2i(i, 27, 521) * 5);
-        for (let k = 0; k < sCount && stoneMats.length < 360; k++) {
+        for (let k = 0; k < sCount && stoneMats.length < maxPocketStones; k++) {
           const ang = hash2i(i * 19 + k, cx * 23 + cz, 523) * Math.PI * 2;
           const rFrac = Math.pow(hash2i(k * 11 + i, cz * 17 + cx, 527), 0.75);
           const lx = cx0 + Math.cos(ang) * rFrac * (pRad * 1.25);
@@ -2916,7 +2989,7 @@ export function createTerrainSystem(texLib, scene) {
           const wx = ox + lx;
           const wz = oz + lz;
           if (isInsideBuildingFootprint(wx, wz)) continue;
-          const hy = getTerrainHeight(wx, wz);
+          const hy = getFastHeight(wx, wz, lx, lz);
           const s = (nearFeature ? 0.88 : 0.74) + hash2i(i + k, 41, 547) * 0.90;
           dummy.position.set(lx, hy - 0.02, lz);
           alignToSlope(wx, wz, hash2i(i + k, 42, 547) * 6.28, 0.96, chunkNormGrid, lx, lz);
@@ -2964,6 +3037,7 @@ export function createTerrainSystem(texLib, scene) {
         ? (7 + Math.floor(hash2i(i, cx + cz * 13, 687) * 6) + (lupinField > 0.54 ? 3 : 0))
         : (3 + Math.floor(hash2i(i, cx + cz * 13, 687) * 3));
 
+      const lupinNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
       for (let c = 0; c < count && lupinMats.length < maxLupins; c++) {
         const ang = hash2i(i * 19 + c, cz * 11 + cx, 689) * Math.PI * 2;
         const rFrac = Math.pow(hash2i(c * 23 + i, cx * 7 + cz, 691), 0.72);
@@ -2976,16 +3050,22 @@ export function createTerrainSystem(texLib, scene) {
 
         const wxC = ox + lxC;
         const wzC = oz + lzC;
+        let lyC = tmpSample.height;
         if (c > 0) {
           if (isInsideBuildingFootprint(wxC, wzC)) continue;
-          sampleWorld(wxC, wzC, tmpSample);
-          if (tmpSample.path > 0.30 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.44 || tmpSample.snow > 0.20) continue;
+          if (lupinNearEdge) {
+            sampleWorld(wxC, wzC, tmpSample);
+            if (tmpSample.path > 0.30 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.44 || tmpSample.snow > 0.20) continue;
+            lyC = tmpSample.height;
+          } else {
+            lyC = getFastHeight(wxC, wzC, lxC, lzC);
+          }
         }
 
         // Tall, lush full blooms in colony core -> smaller buds around feathered rim
         const coreBoost = mix(1.24, 0.76, rFrac);
         const s = (0.86 + hash2i(i + c * 13, 61, 683) * 0.56) * coreBoost;
-        dummy.position.set(lxC, tmpSample.height - 0.06, lzC);
+        dummy.position.set(lxC, lyC - 0.06, lzC);
         dummy.rotation.set(
           (hash2i(i + c, 62, 683) - 0.5) * 0.14,
           hash2i(i + c, 63, 683) * 6.28,
@@ -3038,6 +3118,7 @@ export function createTerrainSystem(texLib, scene) {
       const thicketRad = 1.45 + smoothstep(0.38, 0.76, bushField) * 2.15;
       const count = lod === 0 ? (3 + Math.floor(hash2i(i, cx * 19 + cz * 7, 661) * 5)) : 2;
 
+      const bushNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
       for (let c = 0; c < count && bushMats.length < maxBushes; c++) {
         const ang = hash2i(i * 13 + c, cx * 23 + cz, 663) * Math.PI * 2;
         const rFrac = c === 0 ? 0.0 : Math.pow(hash2i(c * 17 + i, cz * 19 + cx, 667), 0.72);
@@ -3048,15 +3129,21 @@ export function createTerrainSystem(texLib, scene) {
 
         const wxC = ox + lxC;
         const wzC = oz + lzC;
+        let byC = tmpSample.height;
         if (c > 0) {
           if (isInsideBuildingFootprint(wxC, wzC)) continue;
-          sampleWorld(wxC, wzC, tmpSample);
-          if (tmpSample.path > 0.32 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.20) continue;
+          if (bushNearEdge) {
+            sampleWorld(wxC, wzC, tmpSample);
+            if (tmpSample.path > 0.32 || tmpSample.riverMask > 0.22 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.20) continue;
+            byC = tmpSample.height;
+          } else {
+            byC = getFastHeight(wxC, wzC, lxC, lzC);
+          }
         }
 
         const coreScale = c === 0 ? 1.22 : mix(1.04, 0.70, rFrac);
         const s = (0.82 + hash2i(i + c * 11, 51, 661) * 0.64) * coreScale;
-        dummy.position.set(lxC, tmpSample.height - 0.05, lzC);
+        dummy.position.set(lxC, byC - 0.05, lzC);
         dummy.rotation.set(0, hash2i(i + c, 52, 661) * 6.28, 0);
         dummy.scale.set(s * 1.32, s * 0.92, s * 1.32);
         dummy.updateMatrix();
@@ -3069,7 +3156,7 @@ export function createTerrainSystem(texLib, scene) {
           if (Math.abs(glx) <= halfChunk && Math.abs(glz) <= halfChunk) {
             const gwx = ox + glx;
             const gwz = oz + glz;
-            const gh = getTerrainHeight(gwx, gwz);
+            const gh = getFastHeight(gwx, gwz, glx, glz);
             const gs = 0.92 + hash2i(i, 47, 677) * 0.48;
             dummy.position.set(glx, gh - 0.06, glz);
             alignToSlope(gwx, gwz, hash2i(i, 48, 677) * 6.28, 0.92, chunkNormGrid, glx, glz);
@@ -3105,7 +3192,7 @@ export function createTerrainSystem(texLib, scene) {
           const lxC = cx0 + Math.cos(ang) * r;
           const lzC = cz0 + Math.sin(ang) * r;
           if (Math.abs(lxC) > halfChunk || Math.abs(lzC) > halfChunk) continue;
-          const hy = c === 0 ? tmpSample.height : getTerrainHeight(ox + lxC, oz + lzC);
+          const hy = c === 0 ? tmpSample.height : getFastHeight(ox + lxC, oz + lzC, lxC, lzC);
           const s = 0.88 + hash2i(i + c, 71, 709) * 0.54;
           dummy.position.set(lxC, hy - 0.03, lzC);
           dummy.rotation.set(0, hash2i(i + c, 72, 709) * 6.28, 0);
@@ -3143,6 +3230,7 @@ export function createTerrainSystem(texLib, scene) {
         const driftRad = isLushDrift ? (1.45 + smoothstep(0.38, 0.74, grassField) * 2.15) : 0.9;
         const count = isLushDrift ? (4 + Math.floor(hash2i(i, cx * 11 + cz * 19, 681) * 4)) : 1;
 
+        const grassNearEdge = tmpSample.path > 0.06 || tmpSample.riverMask > 0.04 || tmpSample.lakeShoreDist > -7.0 || tmpSample.cliff > 0.28;
         for (let c = 0; c < count && grassMats.length < maxGrass; c++) {
           const ang = hash2i(i * 17 + c, cx * 31 + cz, 683) * Math.PI * 2;
           const rFrac = c === 0 ? 0.0 : Math.pow(hash2i(c * 13 + i, cz * 23 + cx, 685), 0.74);
@@ -3155,16 +3243,22 @@ export function createTerrainSystem(texLib, scene) {
 
           const wxC = ox + lxC;
           const wzC = oz + lzC;
+          let gyC = tmpSample.height;
           if (c > 0) {
             if (isInsideBuildingFootprint(wxC, wzC)) continue;
-            sampleWorld(wxC, wzC, tmpSample);
-            if (tmpSample.path > 0.34 || tmpSample.riverMask > 0.24 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.22) continue;
+            if (grassNearEdge) {
+              sampleWorld(wxC, wzC, tmpSample);
+              if (tmpSample.path > 0.34 || tmpSample.riverMask > 0.24 || tmpSample.lakeDepth > 0.01 || tmpSample.lakeShoreDist > -2.0 || tmpSample.cliff > 0.45 || tmpSample.snow > 0.22) continue;
+              gyC = tmpSample.height;
+            } else {
+              gyC = getFastHeight(wxC, wzC, lxC, lzC);
+            }
           }
 
           // Fuller, taller grass in drift core -> softer shorter tufts at cluster edge
           const coreBoost = mix(1.14, 0.76, rFrac);
           const s = (0.86 + hash2i(i + c * 9, 45, 677) * 0.58) * coreBoost;
-          dummy.position.set(lxC, tmpSample.height - 0.06, lzC);
+          dummy.position.set(lxC, gyC - 0.06, lzC);
           alignToSlope(wxC, wzC, hash2i(i + c, 46, 677) * 6.28, 0.92, chunkNormGrid, lxC, lzC);
           dummy.scale.set(s * 1.24, s, s * 1.24);
           dummy.updateMatrix();
@@ -3260,8 +3354,10 @@ export function createTerrainSystem(texLib, scene) {
     // small flora/cobbles/cushions use tightly culled per-chunk InstancedMesh inside clutterGroup.
     const heroShadowMeshes = [];
     if (lod === 0) {
-      const mA = createInstancedProp(boulderGeoA, boulderMat, boulderMatsA, boulderColorsA, WHITE_COLOR, heroRockGroup, true, true, 10);
-      const mB = createInstancedProp(boulderGeoB, boulderMat, boulderMatsB, boulderColorsB, WHITE_COLOR, heroRockGroup, true, true, 10);
+      const geoA = detailTier === 'high' ? boulderGeoA : boulderGeoALod1;
+      const geoB = detailTier === 'high' ? boulderGeoB : boulderGeoBLod1;
+      const mA = createInstancedProp(geoA, boulderMat, boulderMatsA, boulderColorsA, WHITE_COLOR, heroRockGroup, true, true, 10);
+      const mB = createInstancedProp(geoB, boulderMat, boulderMatsB, boulderColorsB, WHITE_COLOR, heroRockGroup, true, true, 10);
       const mS = createInstancedProp(spireGeo, boulderMat, spireMats, null, WHITE_COLOR, heroRockGroup, true, true, 14);
       if (mA) heroShadowMeshes.push(mA);
       if (mB) heroShadowMeshes.push(mB);
@@ -3284,8 +3380,8 @@ export function createTerrainSystem(texLib, scene) {
 
   const _chunkMat = new THREE.Matrix4();
   function buildChunkTerrainMesh(cx, cz, geoLod) {
-    const segs = LOD_SEGS[geoLod];
-    const { geo, normals } = buildChunkGeometry(cx, cz, segs, geoLod >= 3);
+    const segs = (terrainShaderFast || detailTier !== 'high') ? LOD_SEGS_FAST[geoLod] : LOD_SEGS[geoLod];
+    const { geo, heights, normals } = buildChunkGeometry(cx, cz, segs, geoLod >= 3);
     let terrainGeoId;
     try {
       terrainGeoId = terrainBatch.addGeometry(geo);
@@ -3301,7 +3397,7 @@ export function createTerrainSystem(texLib, scene) {
       geoLod,
       terrainGeoId,
       terrainInstId,
-      normGrid: geoLod <= 1 ? { normals, segs } : null
+      normGrid: geoLod <= 1 ? { heights, normals, segs } : null
     };
   }
 
@@ -3327,9 +3423,10 @@ export function createTerrainSystem(texLib, scene) {
   }
 
   function syncHeroRockShadows(pcx, pcz) {
+    const allowRockShadows = detailTier === 'high';
     for (const c of chunks.values()) {
       if (c.heroShadowMeshes.length === 0) continue;
-      const cast = (Math.abs(c.cx - pcx) + Math.abs(c.cz - pcz)) <= 1;
+      const cast = allowRockShadows && (Math.abs(c.cx - pcx) + Math.abs(c.cz - pcz)) <= 1;
       for (let i = 0; i < c.heroShadowMeshes.length; i++) {
         c.heroShadowMeshes[i].castShadow = cast;
       }
@@ -3386,23 +3483,28 @@ export function createTerrainSystem(texLib, scene) {
     lastUpdatePcz = pcz;
 
     const needed = new Map();
-    for (let dz = -GRID_RADIUS; dz <= GRID_RADIUS; dz++) {
-      for (let dx = -GRID_RADIUS; dx <= GRID_RADIUS; dx++) {
-        // Circular chunk coverage guarantees >= 1400m overlap with farMesh while skipping outer corner LOD3 chunks.
-        if (dx * dx + dz * dz > 106) continue;
+    const activeGridR = detailTier === 'high' ? GRID_RADIUS : 8;
+    const activeRadSq = detailTier === 'high' ? 106 : 70;
+    for (let dz = -activeGridR; dz <= activeGridR; dz++) {
+      for (let dx = -activeGridR; dx <= activeGridR; dx++) {
+        // Circular chunk coverage guarantees >= 1280..1400m overlap with farMesh while skipping outer corner LOD3 chunks.
+        if (dx * dx + dz * dz > activeRadSq) continue;
         const cx = pcx + dx;
         const cz = pcz + dz;
         const ring = Math.max(Math.abs(dx), Math.abs(dz));
+        let dLod = getDetailLodForRing(ring);
+        if (detailTier !== 'high' && dLod === 2 && ring > 3) dLod = 3;
         needed.set(`${cx},${cz}`, {
           cx,
           cz,
           geoLod: getLodForRing(ring),
-          detailLod: getDetailLodForRing(ring),
+          detailLod: dLod,
           ring
         });
       }
     }
 
+    const buildStart = syncAll ? 0 : performance.now();
     for (const [key, chunk] of chunks.entries()) {
       if (!needed.has(key)) {
         disposeChunk(chunk);
@@ -3420,35 +3522,60 @@ export function createTerrainSystem(texLib, scene) {
     queue.sort((a, b) => a.spec.ring - b.spec.ring);
 
     const budget = syncAll ? queue.length : MAX_BUILDS_PER_FRAME;
-    const maxHeavy = syncAll ? queue.length : (detailTier === 'high' ? 2 : 1);
-    const buildStart = syncAll ? 0 : performance.now();
+    const maxHeavy = syncAll ? queue.length : 1;
     let builtCount = 0;
     let heavyCount = 0;
-    for (let i = 0; i < queue.length && builtCount < budget; i++) {
+    let deferredWork = false;
+    for (let i = 0; i < queue.length; i++) {
+      if (!syncAll && (builtCount >= budget || (builtCount > 0 && (performance.now() - buildStart) > 3.5))) {
+        deferredWork = true;
+        break;
+      }
       const { key, spec, existing } = queue[i];
       const needGeo = !existing || existing.geoLod !== spec.geoLod;
       const needDetail = !existing || existing.detailLod !== spec.detailLod;
       const isHeavy = (needGeo && spec.geoLod <= 1) || (needDetail && spec.detailLod <= 1);
-      if (!syncAll && isHeavy && heavyCount >= maxHeavy) continue;
-      if (!syncAll && builtCount > 0 && (performance.now() - buildStart) > 4.5) break;
+      if (!syncAll && isHeavy && heavyCount >= maxHeavy) {
+        deferredWork = true;
+        continue;
+      }
 
       if (!existing) {
         const tMesh = buildChunkTerrainMesh(spec.cx, spec.cz, spec.geoLod);
-        const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, tMesh.normGrid);
-        chunks.set(key, {
-          key,
-          cx: spec.cx,
-          cz: spec.cz,
-          geoLod: spec.geoLod,
-          detailLod: spec.detailLod,
-          terrainGeoId: tMesh.terrainGeoId,
-          terrainInstId: tMesh.terrainInstId,
-          normGrid: tMesh.normGrid,
-          batchedRefs: details.batchedRefs,
-          propMeshes: details.propMeshes,
-          heroShadowMeshes: details.heroShadowMeshes,
-          colliders: details.colliders
-        });
+        const splitDetail = !syncAll && spec.geoLod <= 1 && spec.detailLod <= 1 && (performance.now() - buildStart) > 2.2;
+        if (splitDetail) {
+          deferredWork = true;
+          chunks.set(key, {
+            key,
+            cx: spec.cx,
+            cz: spec.cz,
+            geoLod: spec.geoLod,
+            detailLod: -1,
+            terrainGeoId: tMesh.terrainGeoId,
+            terrainInstId: tMesh.terrainInstId,
+            normGrid: tMesh.normGrid,
+            batchedRefs: [],
+            propMeshes: [],
+            heroShadowMeshes: [],
+            colliders: []
+          });
+        } else {
+          const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, tMesh.normGrid);
+          chunks.set(key, {
+            key,
+            cx: spec.cx,
+            cz: spec.cz,
+            geoLod: spec.geoLod,
+            detailLod: spec.detailLod,
+            terrainGeoId: tMesh.terrainGeoId,
+            terrainInstId: tMesh.terrainInstId,
+            normGrid: tMesh.normGrid,
+            batchedRefs: details.batchedRefs,
+            propMeshes: details.propMeshes,
+            heroShadowMeshes: details.heroShadowMeshes,
+            colliders: details.colliders
+          });
+        }
       } else {
         if (needGeo) {
           disposeChunkTerrainMesh(existing);
@@ -3458,7 +3585,14 @@ export function createTerrainSystem(texLib, scene) {
           existing.terrainInstId = tMesh.terrainInstId;
           existing.normGrid = tMesh.normGrid;
         }
-        if (needDetail) {
+        const splitDetail = !syncAll && needGeo && needDetail && spec.detailLod <= 1 && (performance.now() - buildStart) > 2.2;
+        if (splitDetail) {
+          if (existing.detailLod !== -1) {
+            disposeChunkDetails(existing);
+            existing.detailLod = -1;
+          }
+          deferredWork = true;
+        } else if (needDetail) {
           disposeChunkDetails(existing);
           const details = populateChunkDetails(spec.cx, spec.cz, spec.detailLod, existing.normGrid);
           existing.detailLod = spec.detailLod;
@@ -3475,8 +3609,10 @@ export function createTerrainSystem(texLib, scene) {
     if (needGridUpdate || builtCount > 0 || syncAll) {
       syncHeroRockShadows(pcx, pcz);
     }
-    hasPendingChunks = queue.length > builtCount;
-    updateFarRing(centerX, centerZ, syncFar, heavyCount > 0);
+    hasPendingChunks = deferredWork;
+    if (syncAll || syncFar || builtCount === 0) {
+      updateFarRing(centerX, centerZ, syncFar, heavyCount > 0);
+    }
   }
 
   const _colOutTmp = [];
@@ -3514,16 +3650,27 @@ export function createTerrainSystem(texLib, scene) {
     terrainShaderFast = next;
     terrainMat.defines = next ? { IS_MOBILE_TERRAIN: 1 } : undefined;
     terrainMat.needsUpdate = true;
+    if (chunks.size > 0 && detailTier === 'high') {
+      for (const c of chunks.values()) c.geoLod = -1;
+      hasPendingChunks = true;
+    }
   }
 
   function setDetailTier(tier, centerX, centerZ) {
     const next = tier === 'low' || tier === 'med' ? tier : 'high';
     if (detailTier === next) return;
+    const prevWasHigh = detailTier === 'high';
     detailTier = next;
-    if (chunks.size > 0 && typeof centerX === 'number' && typeof centerZ === 'number') {
-      for (const c of chunks.values()) c.detailLod = -1;
+    const nowIsHigh = next === 'high';
+    if (chunks.size > 0) {
+      for (const c of chunks.values()) {
+        c.detailLod = -1;
+        if (prevWasHigh !== nowIsHigh) c.geoLod = -1;
+      }
       hasPendingChunks = true;
-      update(centerX, centerZ, true, false);
+      if (typeof centerX === 'number' && typeof centerZ === 'number') {
+        update(centerX, centerZ, false, false);
+      }
     } else if (typeof centerX === 'number' && typeof centerZ === 'number') {
       rebuildAll(centerX, centerZ);
     }
