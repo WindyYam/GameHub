@@ -23,7 +23,7 @@ import {
   getActiveCavePortalsNear,
   sampleTerrainCaveMeta
 } from './world.js';
-import { ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo } from './atmosphere.js';
+import { ATMO_UNIFORMS, ATMO_GLSL_PARS, SNOW_FUNCS_GLSL, enhanceMaterialWithAtmo, injectAtmoIndoorLighting } from './atmosphere.js';
 
 export const CHUNK_SIZE = 160;
 const SKIRT_DROP = 18.0;
@@ -1680,17 +1680,6 @@ export function createTerrainSystem(texLib, scene) {
           `
         )
         .replace(
-          '#include <lights_fragment_end>',
-          /* glsl */`
-          #include <lights_fragment_end>
-          {
-            float tShadow = sampleTerrainShadow(vWPos);
-            reflectedLight.directDiffuse *= tShadow;
-            reflectedLight.directSpecular *= tShadow;
-          }
-          `
-        )
-        .replace(
           '#include <tonemapping_fragment>',
           /* glsl */`
           gl_FragColor.rgb += sampleOdradekScan(vWPos, lsWorldNorm);
@@ -1699,6 +1688,7 @@ export function createTerrainSystem(texLib, scene) {
           #include <tonemapping_fragment>
           `
         );
+      shader.fragmentShader = injectAtmoIndoorLighting(shader.fragmentShader, 'vWPos');
     };
     return mat;
   }
@@ -1934,17 +1924,6 @@ export function createTerrainSystem(texLib, scene) {
         `
       )
       .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */`
-        #include <lights_fragment_end>
-        {
-          float tShadow = sampleTerrainShadow(vRWorldPos);
-          reflectedLight.directDiffuse *= tShadow;
-          reflectedLight.directSpecular *= tShadow;
-        }
-        `
-      )
-      .replace(
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vRWorldPos, rFinalNorm);
@@ -1953,6 +1932,7 @@ export function createTerrainSystem(texLib, scene) {
         #include <tonemapping_fragment>
         `
       );
+    shader.fragmentShader = injectAtmoIndoorLighting(shader.fragmentShader, 'vRWorldPos');
   };
 
   // Terrain-Blended Smooth Weathered Cobble & Small Stone Materials (world-space triplanar basalt + mossy earth base skirt!)
@@ -2070,6 +2050,7 @@ export function createTerrainSystem(texLib, scene) {
           #include <tonemapping_fragment>
           `
         );
+      shader.fragmentShader = injectAtmoIndoorLighting(shader.fragmentShader, 'vSWorldPos');
     };
     return mat;
   };
@@ -2183,17 +2164,6 @@ export function createTerrainSystem(texLib, scene) {
         `
       )
       .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */`
-        #include <lights_fragment_end>
-        {
-          float tShadow = sampleTerrainShadow(vCWorldPos);
-          reflectedLight.directDiffuse *= tShadow;
-          reflectedLight.directSpecular *= tShadow;
-        }
-        `
-      )
-      .replace(
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vCWorldPos, cWorldN);
@@ -2202,6 +2172,7 @@ export function createTerrainSystem(texLib, scene) {
         #include <tonemapping_fragment>
         `
       );
+    shader.fragmentShader = injectAtmoIndoorLighting(shader.fragmentShader, 'vCWorldPos');
   };
 
   const grassMat = new THREE.MeshStandardMaterial({
@@ -2317,17 +2288,6 @@ export function createTerrainSystem(texLib, scene) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vLsWorldPos;\nvarying vec3 vLsWorldNorm;\n${ATMO_GLSL_PARS}`)
       .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */`
-        #include <lights_fragment_end>
-        {
-          float tShadow = sampleTerrainShadow(vLsWorldPos);
-          reflectedLight.directDiffuse *= tShadow;
-          reflectedLight.directSpecular *= tShadow;
-        }
-        `
-      )
-      .replace(
         '#include <tonemapping_fragment>',
         /* glsl */`
         gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
@@ -2336,6 +2296,7 @@ export function createTerrainSystem(texLib, scene) {
         #include <tonemapping_fragment>
         `
       );
+    shader.fragmentShader = injectAtmoIndoorLighting(shader.fragmentShader, 'vLsWorldPos');
   };
 
   const bushMat = new THREE.MeshStandardMaterial({
@@ -2424,17 +2385,23 @@ export function createTerrainSystem(texLib, scene) {
   const clutterGroup = new THREE.Group();
   root.add(clutterGroup);
 
+  clutterGroup.matrixAutoUpdate = false;
+  clutterGroup.updateMatrix();
   const terrainBatch = new THREE.BatchedMesh(360, 290000, 1280000, terrainMat);
   terrainBatch.perObjectFrustumCulled = true;
   terrainBatch.sortObjects = false;
   terrainBatch.frustumCulled = false;
   terrainBatch.castShadow = false;
   terrainBatch.receiveShadow = true;
+  terrainBatch.matrixAutoUpdate = false;
+  terrainBatch.updateMatrix();
   root.add(terrainBatch);
 
   // Far LOD2 outcrops use a single non-shadow-casting BatchedMesh inside clutterGroup;
   // LOD0/LOD1 boulders & micro-props use per-chunk InstancedMesh with tight chunk-sphere culling.
   const rockNoCastBatch = makePropBatch([boulderGeoALod1, boulderGeoBLod1, spireGeo], boulderMat, 2400, false, true, clutterGroup);
+  rockNoCastBatch.bm.matrixAutoUpdate = false;
+  rockNoCastBatch.bm.updateMatrix();
   const _batchWorldMat = new THREE.Matrix4();
 
   // Double-buffered Far Horizon continuous ring mesh (zero-hitch time-sliced background updates!)
@@ -3512,22 +3479,28 @@ export function createTerrainSystem(texLib, scene) {
     updateFarRing(centerX, centerZ, syncFar, heavyCount > 0);
   }
 
+  const _colOutTmp = [];
   function getCollidersNear(x, z, radius = 6) {
     const pcx = Math.round(x / CHUNK_SIZE);
     const pcz = Math.round(z / CHUNK_SIZE);
-    const out = [];
+    _colOutTmp.length = 0;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const c = chunks.get(`${pcx + dx},${pcz + dz}`);
         if (!c) continue;
-        for (const col of c.colliders) {
-          if (Math.hypot(col.x - x, col.z - z) < radius + col.r) {
-            out.push(col);
+        const cols = c.colliders;
+        for (let i = 0; i < cols.length; i++) {
+          const col = cols[i];
+          const rSum = radius + col.r;
+          const cx = col.x - x;
+          const cz = col.z - z;
+          if (cx * cx + cz * cz < rSum * rSum) {
+            _colOutTmp.push(col);
           }
         }
       }
     }
-    return out;
+    return _colOutTmp;
   }
 
   function setReflectionMode(enabled) {

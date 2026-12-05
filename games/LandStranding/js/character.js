@@ -679,6 +679,7 @@ export function createPorter(scene, onFootstep) {
   upperTorsoGroup.add(stormFlap);
 
   // Padded Heavy Backpack Harness Straps crossing front chest & sternum clasp
+  const fpChestHarnessParts = [];
   for (const side of [-1, 1]) {
     const strap = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.42, 0.028), suitDarkMat);
     strap.position.set(side * 0.115, 0.21, 0.145);
@@ -695,6 +696,8 @@ export function createPorter(scene, onFootstep) {
     const strapClip = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.026, 0.032), metalDarkMat);
     strapClip.position.set(side * 0.112, 0.16, 0.152);
     upperTorsoGroup.add(strapClip);
+
+    fpChestHarnessParts.push(strap, dRing, strapClip);
   }
 
   const sternumBar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.030, 0.024), metalDarkMat);
@@ -1028,6 +1031,24 @@ export function createPorter(scene, onFootstep) {
     petals.push(pPivot);
   }
 
+  // Precomputed upper-body parts hidden in First-Person View to prevent head/pack/chest near-plane clipping
+  const fpHiddenParts = [
+    headGroup,
+    packGroup,
+    stormCollar,
+    neckGaiter,
+    jacketMesh,
+    yokeMesh,
+    stormFlap,
+    sternumBar,
+    podGroup,
+    radioUnit,
+    radioAnt,
+    lampHousing,
+    lampLens,
+    ...fpChestHarnessParts
+  ];
+
   // --- ANATOMICALLY SCULPTED ARMS, INSULATED SLEEVES, CUFF-LINK & WINTER GLOVES ---
   const upperArmGeo = createContouredLimbGeo([
     [0.056, -0.28], // elbow cuff
@@ -1330,6 +1351,7 @@ export function createPorter(scene, onFootstep) {
     deathTime: 0.0,
     deathFallSide: 1,
     isRiding: false,
+    firstPersonMode: false,
     surfaceType: 'moss'
   };
 
@@ -1450,6 +1472,15 @@ export function createPorter(scene, onFootstep) {
     heldGrassGroup.visible = false;
     heldFoodGroup.visible = true;
     return true;
+  }
+
+  function setFirstPersonMode(enabled) {
+    const next = !!enabled;
+    if (state.firstPersonMode === next) return;
+    state.firstPersonMode = next;
+    for (let i = 0; i < fpHiddenParts.length; i++) {
+      if (fpHiddenParts[i]) fpHiddenParts[i].visible = !next;
+    }
   }
 
   function setSitting(sitting) {
@@ -1595,17 +1626,24 @@ export function createPorter(scene, onFootstep) {
       const worldMoveZ = -moveX * sinY + moveZ * cosY;
 
       _moveDir.set(worldMoveX, 0, worldMoveZ).normalize();
-      const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
+      const targetYaw = state.firstPersonMode ? (cameraYaw + Math.PI) : Math.atan2(_moveDir.x, _moveDir.z);
 
       let diff = targetYaw - state.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      state.yaw += diff * Math.min(1, safeDt * 9.5);
+      state.yaw += diff * Math.min(1, safeDt * (state.firstPersonMode ? 14.0 : 9.5));
 
       const accel = state.grounded ? 16.0 : 5.5;
       state.vel.x = mix(state.vel.x, _moveDir.x * maxSpeed, clamp(safeDt * accel, 0, 1));
       state.vel.z = mix(state.vel.z, _moveDir.z * maxSpeed, clamp(safeDt * accel, 0, 1));
     } else {
+      if (state.firstPersonMode && !state.isDead && !state.isEating && !state.isSitting) {
+        const targetYaw = cameraYaw + Math.PI;
+        let diff = targetYaw - state.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        state.yaw += diff * Math.min(1, safeDt * 14.0);
+      }
       const decel = state.grounded ? 13.0 : 2.5;
       state.vel.x = mix(state.vel.x, 0, clamp(safeDt * decel, 0, 1));
       state.vel.z = mix(state.vel.z, 0, clamp(safeDt * decel, 0, 1));
@@ -2446,6 +2484,7 @@ export function createPorter(scene, onFootstep) {
     getArmEmitterWorldPos,
     getArmAimInfo,
     setRiding,
+    setFirstPersonMode,
     syncRidingPose,
     update
   };

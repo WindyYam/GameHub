@@ -2694,6 +2694,9 @@ export function createWaterSystem(texLib, scene) {
       disposables.push(fumGeo);
     }
 
+    group.traverse((o) => { o.matrixAutoUpdate = false; });
+    group.updateMatrixWorld(true);
+    group.matrixWorldAutoUpdate = false;
     root.add(group);
     return { key: `${cx},${cz}`, group, disposables, cellWaterfalls, riverMeta, cellHotSprings };
   }

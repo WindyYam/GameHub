@@ -236,20 +236,99 @@ export function createAudioSystem() {
     src.start(now, Math.random() * 1.5, 0.16);
   }
 
+  function sendToSpace(node, amt = 0.08) {
+    if (!thunderReverb || !ctx || amt <= 0) return;
+    const revG = ctx.createGain();
+    revG.gain.value = amt;
+    node.connect(revG);
+    revG.connect(thunderReverb);
+  }
+
+  function playToneEnv(type, f0, f1, dur, peakGain, { attack = 0.004, startOffset = 0.0, q = 0, filterType = null, filterF0 = 0, filterF1 = 0, spaceAmt = 0 } = {}) {
+    const t0 = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(18, f0), t0);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(18, f1), t0 + Math.max(0.015, dur * 0.92));
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(peakGain, t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0004, t0 + dur);
+
+    if (filterType) {
+      const filt = ctx.createBiquadFilter();
+      filt.type = filterType;
+      filt.frequency.setValueAtTime(filterF0 || f0, t0);
+      if (filterF1 && filterF1 !== filterF0) {
+        filt.frequency.exponentialRampToValueAtTime(Math.max(30, filterF1), t0 + dur * 0.9);
+      }
+      if (q > 0) filt.Q.value = q;
+      osc.connect(filt);
+      filt.connect(g);
+    } else {
+      osc.connect(g);
+    }
+    g.connect(masterGain);
+    if (spaceAmt > 0) sendToSpace(g, spaceAmt);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  }
+
+  function playNoiseBurst(filterType, f0, f1, q, dur, peakGain, { attack = 0.003, startOffset = 0.0, spaceAmt = 0 } = {}) {
+    if (!noiseBuf) return;
+    const t0 = ctx.currentTime + startOffset;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = filterType;
+    filt.frequency.setValueAtTime(Math.max(40, f0), t0);
+    if (f1 !== f0) filt.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t0 + Math.max(0.015, dur * 0.9));
+    filt.Q.value = q;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(peakGain, t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0004, t0 + dur);
+
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    if (spaceAmt > 0) sendToSpace(g, spaceAmt);
+    src.start(t0, Math.random() * 1.5, dur + 0.04);
+  }
+
   function playOdradekChime() {
     if (!started || muted || !ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(740, now);
-    osc.frequency.exponentialRampToValueAtTime(1320, now + 0.16);
-    g.gain.setValueAtTime(0.11, now);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.45);
-    osc.connect(g);
-    g.connect(masterGain);
-    osc.start(now);
-    osc.stop(now + 0.46);
+    if (ctx.state === 'suspended') ctx.resume();
+    // 1. Tactile mechanical Odradek servo release & armature snap
+    playNoiseBurst('bandpass', 3200, 1400, 2.2, 0.045, 0.09, { attack: 0.002 });
+    playToneEnv('sine', 155, 58, 0.055, 0.11, { attack: 0.002 });
+    // 2. Dual crystalline telemetry sweep + subtle fifth harmonic shimmer
+    playToneEnv('sine', 1120, 2240, 0.24, 0.075, { attack: 0.008, startOffset: 0.025, spaceAmt: 0.10 });
+    playToneEnv('triangle', 1680, 3360, 0.18, 0.030, { attack: 0.010, startOffset: 0.030, filterType: 'bandpass', filterF0: 2400, filterF1: 3200, q: 1.5 });
+    // 3. Resonant sonar radar ping + delayed echo reflection
+    playToneEnv('sine', 932.33, 932.33, 0.52, 0.065, { attack: 0.006, startOffset: 0.08, spaceAmt: 0.14 });
+    playToneEnv('sine', 1396.91, 1396.91, 0.44, 0.032, { attack: 0.006, startOffset: 0.14, spaceAmt: 0.12 });
+  }
+
+  function playBikeMount() {
+    if (!started || muted || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    // 1. Suspension settle & magnetic saddle latch click
+    playToneEnv('sine', 108, 42, 0.13, 0.16, { attack: 0.003 });
+    playNoiseBurst('bandpass', 2200, 950, 2.8, 0.042, 0.085, { attack: 0.002 });
+    playNoiseBurst('bandpass', 3800, 1800, 3.2, 0.028, 0.055, { attack: 0.001, startOffset: 0.045 });
+    // 2. Reverse-Trike electric turbine spin-up swell
+    playToneEnv('sawtooth', 68, 162, 0.36, 0.075, {
+      attack: 0.04, startOffset: 0.05, filterType: 'lowpass', filterF0: 260, filterF1: 1280, q: 2.0
+    });
+    playToneEnv('triangle', 102, 243, 0.34, 0.045, {
+      attack: 0.04, startOffset: 0.06, filterType: 'bandpass', filterF0: 420, filterF1: 1650, q: 1.4
+    });
+    // 3. Muted cockpit link telemetry confirm
+    playToneEnv('sine', 587.33, 587.33, 0.14, 0.04, { attack: 0.005, startOffset: 0.19, spaceAmt: 0.06 });
+    playToneEnv('sine', 880.0, 880.0, 0.22, 0.045, { attack: 0.005, startOffset: 0.25, spaceAmt: 0.08 });
   }
 
   function playPrintCompleteChime() {
@@ -426,38 +505,45 @@ export function createAudioSystem() {
     if (!started || muted || !ctx) return;
     if (ctx.state === 'suspended') ctx.resume();
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(980, now);
-    osc.frequency.exponentialRampToValueAtTime(145, now + 0.18);
-    g.gain.setValueAtTime(0.16, now);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.22);
-    const f = ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.setValueAtTime(1600, now);
-    f.frequency.exponentialRampToValueAtTime(380, now + 0.18);
-    f.Q.value = 1.6;
-    osc.connect(f);
-    f.connect(g);
-    g.connect(masterGain);
-    osc.start(now);
-    osc.stop(now + 0.23);
+    // 1. Punchy low-end electromagnetic coil kick
+    playToneEnv('sine', 195, 44, 0.14, 0.22, { attack: 0.002 });
+    // 2. FM-modulated capacitor discharge snap
+    const mod = ctx.createOscillator();
+    const modGain = ctx.createGain();
+    mod.frequency.setValueAtTime(240, now);
+    mod.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+    modGain.gain.setValueAtTime(520, now);
+    modGain.gain.exponentialRampToValueAtTime(20, now + 0.11);
 
-    if (noiseBuf) {
-      const nSrc = ctx.createBufferSource();
-      nSrc.buffer = noiseBuf;
-      const nFilt = ctx.createBiquadFilter();
-      nFilt.type = 'highpass';
-      nFilt.frequency.setValueAtTime(1900, now);
-      const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.12, now);
-      nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
-      nSrc.connect(nFilt);
-      nFilt.connect(nGain);
-      nGain.connect(masterGain);
-      nSrc.start(now, Math.random() * 1.5, 0.16);
-    }
+    const car = ctx.createOscillator();
+    car.type = 'sawtooth';
+    car.frequency.setValueAtTime(1450, now);
+    car.frequency.exponentialRampToValueAtTime(135, now + 0.15);
+    mod.connect(modGain);
+    modGain.connect(car.frequency);
+
+    const carFilt = ctx.createBiquadFilter();
+    carFilt.type = 'bandpass';
+    carFilt.frequency.setValueAtTime(2400, now);
+    carFilt.frequency.exponentialRampToValueAtTime(340, now + 0.15);
+    carFilt.Q.value = 1.8;
+
+    const carGain = ctx.createGain();
+    carGain.gain.setValueAtTime(0.0001, now);
+    carGain.gain.linearRampToValueAtTime(0.14, now + 0.003);
+    carGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.17);
+
+    car.connect(carFilt);
+    carFilt.connect(carGain);
+    carGain.connect(masterGain);
+    sendToSpace(carGain, 0.07);
+    mod.start(now);
+    car.start(now);
+    mod.stop(now + 0.18);
+    car.stop(now + 0.18);
+
+    // 3. Crisp high-voltage plasma crackle air burst
+    playNoiseBurst('bandpass', 4200, 720, 2.2, 0.19, 0.15, { attack: 0.002, spaceAmt: 0.08 });
   }
 
   function playFireIgnite() {
@@ -579,38 +665,39 @@ export function createAudioSystem() {
     osc.stop(t0 + 0.6);
   }
 
-  function playGhostAttack() {
+  function playGhostAttack(kind = 'melee') {
     if (!started || muted || !ctx) return;
     if (ctx.state === 'suspended') ctx.resume();
-    const t0 = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(220, t0);
-    osc.frequency.exponentialRampToValueAtTime(55, t0 + 0.28);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.20, t0);
-    g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.30);
-    osc.connect(g);
-    g.connect(masterGain);
-    osc.start(t0);
-    osc.stop(t0 + 0.32);
+    if (kind === 'spray') {
+      // Viscous dark tar spray spit whoosh + low pressure hiss
+      playToneEnv('sawtooth', 310, 78, 0.18, 0.11, {
+        attack: 0.006, filterType: 'bandpass', filterF0: 680, filterF1: 220, q: 1.6
+      });
+      playNoiseBurst('bandpass', 2400, 480, 1.4, 0.26, 0.18, { attack: 0.004, spaceAmt: 0.08 });
+      return;
+    }
+    playToneEnv('sine', 160, 46, 0.22, 0.18, { attack: 0.005 });
+    playNoiseBurst('bandpass', 920, 240, 1.5, 0.24, 0.14, { attack: 0.005, spaceAmt: 0.07 });
   }
 
-  function playGhostHit(killed = false) {
+  function playGhostHit(killed = false, isGolden = false) {
     if (!started || muted || !ctx) return;
     if (ctx.state === 'suspended') ctx.resume();
-    const t0 = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = killed ? 'sine' : 'square';
-    osc.frequency.setValueAtTime(killed ? 840 : 620, t0);
-    osc.frequency.exponentialRampToValueAtTime(killed ? 110 : 185, t0 + (killed ? 0.45 : 0.22));
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(killed ? 0.19 : 0.14, t0);
-    g.gain.exponentialRampToValueAtTime(0.0005, t0 + (killed ? 0.48 : 0.24));
-    osc.connect(g);
-    g.connect(masterGain);
-    osc.start(t0);
-    osc.stop(t0 + (killed ? 0.5 : 0.26));
+    // 1. Impact punch / kinetic thud
+    playToneEnv('sine', killed ? 155 : 135, killed ? 32 : 46, killed ? 0.34 : 0.16, killed ? 0.24 : 0.17, { attack: 0.002 });
+    // 2. Bandpassed plasma-vaporize hiss & wet splatter
+    playNoiseBurst('bandpass', killed ? 2600 : 1850, killed ? 320 : 520, 1.8, killed ? 0.36 : 0.15, killed ? 0.18 : 0.13, {
+      attack: 0.002, spaceAmt: killed ? 0.14 : 0.06
+    });
+    // 3. Crystalline chiral fracture harmonics (replaces harsh 8-bit square wave)
+    const rootHz = isGolden ? 740 : 520;
+    playToneEnv('triangle', rootHz, rootHz * 0.45, killed ? 0.28 : 0.14, 0.085, {
+      attack: 0.003, filterType: 'bandpass', filterF0: rootHz * 1.4, filterF1: rootHz * 0.5, q: 2.2, spaceAmt: 0.09
+    });
+    if (killed) {
+      playToneEnv('sine', rootHz * 1.5, rootHz * 0.28, 0.48, 0.08, { attack: 0.006, startOffset: 0.025, spaceAmt: 0.16 });
+      playToneEnv('sine', rootHz * 2.25, rootHz * 2.65, 0.55, 0.045, { attack: 0.02, startOffset: 0.04, spaceAmt: 0.18 });
+    }
   }
 
   function updateCampfireAudio(nearestDist, intensity = 1.0) {
@@ -633,6 +720,7 @@ export function createAudioSystem() {
     isMuted: () => muted,
     playFootstep,
     playOdradekChime,
+    playBikeMount,
     playPrintCompleteChime,
     playThunder,
     playPlasmaShot,

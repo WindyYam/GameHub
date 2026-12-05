@@ -177,6 +177,7 @@ def build():
 
     <div class="hud-top-right">
       <div class="toolbar">
+        <button id="btn-view" type="button" title="Switch First / Third Person View (P)">View: 1st</button>
         <button id="btn-env" type="button">Env Controls</button>
         <button id="btn-quality" type="button">Quality</button>
         <button id="btn-audio" type="button">Audio: Off</button>
@@ -207,6 +208,7 @@ def build():
           <div class="btn-group">
             <button id="btn-q-bloom" type="button">Bloom: On</button>
             <button id="btn-q-msaa" type="button">MSAA: 2x</button>
+            <button id="btn-q-ssao" type="button">SSAO: On</button>
             <button id="btn-q-refl" type="button">Refl: On</button>
             <button id="btn-q-shadow" type="button">Shadow: High</button>
             <button id="btn-q-terrain" type="button">Terrain: High</button>
@@ -298,18 +300,38 @@ def build():
     <div id="bike-energy-tag" class="hidden" aria-hidden="true">100%</div>
 
     <div id="survival-bar">
-      <button id="slot-wood" class="surv-slot" type="button" title="Hold Wood (1)">
-        <span class="slot-key">1</span> Wood <b id="count-wood">0</b>
-      </button>
-      <button id="slot-grass" class="surv-slot" type="button" title="Hold Grass (2)">
-        <span class="slot-key">2</span> Grass <b id="count-grass">0</b>
-      </button>
-      <button id="btn-action" class="surv-btn" type="button" title="Action: Gather / Open Door / Eat / Console / Bike (E)">[E] Action</button>
-      <button id="btn-place" class="surv-btn" type="button" title="Place Held Item (F)">[F] Place</button>
-      <button id="btn-tent" class="surv-btn" type="button" title="Print Outdoor Expedition Tent [1 Charge] (T)">[T] Tent <b id="count-tent">1</b></button>
-      <button id="btn-sit" class="surv-btn" type="button" title="Sit on Ground for +50% Fire Warmth (X)">[X] Sit</button>
-      <button id="btn-aim" class="surv-btn" type="button" title="Toggle Aim (C / RMB)">[C] Aim</button>
-      <button id="btn-shoot" class="surv-btn surv-btn-plasma" type="button" title="Shoot Mechanic Arm Plasma (LMB / V)">[V] Plasma</button>
+      <div class="inv-cells" id="inv-cells" role="group" aria-label="Inventory Cells">
+        <button id="slot-wood" class="inv-cell surv-slot" type="button" title="Hold Wood (1)">
+          <span class="slot-key">1</span>
+          <span class="cell-icon cell-icon-wood" aria-hidden="true"></span>
+          <span class="cell-name">Wood</span>
+          <b class="cell-count" id="count-wood">0</b>
+        </button>
+        <button id="slot-grass" class="inv-cell surv-slot" type="button" title="Hold Grass (2)">
+          <span class="slot-key">2</span>
+          <span class="cell-icon cell-icon-grass" aria-hidden="true"></span>
+          <span class="cell-name">Grass</span>
+          <b class="cell-count" id="count-grass">0</b>
+        </button>
+        <button id="slot-dish" class="inv-cell surv-slot" type="button" title="Eat Carried Dish (3)">
+          <span class="slot-key">3</span>
+          <span class="cell-icon cell-icon-dish" aria-hidden="true"></span>
+          <span class="cell-name">Dish</span>
+          <b class="cell-count" id="count-dish">2</b>
+        </button>
+        <div class="inv-cell chiral-cell" id="slot-chiral" title="Chiral Essence Currency (Collected from Enemies)">
+          <span class="cell-icon cell-icon-chiral" aria-hidden="true"></span>
+          <span class="cell-name">Chiral</span>
+          <b class="cell-count" id="count-chiral">0</b>
+        </div>
+        <div class="inv-cap" id="inv-capacity" title="Inventory Capacity (Max 64)">2/64</div>
+      </div>
+      <div class="surv-actions">
+        <button id="btn-place" class="surv-btn hidden" type="button" title="Place Held Item (F)">[F] Place</button>
+        <button id="btn-tent" class="surv-btn" type="button" title="Print Outdoor Expedition Tent (T)">[T] Tent <b id="count-tent">0</b></button>
+        <button id="btn-sit" class="surv-btn" type="button" title="Sit on Ground for +50% Fire Warmth (X)">[X] Sit</button>
+        <button id="btn-shoot" class="surv-btn surv-btn-plasma" type="button" title="Shoot Mechanic Arm Plasma (LMB / V)">[V] Plasma</button>
+      </div>
     </div>
 
     <div id="death-overlay" class="hidden" role="alertdialog" aria-modal="true">
@@ -321,6 +343,10 @@ def build():
       </div>
     </div>
 
+    <div id="console-holo-bar" class="hidden" role="group" aria-label="Console Fabricator Hologram">
+      <button id="btn-holo-tent" class="holo-choice-btn" type="button"><b>TENT</b><span>5 Chiral</span></button>
+      <button id="btn-holo-bike" class="holo-choice-btn holo-bike" type="button"><b>BIKE</b><span>10 Chiral</span></button>
+    </div>
     <button id="door-prompt" class="hidden" type="button"></button>
 
     <div class="hud-bottom-left" id="hud-key-hints">
@@ -332,6 +358,7 @@ def build():
       <div class="key-chip"><b>X</b> Sit (Boost Fire)</div>
       <div class="key-chip"><b>Q</b> Odradek Scan</div>
       <div class="key-chip"><b>Click / Mouse</b> Look</div>
+      <div class="key-chip"><b>P</b> 1st/3rd View</div>
       <div class="key-chip"><b>Scroll</b> Zoom</div>
     </div>
 
@@ -347,18 +374,15 @@ def build():
   <button id="btn-hide-hud" class="hidden" type="button" aria-controls="hud" aria-pressed="false">Hide HUD (H)</button>
 
   <div id="mobile-controls" aria-label="Touch Controls">
+    <button id="btn-m-sprint" class="mobile-btn mobile-btn-sprint" type="button">Sprint</button>
     <div class="joy-base" id="joy-base">
       <div class="joy-ring"></div>
       <div class="joy-knob" id="joy-knob"></div>
     </div>
     <div class="mobile-actions">
-      <button id="btn-m-action" class="mobile-btn" type="button">Action</button>
-      <button id="btn-m-tent" class="mobile-btn" type="button">Tent</button>
-      <button id="btn-m-sit" class="mobile-btn" type="button">Sit</button>
-      <button id="btn-m-place" class="mobile-btn" type="button">Place</button>
-      <button id="btn-m-shoot" class="mobile-btn" type="button">Plasma</button>
-      <button id="btn-m-scan" class="mobile-btn" type="button">Scan</button>
-      <button id="btn-m-sprint" class="mobile-btn" type="button">Sprint</button>
+      <button id="btn-m-scan" class="mobile-btn mobile-btn-sm" type="button">Scan</button>
+      <button id="btn-m-tent" class="mobile-btn mobile-btn-sm" type="button">Tent</button>
+      <button id="btn-m-shoot" class="mobile-btn mobile-btn-plasma" type="button">Plasma</button>
       <button id="btn-m-jump" class="mobile-btn mobile-btn-lg" type="button">Jump</button>
     </div>
   </div>

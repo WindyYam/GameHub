@@ -23,6 +23,8 @@ const NODE_CELL_SIZE = 120.0;
 const DRIP_COUNT = 120;
 const SPARK_COUNT = 72;
 const PLASMA_SHOT_COST = 20.0;
+const MAX_INVENTORY_CAPACITY = 64;
+const MAX_CARRIED_DISHES = 2;
 
 export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landmarkSys, audioSys, waterSys = null) {
   const rootGroup = new THREE.Group();
@@ -47,8 +49,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     nearFireEfficiency: 0.0,
     isEating: false,
     isSitting: false,
-    tentCharges: 1,
-    maxTentCharges: 1,
+    tentCharges: 0,
+    maxTentCharges: 3,
     tentPrinting: false,
     tentPrintProgress: 0.0,
     tentRefilling: false,
@@ -59,7 +61,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     isDead: false,
     deathReason: '',
     survivalTime: 0.0,
-    inventory: { wood: 0, grass: 0 },
+    chiralEssence: 0,
+    inventory: { wood: 0, grass: 0, dish: MAX_CARRIED_DISHES },
     heldItem: 'none', // 'none' | 'wood' | 'grass'
     aimMode: false,
     aimWorldPos: new THREE.Vector3(),
@@ -77,6 +80,10 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.statusTimer = dur;
   }
 
+  function getInventoryTotal() {
+    return (state.inventory.wood || 0) + (state.inventory.grass || 0) + (state.inventory.dish || 0);
+  }
+
   // ---------------------------------------------------------------------------
   // 1. Shared Materials & Geometries for Gatherable Wood/Grass & Fire Piles
   // ---------------------------------------------------------------------------
@@ -88,39 +95,153 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   enhanceMaterialWithAtmo(dryGrassMat, { cacheKey: 'ls_surv_grass_v1', windSway: 0.16, wetnessBoost: 0.45, snow: 'plant' });
   enhanceMaterialWithAtmo(hearthStoneMat, { cacheKey: 'ls_surv_stone_v1', wetnessBoost: 0.6, snow: false });
 
-  // Gatherable wood pickup template geometry / builder
-  function createWoodPickupMesh() {
-    const g = new THREE.Group();
-    const specs = [
-      [0, 0.06, 0, 0.055, 0.82, 0.15, 0.25],
-      [0.09, 0.08, 0.05, 0.045, 0.72, -0.35, 0.72],
-      [-0.08, 0.05, -0.04, 0.042, 0.68, 0.42, -0.45]
-    ];
-    for (const [x, y, z, r, len, rx, ry] of specs) {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, len, 7), woodMat);
-      m.position.set(x, y, z);
-      m.rotation.set(Math.PI * 0.5 + rx * 0.25, ry, rx);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
+  function mergePickupGeos(items) {
+    const baked = [];
+    const obj = new THREE.Object3D();
+    let totalVerts = 0;
+    let hasUv = false;
+    for (const { geo, px, py, pz, rx, ry, rz } of items) {
+      obj.position.set(px, py, pz);
+      obj.rotation.set(rx, ry, rz);
+      obj.scale.set(1, 1, 1);
+      obj.updateMatrix();
+      const g = geo.index ? geo.toNonIndexed() : geo.clone();
+      g.applyMatrix4(obj.matrix);
+      geo.dispose();
+      const pa = g.attributes.position;
+      if (pa) {
+        totalVerts += pa.count;
+        if (g.attributes.uv) hasUv = true;
+        baked.push(g);
+      }
     }
-    return g;
+    const posArr = new Float32Array(totalVerts * 3);
+    const normArr = new Float32Array(totalVerts * 3);
+    const uvArr = hasUv ? new Float32Array(totalVerts * 2) : null;
+    let off = 0;
+    for (const g of baked) {
+      const pa = g.attributes.position;
+      const na = g.attributes.normal;
+      const ua = g.attributes.uv;
+      posArr.set(pa.array, off * 3);
+      if (na) normArr.set(na.array, off * 3);
+      if (uvArr && ua) uvArr.set(ua.array, off * 2);
+      off += pa.count;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+    if (uvArr) merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    merged.computeBoundingSphere();
+    return merged;
+  }
+
+  // Shared merged templates eliminate ~550 separate pickup draw calls & hundreds of redundant geometries
+  const woodPickupGeo = mergePickupGeos([
+    [0, 0.06, 0, 0.055, 0.82, 0.15, 0.25],
+    [0.09, 0.08, 0.05, 0.045, 0.72, -0.35, 0.72],
+    [-0.08, 0.05, -0.04, 0.042, 0.68, 0.42, -0.45]
+  ].map(([px, py, pz, r, len, rx, ry]) => ({
+    geo: new THREE.CylinderGeometry(r * 0.85, r, len, 7),
+    px, py, pz, rx: Math.PI * 0.5 + rx * 0.25, ry, rz: rx
+  })));
+
+  const grassPickupGeo = mergePickupGeos(Array.from({ length: 12 }, (_, i) => {
+    const ang = (i / 12) * Math.PI * 2 + (i % 2) * 0.2;
+    const rad = 0.05 + (i % 3) * 0.065;
+    const h = 0.34 + (i % 3) * 0.10;
+    return {
+      geo: new THREE.ConeGeometry(0.055, h, 4),
+      px: Math.cos(ang) * rad,
+      py: h * 0.42,
+      pz: Math.sin(ang) * rad,
+      rx: Math.sin(ang) * 0.36,
+      ry: 0,
+      rz: -Math.cos(ang) * 0.36
+    };
+  }));
+
+  function createWoodPickupMesh() {
+    const m = new THREE.Mesh(woodPickupGeo, woodMat);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
   }
 
   function createGrassPickupMesh() {
+    const m = new THREE.Mesh(grassPickupGeo, dryGrassMat);
+    m.castShadow = true;
+    return m;
+  }
+
+  // Chiral Essence dropped by defeated Shadow Ghosts
+  const chiralCrystalMat = new THREE.MeshStandardMaterial({
+    color: 0xffd24a,
+    emissive: 0xff9b1f,
+    emissiveIntensity: 1.55,
+    roughness: 0.16,
+    metalness: 0.72
+  });
+  const chiralGlowMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(1.4, 2.2, 2.6),
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const chiralDropHaloGeo = new THREE.RingGeometry(0.18, 0.34, 18);
+  chiralDropHaloGeo.rotateX(-Math.PI * 0.5);
+  const chiralShardClusterGeo = mergePickupGeos([
+    [0.0, 0.24, 0.0, 0.075, 0.46, 0.08, -0.06, 0.2],
+    [-0.08, 0.18, 0.05, 0.055, 0.34, -0.28, 0.22, 1.3],
+    [0.09, 0.17, 0.04, 0.052, 0.32, 0.30, 0.18, 2.4],
+    [-0.03, 0.15, -0.08, 0.048, 0.28, 0.14, -0.32, 0.8],
+    [0.06, 0.14, -0.06, 0.045, 0.26, -0.20, -0.28, 1.9]
+  ].map(([px, py, pz, r, h, rx, rz, ry]) => ({
+    geo: new THREE.ConeGeometry(r, h, 5),
+    px, py, pz, rx, ry, rz
+  })));
+
+  function createChiralDropMesh() {
     const g = new THREE.Group();
-    for (let i = 0; i < 12; i++) {
-      const ang = (i / 12) * Math.PI * 2 + (i % 2) * 0.2;
-      const rad = 0.05 + (i % 3) * 0.065;
-      const h = 0.34 + (i % 3) * 0.10;
-      const blade = new THREE.Mesh(new THREE.ConeGeometry(0.055, h, 4), dryGrassMat);
-      blade.position.set(Math.cos(ang) * rad, h * 0.42, Math.sin(ang) * rad);
-      blade.rotation.z = -Math.cos(ang) * 0.36;
-      blade.rotation.x = Math.sin(ang) * 0.36;
-      blade.castShadow = true;
-      g.add(blade);
-    }
+    const crystals = new THREE.Mesh(chiralShardClusterGeo, chiralCrystalMat);
+    crystals.matrixAutoUpdate = false;
+    crystals.updateMatrix();
+    g.add(crystals);
+    const halo = new THREE.Mesh(chiralDropHaloGeo, chiralGlowMat);
+    halo.position.y = 0.04;
+    halo.matrixAutoUpdate = false;
+    halo.updateMatrix();
+    g.add(halo);
     return g;
+  }
+
+  const chiralDrops = [];
+  let nextChiralDropId = 1;
+
+  function spawnChiralDrop(x, z, amount = 1) {
+    const surf = getSurfaceHeightAt(x, porter.state.pos.y + 1.0, z);
+    const wy = surf.y;
+    const mesh = createChiralDropMesh();
+    mesh.position.set(x, wy, z);
+    mesh.rotation.y = Math.random() * Math.PI * 2;
+    rootGroup.add(mesh);
+    const node = {
+      id: `chiral_${nextChiralDropId++}`,
+      kind: 'chiral',
+      x,
+      y: wy,
+      z,
+      yaw: mesh.rotation.y,
+      amount,
+      collected: false,
+      respawnAt: 1e12,
+      mesh
+    };
+    chiralDrops.push(node);
+    return node;
   }
 
   // Subtle cyan target ring showing the nearest gatherable resource
@@ -155,6 +276,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     const mesh = kind === 'wood' ? createWoodPickupMesh() : createGrassPickupMesh();
     mesh.position.set(x, y, z);
     mesh.rotation.y = yaw;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     rootGroup.add(mesh);
     return { id, kind, x, y, z, yaw, collected: false, respawnAt: 0, mesh };
   }
@@ -262,27 +385,43 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       }
     }
 
-    // Respawn collected nodes & find nearest uncollected node
+    // Respawn collected nodes, distance-cull far pickups (>85m), & find nearest uncollected node
     let nearest = null;
     let bestD = 3.4;
-    const scanList = (list) => {
-      for (const n of list) {
+    const scanList = (list, cullFar) => {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
         if (n.collected) {
           if (nowSec >= n.respawnAt) {
             n.collected = false;
-            n.mesh.visible = true;
+          } else {
+            if (n.mesh.visible) n.mesh.visible = false;
+            continue;
           }
-          continue;
         }
-        const d = Math.hypot(n.x - px, n.z - pz);
-        if (d < bestD && Math.abs(n.y - porter.state.pos.y) < 2.6) {
-          bestD = d;
+        const dx = n.x - px;
+        const dz = n.z - pz;
+        const dSq = dx * dx + dz * dz;
+        if (cullFar) {
+          const vis = dSq <= 7225.0;
+          if (n.mesh.visible !== vis) n.mesh.visible = vis;
+        } else if (!n.mesh.visible) {
+          n.mesh.visible = true;
+        }
+        if (dSq < bestD * bestD && Math.abs(n.y - porter.state.pos.y) < 2.6) {
+          bestD = Math.sqrt(dSq);
           nearest = n;
         }
       }
     };
-    scanList(starterNodes);
-    for (const nodes of resourceCells.values()) scanList(nodes);
+    scanList(starterNodes, false);
+    for (const nodes of resourceCells.values()) scanList(nodes, true);
+    for (const cd of chiralDrops) {
+      if (!cd.collected && cd.mesh) {
+        cd.mesh.rotation.y = cd.yaw + nowSec * 0.9;
+      }
+    }
+    scanList(chiralDrops, false);
 
     state.nearestGatherNode = nearest;
     if (nearest && !state.isDead && !bikeSys.state.riding) {
@@ -305,6 +444,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
         }
       }
     };
+    scan(chiralDrops);
     scan(starterNodes);
     for (const nodes of resourceCells.values()) scan(nodes);
     return outList;
@@ -533,53 +673,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     }
   }
 
-  // Expedition Camp Food Table + 2 Steaming Non-Regenerating Dishes inside Right Side
-  const tentDishPlateMat = new THREE.MeshStandardMaterial({ color: 0xf0ece2, roughness: 0.28, metalness: 0.06 });
-  const tentDishBowlMat = new THREE.MeshStandardMaterial({ color: 0xb65e3b, roughness: 0.42, metalness: 0.05 });
-  const tentDishStewMat = new THREE.MeshStandardMaterial({ color: 0x9c4d1e, roughness: 0.22, metalness: 0.08 });
-  const tentDishRoastMat = new THREE.MeshStandardMaterial({ color: 0x6e3116, roughness: 0.65, metalness: 0.02 });
-  const tentDishBreadMat = new THREE.MeshStandardMaterial({ color: 0xd99e52, roughness: 0.85, metalness: 0.0 });
-  const tentDishHerbMat = new THREE.MeshStandardMaterial({ color: 0x4c7e34, roughness: 0.78, metalness: 0.0 });
-  const tentDishSteamMat = new THREE.ShaderMaterial({
-    uniforms: { uTime: ATMO_UNIFORMS.uTime },
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        vUv = uv;
-        vec4 worldBase = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vSeed = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.28318;
-        vec3 pos = position;
-        pos.x += sin(uTime * 1.45 + vSeed + pos.y * 5.5) * 0.026 * uv.y;
-        pos.z += cos(uTime * 1.05 + vSeed * 1.7 + pos.y * 4.2) * 0.018 * uv.y;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        float rise = vUv.y * 2.2 - uTime * 0.85 + vSeed;
-        float xCurl = vUv.x + 0.12 * sin(rise * 2.4 + vSeed) * vUv.y;
-        float dx = (xCurl - 0.5) * 2.0;
-        float horiz = exp(-dx * dx * 5.2) * smoothstep(1.0, 0.72, abs(dx));
-        float wispA = 0.5 + 0.5 * sin(rise * 5.2 + xCurl * 11.0);
-        float wispB = 0.5 + 0.5 * sin(rise * 8.4 - xCurl * 15.0 + vSeed);
-        float wispy = mix(wispA, wispB, 0.45);
-        float vertEnv = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
-        float alpha = horiz * vertEnv * (0.24 + 0.44 * wispy);
-        if (alpha < 0.015) discard;
-        vec3 col = mix(vec3(0.90, 0.92, 0.96), vec3(0.99, 0.97, 0.93), wispy);
-        gl_FragColor = vec4(col, alpha * 0.68);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide
-  });
-
+  // Expedition Camp Table inside Right Side (no food dishes on the tent table)
   const tentTableTop = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.06, 1.55), tentTrimMat);
   tentTableTop.position.set(TENT_TABLE_X, TENT_TABLE_Y - 0.03, TENT_TABLE_Z);
   tentTableTop.castShadow = true;
@@ -590,67 +684,6 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, TENT_TABLE_Y - 0.06, 0.05), tentPoleMat);
       leg.position.set(TENT_TABLE_X + lx, (TENT_TABLE_Y - 0.06) * 0.5 + 0.02, TENT_TABLE_Z + lz);
       tentSolidGroup.add(leg);
-    }
-  }
-
-  const tentDishes = [];
-  {
-    const steamGeo = new THREE.PlaneGeometry(0.24, 0.46, 4, 8);
-    steamGeo.translate(0, 0.23, 0);
-    const dishOffsets = [-0.38, 0.38];
-    for (let di = 0; di < dishOffsets.length; di++) {
-      const dz = dishOffsets[di];
-      const dGrp = new THREE.Group();
-      dGrp.position.set(TENT_TABLE_X, TENT_TABLE_Y, TENT_TABLE_Z + dz);
-      dGrp.rotation.y = di === 0 ? 0.35 : -2.1;
-
-      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.115, 0.018, 12), tentDishPlateMat);
-      plate.position.y = 0.009;
-      plate.receiveShadow = true;
-      dGrp.add(plate);
-
-      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.068, 0.056, 12), tentDishBowlMat);
-      bowl.position.y = 0.044;
-      bowl.castShadow = true;
-      dGrp.add(bowl);
-
-      const foodGroup = new THREE.Group();
-      foodGroup.name = 'tentDishFood';
-      const stew = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.092, 0.012, 12), tentDishStewMat);
-      stew.position.y = 0.068;
-      foodGroup.add(stew);
-      for (let k = 0; k < 3; k++) {
-        const a = k * 2.1 + 0.4;
-        const chunk = new THREE.Mesh(new THREE.SphereGeometry(0.026, 7, 5), tentDishRoastMat);
-        chunk.position.set(Math.cos(a) * 0.036, 0.074, Math.sin(a) * 0.036);
-        chunk.scale.set(1.25, 0.72, 1.0);
-        foodGroup.add(chunk);
-      }
-      const herb = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.012, 0.016), tentDishHerbMat);
-      herb.position.set(0.012, 0.078, -0.010);
-      herb.rotation.y = 0.55;
-      foodGroup.add(herb);
-      const roll = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), tentDishBreadMat);
-      roll.position.set(0.118, 0.028, 0.032);
-      roll.scale.set(1.15, 0.72, 0.88);
-      foodGroup.add(roll);
-      for (let k = 0; k < 3; k++) {
-        const steam = new THREE.Mesh(steamGeo, tentDishSteamMat);
-        steam.position.set(0, 0.066, 0);
-        steam.rotation.y = k * (Math.PI / 3);
-        steam.renderOrder = 2;
-        foodGroup.add(steam);
-      }
-      dGrp.add(foodGroup);
-      tentSolidGroup.add(dGrp);
-      tentDishes.push({
-        id: `tent_dish_${di}`,
-        localX: TENT_TABLE_X,
-        localY: TENT_TABLE_Y,
-        localZ: TENT_TABLE_Z + dz,
-        consumed: false,
-        foodGroup
-      });
     }
   }
 
@@ -850,44 +883,84 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   tentScanRing.visible = false;
   tentRoot.add(tentScanRing);
 
-  // Shared Cyan Energy Laser Beam (Base Console -> Mechanic Arm refill, AND Mechanic Arm -> Tent print)
-  const survLaserGroup = new THREE.Group();
-  survLaserGroup.visible = false;
-  rootGroup.add(survLaserGroup);
+  // Shared Laser Beam Rig Factory (Tent printing + Base Console -> Bike charging laser)
   const survBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
   survBeamGeo.translate(0, 0.5, 0);
-  const survBeamCoreMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.9, 3.0, 3.8),
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
-  const survBeamGlowMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0.22, 1.75, 2.55),
-    transparent: true,
-    opacity: 0.45,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide
-  });
-  const survBeamPivot = new THREE.Group();
-  const survBeamCore = new THREE.Mesh(survBeamGeo, survBeamCoreMat);
-  const survBeamGlow = new THREE.Mesh(survBeamGeo, survBeamGlowMat);
-  survBeamPivot.add(survBeamCore);
-  survBeamPivot.add(survBeamGlow);
-  survLaserGroup.add(survBeamPivot);
+  const _laserUpVec = new THREE.Vector3(0, 1, 0);
+  const _laserStartPos = new THREE.Vector3();
+  const _laserEndPos = new THREE.Vector3();
+  const _laserDir = new THREE.Vector3();
 
-  const survFlareA = new THREE.Mesh(
-    new THREE.SphereGeometry(0.10, 10, 10),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 2.4, 3.2), transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false })
-  );
-  const survFlareB = new THREE.Mesh(
-    new THREE.SphereGeometry(0.11, 10, 10),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 2.4, 3.2), transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false })
-  );
-  survLaserGroup.add(survFlareA);
-  survLaserGroup.add(survFlareB);
+  function createLaserBeamRig(coreRgb = [1.9, 3.0, 3.8], glowRgb = [0.22, 1.75, 2.55], flareRgb = [0.7, 2.4, 3.2]) {
+    const group = new THREE.Group();
+    group.visible = false;
+    rootGroup.add(group);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(coreRgb[0], coreRgb[1], coreRgb[2]),
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(glowRgb[0], glowRgb[1], glowRgb[2]),
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    const flareMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(flareRgb[0], flareRgb[1], flareRgb[2]),
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const pivot = new THREE.Group();
+    const core = new THREE.Mesh(survBeamGeo, coreMat);
+    const glow = new THREE.Mesh(survBeamGeo, glowMat);
+    pivot.add(core);
+    pivot.add(glow);
+    group.add(pivot);
+
+    const flareA = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 10), flareMat);
+    const flareB = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), flareMat);
+    group.add(flareA);
+    group.add(flareB);
+
+    return {
+      group,
+      setEndpoints(ax, ay, az, bx, by, bz, nowSec) {
+        _laserStartPos.set(ax, ay, az);
+        _laserEndPos.set(bx, by, bz);
+        _laserDir.subVectors(_laserEndPos, _laserStartPos);
+        const len = _laserDir.length();
+        if (len < 0.05) {
+          group.visible = false;
+          return;
+        }
+        group.visible = true;
+        _laserDir.divideScalar(len);
+        const pulse = 0.85 + 0.18 * Math.sin(nowSec * 32.0);
+        pivot.position.copy(_laserStartPos);
+        pivot.quaternion.setFromUnitVectors(_laserUpVec, _laserDir);
+        core.scale.set(0.015 * pulse, len, 0.015 * pulse);
+        glow.scale.set(0.055 * pulse, len, 0.055 * pulse);
+        flareA.position.copy(_laserStartPos);
+        flareA.scale.setScalar(pulse * 1.1);
+        flareB.position.copy(_laserEndPos);
+        flareB.scale.setScalar(pulse * 1.25);
+      },
+      hide() {
+        group.visible = false;
+      }
+    };
+  }
+
+  const survLaserRig = createLaserBeamRig([1.9, 3.0, 3.8], [0.22, 1.75, 2.55], [0.7, 2.4, 3.2]);
+  const survLaserGroup = survLaserRig.group;
+  const bikeChargeLaserRig = createLaserBeamRig([2.2, 2.8, 3.6], [0.35, 1.85, 2.55], [1.4, 2.2, 2.8]);
 
   const _tentShelterBox = {
     cx: 0, cz: 0, roofY: 0, wallTopY: 0,
@@ -914,6 +987,9 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     _tentShelterBox.cz = tentState.z;
     _tentShelterBox.roofY = tentState.y + TENT_HEIGHT;
     _tentShelterBox.wallTopY = tentState.y + TENT_HEIGHT - 0.15;
+    _tentShelterBox.indoorMinY = tentState.y - 0.15;
+    _tentShelterBox.indoorHalfW = TENT_HALF_W - 0.04;
+    _tentShelterBox.indoorHalfL = TENT_HALF_L - 0.04;
     _tentShelterBox.cosY = tentState.cosY;
     _tentShelterBox.sinY = tentState.sinY;
     _tentShelterBox.halfW = TENT_HALF_W;
@@ -948,67 +1024,12 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     return null;
   }
 
-  function getNearbyTentTableActions(x, y, z, outList, maxEdgeDist = 1.65) {
+  function getNearbyTentTableActions(x, y, z, outList) {
     outList.length = 0;
-    if (!tentState.active || tentState.printing) return outList;
-    if (Math.abs(y - tentState.y) > 2.4) return outList;
-    const dx = x - tentState.x;
-    const dz = z - tentState.z;
-    const lx = dx * tentState.cosY - dz * tentState.sinY;
-    const lz = dx * tentState.sinY + dz * tentState.cosY;
-    const ex = Math.max(0, Math.abs(lx - TENT_TABLE_X) - 0.50);
-    const ez = Math.max(0, Math.abs(lz - TENT_TABLE_Z) - 0.80);
-    if (Math.hypot(ex, ez) > maxEdgeDist) return outList;
-
-    let availableCount = 0;
-    for (let i = 0; i < tentDishes.length; i++) {
-      if (!tentDishes[i].consumed) availableCount++;
-    }
-    if (availableCount > 0) {
-      for (let i = 0; i < tentDishes.length; i++) {
-        const d = tentDishes[i];
-        if (!d.consumed) {
-          outList.push({
-            worldX: tentState.x + d.localX * tentState.cosY + d.localZ * tentState.sinY,
-            worldY: tentState.y + d.localY,
-            worldZ: tentState.z - d.localX * tentState.sinY + d.localZ * tentState.cosY,
-            kind: 'tent',
-            label: 'Camp Table',
-            dishId: d.id,
-            isTentDish: true,
-            noRegen: true,
-            availableDishes: availableCount,
-            totalDishes: tentDishes.length,
-            regenRemainingHours: Infinity
-          });
-        }
-      }
-    } else {
-      outList.push({
-        worldX: tentState.x + TENT_TABLE_X * tentState.cosY + TENT_TABLE_Z * tentState.sinY,
-        worldY: tentState.y + TENT_TABLE_Y,
-        worldZ: tentState.z - TENT_TABLE_X * tentState.sinY + TENT_TABLE_Z * tentState.cosY,
-        kind: 'tent',
-        label: 'Camp Table',
-        dishId: null,
-        isTentDish: true,
-        noRegen: true,
-        availableDishes: 0,
-        totalDishes: tentDishes.length,
-        regenRemainingHours: Infinity
-      });
-    }
     return outList;
   }
 
-  function consumeTentDish(dishId) {
-    for (let i = 0; i < tentDishes.length; i++) {
-      if (tentDishes[i].id === dishId) {
-        tentDishes[i].consumed = true;
-        tentDishes[i].foodGroup.visible = false;
-        return true;
-      }
-    }
+  function consumeTentDish() {
     return false;
   }
 
@@ -1253,7 +1274,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   // ---------------------------------------------------------------------------
   // 5. Plasma Projectiles (26 m/s), Impact Sparks & Steam Puff FX (Zero-Stutter Pooled)
   // ---------------------------------------------------------------------------
-  const PLASMA_SPEED = 26.0; // m/s
+  const PLASMA_SPEED = 48.0; // m/s fast long-range plasma bolt
   const MAX_PROJECTILES = 6;
 
   const plasmaLight = new THREE.PointLight(0x5aeaff, 0.0, 16.0, 1.6);
@@ -1388,19 +1409,30 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       },
       onGhostHit: (g, killed) => {
         state.enemiesNeutralized = enemySys ? enemySys.getNeutralizedCount() : state.enemiesNeutralized;
-        showStatus(
-          killed ? 'Shadow Ghost neutralized!' : `Shadow Ghost hit! (${g.hp}/${g.maxHp} HP left)`,
-          2.2
-        );
+        const label = g.isGolden ? 'Golden Ghost' : 'Shadow Ghost';
+        if (killed) {
+          const dropAmt = g.chiralDrop || (g.isGolden ? 3 : 1);
+          spawnChiralDrop(g.x, g.z, dropAmt);
+          showStatus(`${label} neutralized! Dropped ${dropAmt} Chiral Essence.`, 2.8);
+        } else {
+          showStatus(`${label} hit! (${g.hp}/${g.maxHp} HP left)`, 2.0);
+        }
       },
-      onAttackPlayer: (dmg) => {
+      onAttackPlayer: (dmg, g, atkKind = 'melee') => {
         if (state.isDead) return;
         state.stamina = Math.max(0, state.stamina - dmg);
-        showStatus(`Struck by Shadow Ghost! (-${Math.round(dmg)} Stamina)`, 2.4);
+        const label = (g && g.isGolden) ? 'Golden Ghost' : 'Shadow Ghost';
+        if (atkKind === 'spray') {
+          showStatus(`Struck by ${label} Black Spray! (-${Math.round(dmg)} Stamina)`, 2.4);
+        } else {
+          showStatus(`Struck by ${label}! (-${Math.round(dmg)} Stamina)`, 2.4);
+        }
         if (state.stamina <= 0.0) {
           state.stamina = 0.0;
           state.isDead = true;
-          state.deathReason = 'Pulled into the Void by a Shadow Ghost';
+          state.deathReason = (g && g.isGolden)
+            ? 'Dissolved by Golden Ghost Tar'
+            : 'Pulled into the Void by a Shadow Ghost';
           if (bikeSys.state.riding) {
             bikeSys.dismount(porter, terrainSys, landmarkSys);
           }
@@ -1541,6 +1573,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   const _rayDir = new THREE.Vector3();
   const _camRaycaster = new THREE.Raycaster();
   const _probePt = new THREE.Vector3();
+  const _segPrevPos = new THREE.Vector3();
   const _emitterPos = new THREE.Vector3();
   const _beamMid = new THREE.Vector3();
   const _beamDir = new THREE.Vector3();
@@ -1551,12 +1584,13 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     _rayOrigin.copy(_camRaycaster.ray.origin);
     _rayDir.copy(_camRaycaster.ray.direction).normalize();
 
-    const maxDist = 42.0;
-    let hitDist = maxDist;
+    const terrainMaxDist = 52.0;
+    const ghostMaxDist = 12000.0;
+    let hitDist = terrainMaxDist;
     let targetPile = null;
     let targetGhost = null;
 
-    // First test bounding spheres of placed fire piles and floating ghosts
+    // First test bounding spheres of placed fire piles and floating ghosts (ghosts lockable at any distance)
     for (const p of firePiles) {
       const ocX = p.x - _rayOrigin.x;
       const ocY = (p.y + 0.22) - _rayOrigin.y;
@@ -1571,17 +1605,35 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     }
 
     const eSys = getOrInitEnemySys();
-    const gHit = eSys.raycastGhost(_rayOrigin, _rayDir, hitDist);
+    const ghostLimit = targetPile ? hitDist : ghostMaxDist;
+    const gHit = eSys.raycastGhost(_rayOrigin, _rayDir, ghostLimit);
     if (gHit) {
       hitDist = gHit.dist;
       targetPile = null;
       targetGhost = gHit.ghost;
     }
 
-    // Ray-march terrain / cave floor / building floor along camera crosshair ray (stops occluded targets cleanly)
+    // Occlude aim & target lock against building walls, roofs, and CLOSED doors (open doorways remain shootable!)
+    let wallBlocked = false;
+    if (landmarkSys && landmarkSys.raycastBuildings) {
+      const bHit = landmarkSys.raycastBuildings(
+        _rayOrigin.x, _rayOrigin.y, _rayOrigin.z,
+        _rayDir.x, _rayDir.y, _rayDir.z,
+        Math.max(hitDist, 120.0)
+      );
+      if (bHit && bHit.dist < hitDist) {
+        hitDist = bHit.dist;
+        targetPile = null;
+        targetGhost = null;
+        wallBlocked = true;
+      }
+    }
+
+    // Ray-march terrain / cave floor / building floor up to hitDist (coarser step before 4-step binary refine saves ~50% terrain noise samples)
     let terrainBlocked = false;
     let prevT = 1.5;
-    for (let t = 2.0; t <= hitDist; t += 0.65) {
+    const rayStep = targetGhost && hitDist > terrainMaxDist ? Math.max(1.25, hitDist / 26.0) : 1.15;
+    for (let t = 2.0; t <= hitDist; t += rayStep) {
       _probePt.copy(_rayOrigin).addScaledVector(_rayDir, t);
       const surf = getSurfaceHeightAt(_probePt.x, _probePt.y, _probePt.z);
       if (_probePt.y <= surf.y + 0.04) {
@@ -1595,12 +1647,14 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
           else lo = mid;
         }
         const surfDist = 0.5 * (lo + hi);
-        if (!targetPile && !targetGhost) {
+        if (!targetPile && !targetGhost && !wallBlocked) {
           hitDist = surfDist;
+          terrainBlocked = true;
         } else if (surfDist < hitDist - 0.25) {
           hitDist = surfDist;
           targetPile = null;
           targetGhost = null;
+          wallBlocked = false;
           terrainBlocked = true;
         }
         break;
@@ -1608,9 +1662,11 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       prevT = t;
     }
 
-    if (targetGhost) {
-      // Snap aim onto ghost center-mass so locked plasma shots hit reliably while ghost hovers/moves
-      state.aimWorldPos.set(targetGhost.x, targetGhost.y + 0.08, targetGhost.z);
+    state.aimTerrainHit = terrainBlocked;
+    state.aimWallHit = wallBlocked;
+    if (!targetPile && !targetGhost && !terrainBlocked && !wallBlocked) {
+      // Open-air horizon aim extends far so long-range straight shots don't terminate prematurely
+      state.aimWorldPos.copy(_rayOrigin).addScaledVector(_rayDir, 600.0);
     } else {
       state.aimWorldPos.copy(_rayOrigin).addScaledVector(_rayDir, hitDist);
     }
@@ -1633,7 +1689,21 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
     const n = (preferredNode && !preferredNode.collected) ? preferredNode : state.nearestGatherNode;
     if (!n || n.collected) {
-      showStatus('No wood or grass close enough to gather', 1.8);
+      showStatus('No resources close enough to gather', 1.8);
+      return false;
+    }
+    if (n.kind === 'chiral') {
+      n.collected = true;
+      if (n.mesh) n.mesh.visible = false;
+      const gain = n.amount || 1;
+      state.chiralEssence += gain;
+      if (audioSys && audioSys.playPrintCompleteChime) audioSys.playPrintCompleteChime();
+      else if (audioSys && audioSys.playGather) audioSys.playGather();
+      showStatus(`Collected +${gain} Chiral Essence (Total: ${state.chiralEssence})`, 2.4);
+      return true;
+    }
+    if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — place or eat items first!`, 2.4);
       return false;
     }
     n.collected = true;
@@ -1847,7 +1917,9 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     if (_beamDir.lengthSq() < 0.0001) _beamDir.set(Math.sin(porter.state.yaw), -0.3, Math.cos(porter.state.yaw));
     _beamDir.normalize();
     proj.vel.copy(_beamDir).multiplyScalar(PLASMA_SPEED);
-    proj.maxDist = Math.min(48.0, Math.max(4.0, _emitterPos.distanceTo(target) + 2.0));
+    proj.maxDist = (state.aimTargetPile || state.aimTerrainHit || state.aimWallHit)
+      ? Math.max(4.0, _emitterPos.distanceTo(target) + 2.0)
+      : 15000.0;
     proj.mesh.visible = true;
     proj.mesh.position.copy(proj.pos);
     proj.mesh.lookAt(target);
@@ -1879,9 +1951,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     if (!porter.startEating(targetPos)) return false;
     state.isEating = true;
     if (table && table.dishId) {
-      if (table.isTentDish) {
-        consumeTentDish(table.dishId);
-      } else if (landmarkSys && landmarkSys.consumeDish) {
+      if (landmarkSys && landmarkSys.consumeDish) {
         landmarkSys.consumeDish(table.dishId, 4.0);
       }
     }
@@ -1890,11 +1960,96 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     return true;
   }
 
+  function takeDishFromTable(table) {
+    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+    if (!table || (table.availableDishes !== undefined && table.availableDishes <= 0) || !table.dishId) {
+      return eatAtTable(table);
+    }
+    if ((state.inventory.dish || 0) >= MAX_CARRIED_DISHES || getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      return eatAtTable(table);
+    }
+    if (landmarkSys && landmarkSys.consumeDish) {
+      landmarkSys.consumeDish(table.dishId, 4.0);
+    }
+    state.inventory.dish = (state.inventory.dish || 0) + 1;
+    if (audioSys && audioSys.playGather) audioSys.playGather();
+    showStatus(`Took dish into inventory (${state.inventory.dish}/${MAX_CARRIED_DISHES})`, 2.4);
+    return true;
+  }
+
+  function consumeInventoryDish() {
+    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+    if ((state.inventory.dish || 0) <= 0) {
+      showStatus('No dishes in inventory — take from a building table!', 2.4);
+      return false;
+    }
+    const pPos = porter.state.pos;
+    if (!porter.startEating({
+      x: pPos.x + Math.sin(porter.state.yaw),
+      y: pPos.y,
+      z: pPos.z + Math.cos(porter.state.yaw)
+    })) {
+      return false;
+    }
+    state.inventory.dish -= 1;
+    state.isEating = true;
+    if (audioSys && audioSys.playEat) audioSys.playEat();
+    showStatus(`Eating carried dish (${state.inventory.dish}/${MAX_CARRIED_DISHES} left) — restoring stamina...`, 2.6);
+    return true;
+  }
+
+  const TENT_CHIRAL_COST = 5;
+  const BIKE_CHIRAL_COST = 10;
+
+  function addChiralEssence(amount) {
+    const n = Math.max(0, Math.round(amount || 0));
+    state.chiralEssence += n;
+    return state.chiralEssence;
+  }
+
+  function spendChiralEssence(cost) {
+    const c = Math.max(0, Math.round(cost || 0));
+    if (state.chiralEssence < c) return false;
+    state.chiralEssence -= c;
+    return true;
+  }
+
+  function fabricateConsoleTent(consoleInfo = null) {
+    if (state.isDead || bikeSys.state.riding || porter.state.isEating || porter.state.isSitting) return false;
+    if (state.tentCharges >= state.maxTentCharges) {
+      showStatus(`Tent kit capacity full (${state.tentCharges}/${state.maxTentCharges})`, 2.4);
+      return false;
+    }
+    if (!spendChiralEssence(TENT_CHIRAL_COST)) {
+      showStatus(`Need ${TENT_CHIRAL_COST} Chiral Essence to fabricate Tent (Have: ${state.chiralEssence})`, 2.6);
+      return false;
+    }
+    state.tentCharges += 1;
+    if (consoleInfo) {
+      for (let i = 0; i < 16; i++) {
+        emitParticle(
+          consoleInfo.tentHoloX || consoleInfo.worldX,
+          (consoleInfo.tentHoloY || consoleInfo.worldY + 1.4),
+          consoleInfo.tentHoloZ || consoleInfo.worldZ,
+          (Math.random() - 0.5) * 1.4,
+          0.9 + Math.random() * 1.6,
+          (Math.random() - 0.5) * 1.4,
+          0.55,
+          0,
+          1.1
+        );
+      }
+    }
+    if (audioSys && audioSys.playPrintCompleteChime) audioSys.playPrintCompleteChime();
+    showStatus(`Tent fabricated at Console (-${TENT_CHIRAL_COST} Chiral · Kits: ${state.tentCharges})`, 2.8);
+    return true;
+  }
+
   function printTent() {
     if (state.isDead || bikeSys.state.riding || porter.state.isEating || porter.state.isSitting) return false;
     if (state.tentPrinting) return false;
     if (state.tentCharges <= 0) {
-      showStatus('Tent charge spent — walk near Base Console to refill!', 2.8);
+      showStatus(`No Tent kit — interact with Base Console to fabricate (${TENT_CHIRAL_COST} Chiral Essence)!`, 2.8);
       return false;
     }
     const pPos = porter.state.pos;
@@ -1911,11 +2066,6 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       return false;
     }
 
-    for (let i = 0; i < tentDishes.length; i++) {
-      tentDishes[i].consumed = false;
-      tentDishes[i].foodGroup.visible = true;
-    }
-
     const yaw = porter.state.yaw + Math.PI;
     tentState.active = true;
     tentState.printing = true;
@@ -1929,7 +2079,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     tentState.doorOpen = true;
     tentState.openProgress = 1.0;
 
-    state.tentCharges = 0;
+    state.tentCharges = Math.max(0, state.tentCharges - 1);
     state.tentPrinting = true;
     state.tentPrintProgress = 0.0;
     state.hasActiveTent = true;
@@ -1972,7 +2122,12 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.isDead = false;
     state.isEating = false;
     state.isSitting = false;
-    state.tentCharges = state.maxTentCharges;
+    state.inventory.dish = Math.min(
+      MAX_CARRIED_DISHES,
+      Math.max(state.inventory.dish || 0, MAX_CARRIED_DISHES),
+      Math.max(0, MAX_INVENTORY_CAPACITY - ((state.inventory.wood || 0) + (state.inventory.grass || 0)))
+    );
+    state.tentCharges = 0;
     state.tentPrinting = false;
     state.tentPrintProgress = 0.0;
     state.tentRefilling = false;
@@ -1980,7 +2135,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.deathReason = '';
     state.survivalTime = 0.0;
     tentState.printing = false;
-    survLaserGroup.visible = false;
+    survLaserRig.hide();
+    bikeChargeLaserRig.hide();
     porter.setArmLaserTarget(null, false);
     showStatus('Expedition restored at Base Outpost', 3.0);
   }
@@ -1989,30 +2145,31 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   // 8. Main Update Loop
   // ---------------------------------------------------------------------------
   let wasGroundedPrev = true;
-  const _laserStartPos = new THREE.Vector3();
-  const _laserEndPos = new THREE.Vector3();
-  const _laserDir = new THREE.Vector3();
 
   function setLaserBeamEndpoints(ax, ay, az, bx, by, bz, nowSec) {
-    _laserStartPos.set(ax, ay, az);
-    _laserEndPos.set(bx, by, bz);
-    _laserDir.subVectors(_laserEndPos, _laserStartPos);
-    const len = _laserDir.length();
-    if (len < 0.05) {
-      survLaserGroup.visible = false;
+    survLaserRig.setEndpoints(ax, ay, az, bx, by, bz, nowSec);
+  }
+
+  function updateBikeChargeLaser(link, dt = 0.016) {
+    if (!link || !link.active) {
+      bikeChargeLaserRig.hide();
       return;
     }
-    survLaserGroup.visible = true;
-    _laserDir.divideScalar(len);
-    const pulse = 0.85 + 0.18 * Math.sin(nowSec * 32.0);
-    survBeamPivot.position.copy(_laserStartPos);
-    survBeamPivot.quaternion.setFromUnitVectors(_upVec, _laserDir);
-    survBeamCore.scale.set(0.015 * pulse, len, 0.015 * pulse);
-    survBeamGlow.scale.set(0.055 * pulse, len, 0.055 * pulse);
-    survFlareA.position.copy(_laserStartPos);
-    survFlareA.scale.setScalar(pulse * 1.1);
-    survFlareB.position.copy(_laserEndPos);
-    survFlareB.scale.setScalar(pulse * 1.25);
+    const nowSec = ATMO_UNIFORMS.uTime.value;
+    bikeChargeLaserRig.setEndpoints(link.fromX, link.fromY, link.fromZ, link.toX, link.toY, link.toZ, nowSec);
+    if (Math.random() < Math.min(dt, 0.05) * 18.0) {
+      emitParticle(
+        link.toX + (Math.random() - 0.5) * 0.25,
+        link.toY + (Math.random() - 0.5) * 0.25,
+        link.toZ + (Math.random() - 0.5) * 0.25,
+        (Math.random() - 0.5) * 1.1,
+        0.9 + Math.random() * 1.1,
+        (Math.random() - 0.5) * 1.1,
+        0.38,
+        0,
+        0.95
+      );
+    }
   }
 
   function resolveTentWallsAndFloor(pos) {
@@ -2299,39 +2456,41 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       state.isWet = state.wetness > 0.12;
 
       // -----------------------------------------------------------------------
-      // Temperature-Based Stamina Drain (2x Longer Endurance, Even Indoors!) & Eating Recovery
+      // Temperature-Based Stamina Drain (4x Base Endurance = 2x Longer Than Before) & Eating Recovery
       // -----------------------------------------------------------------------
-      let delta = 0.0;
+      let drainPerSec = 0.0;
       const coldSeverity = clamp((3.5 - state.feltTempC) / 8.5, 0.0, 1.8);
       const exposedToWeather = !inShelter || inWater;
 
-      // Continuous temperature-dependent stamina drain everywhere (slow endurance curve)
+      // Continuous temperature-dependent stamina drain everywhere (halved so stamina lasts 2x longer)
       const coldGap = clamp(26.0 - state.feltTempC, 0.0, 44.0);
       const sitEase = state.isSitting ? 0.80 : 1.0;
-      delta -= (0.035 + Math.pow(coldGap / 18.0, 1.35) * 0.24) * sitEase;
+      drainPerSec -= (0.035 + Math.pow(coldGap / 18.0, 1.35) * 0.24) * sitEase;
 
       if (exposedToWeather && state.isCold && state.isWet) {
         // Accelerated cold + wet hypothermia drain outdoors or in water
-        delta -= (0.28 + coldSeverity * 0.48) * (0.55 + state.wetness * 0.65);
+        drainPerSec -= (0.28 + coldSeverity * 0.48) * (0.55 + state.wetness * 0.65);
       } else if (exposedToWeather && state.isCold && state.feltTempC < 0.5) {
-        delta -= clamp((0.5 - state.feltTempC) * 0.032, 0.0, 0.35);
+        drainPerSec -= clamp((0.5 - state.feltTempC) * 0.032, 0.0, 0.35);
       }
 
       if (!bikeSys.state.riding && !state.isEating && !state.isSitting) {
         if (porter.state.isSprinting) {
-          delta -= 0.42;
+          drainPerSec -= 0.42;
         } else if (porter.state.isMoving) {
-          delta -= porter.state.surfaceType === 'water' ? 0.22 : 0.14;
+          drainPerSec -= porter.state.surfaceType === 'water' ? 0.22 : 0.14;
         }
         if (wasGroundedPrev && !porter.state.grounded && porter.state.vel.y > 3.5) {
-          state.stamina = Math.max(0, state.stamina - 0.25);
+          state.stamina = Math.max(0, state.stamina - 0.125);
         }
         wasGroundedPrev = porter.state.grounded;
       } else {
         wasGroundedPrev = true;
       }
 
-      // Eating at a dining table restores stamina cleanly over the 2.4s meal animation
+      let delta = drainPerSec * 0.5;
+
+      // Eating restores stamina cleanly over the 2.4s meal animation
       if (state.isEating) {
         delta += 26.0;
       }
@@ -2367,12 +2526,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     updateWholeBodyDrips(safeDt, inShelter);
 
     // -------------------------------------------------------------------------
-    // Tent Print Laser & Base Console -> Mechanic Arm Tent Refill Laser
+    // Tent Print Laser (paid Console fabrication replaced free auto-refill)
     // -------------------------------------------------------------------------
-    const nearConsole = (isPlaying && !state.isDead && !bikeSys.state.riding && !bikeSys.state.printing && landmarkSys && landmarkSys.getNearestOutpostConsole)
-      ? landmarkSys.getNearestOutpostConsole(pPos.x, pPos.y, pPos.z, 4.6)
-      : null;
-
     if (tentState.active && tentState.printing && isPlaying && !state.isDead) {
       porter.getArmEmitterWorldPos(_emitterPos);
       const tgtX = tentState.x + Math.sin(nowSec * 9.0) * 0.95;
@@ -2384,41 +2539,13 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       if (Math.random() < safeDt * 18.0) {
         emitParticle(tgtX, tgtY, tgtZ, (Math.random() - 0.5) * 1.1, 0.8 + Math.random(), (Math.random() - 0.5) * 1.1, 0.45, 0, 1.0);
       }
-    } else if (nearConsole && state.tentCharges < state.maxTentCharges) {
-      state.tentRefilling = true;
-      state.tentRefillProgress = clamp(state.tentRefillProgress + safeDt / 2.2, 0.0, 1.0);
-      const conX = nearConsole.worldX;
-      const conY = nearConsole.worldY + 1.48;
-      const conZ = nearConsole.worldZ;
-      _laserStartPos.set(conX, conY, conZ);
-      porter.setArmLaserTarget(_laserStartPos, true);
-      porter.getArmEmitterWorldPos(_emitterPos);
-      setLaserBeamEndpoints(conX, conY, conZ, _emitterPos.x, _emitterPos.y, _emitterPos.z, nowSec);
-      if (Math.random() < safeDt * 22.0) {
-        const u = Math.random();
-        const sx = mix(conX, _emitterPos.x, u);
-        const sy = mix(conY, _emitterPos.y, u);
-        const sz = mix(conZ, _emitterPos.z, u);
-        emitParticle(sx, sy, sz, (_emitterPos.x - conX) * 0.7, (_emitterPos.y - conY) * 0.7, (_emitterPos.z - conZ) * 0.7, 0.36, 0, 1.1);
-      }
-      if (state.tentRefillProgress >= 1.0) {
-        state.tentCharges = state.maxTentCharges;
-        state.tentRefilling = false;
-        state.tentRefillProgress = 0.0;
-        survLaserGroup.visible = false;
-        porter.setArmLaserTarget(null, false);
-        if (audioSys && audioSys.playPrintCompleteChime) audioSys.playPrintCompleteChime();
-        showStatus('Tent fabricator refilled at Base Console [1/1]', 3.2);
-      }
     } else {
       if (state.tentRefilling || !tentState.printing) {
         if (state.tentRefilling || (porter.state.laserPrintActive && !bikeSys.state.printing)) {
           porter.setArmLaserTarget(null, false);
         }
         state.tentRefilling = false;
-        if (state.tentRefillProgress > 0) {
-          state.tentRefillProgress = Math.max(0.0, state.tentRefillProgress - safeDt * 0.45);
-        }
+        state.tentRefillProgress = 0.0;
         survLaserGroup.visible = false;
       }
     }
@@ -2455,7 +2582,6 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     }
 
     let leadingProj = null;
-    const _segPrevPos = _probePt;
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const proj = plasmaProjectiles[i];
       if (!proj.active) continue;
@@ -2484,8 +2610,22 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
         );
       }
 
-      // Segment-to-sphere collision with floating shadow ghosts and fire piles
+      // Segment collision against building walls/roofs/closed doors, then floating shadow ghosts
+      const stepDx = proj.pos.x - prevX;
+      const stepDy = proj.pos.y - prevY;
+      const stepDz = proj.pos.z - prevZ;
+      const stepLen = Math.hypot(stepDx, stepDy, stepDz) || 1.0;
+      const wallHit = (landmarkSys && landmarkSys.raycastBuildings)
+        ? landmarkSys.raycastBuildings(prevX, prevY, prevZ, stepDx / stepLen, stepDy / stepLen, stepDz / stepLen, stepLen + 0.04)
+        : null;
       const ghostHit = getOrInitEnemySys().checkSegmentHit(_segPrevPos, proj.pos);
+      if (wallHit && (!ghostHit || wallHit.dist <= Math.hypot(ghostHit.hitX - prevX, ghostHit.hitY - prevY, ghostHit.hitZ - prevZ))) {
+        proj.pos.set(wallHit.x, wallHit.y, wallHit.z);
+        proj.active = false;
+        proj.mesh.visible = false;
+        resolvePlasmaImpact(proj.pos);
+        continue;
+      }
       if (ghostHit) {
         proj.pos.set(ghostHit.hitX, ghostHit.hitY, ghostHit.hitZ);
         proj.active = false;
@@ -2515,9 +2655,13 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
         }
       }
 
+      const midX = 0.5 * (prevX + proj.pos.x);
+      const midY = 0.5 * (prevY + proj.pos.y);
+      const midZ = 0.5 * (prevZ + proj.pos.z);
+      const midSurf = getSurfaceHeightAt(midX, midY + 0.3, midZ);
       const surf = getSurfaceHeightAt(proj.pos.x, proj.pos.y + 0.3, proj.pos.z);
-      const hitGround = proj.pos.y <= surf.y + 0.12;
-      const expired = proj.dist >= proj.maxDist || proj.age >= 9.0;
+      const hitGround = midY <= midSurf.y + 0.12 || proj.pos.y <= surf.y + 0.12;
+      const expired = proj.dist >= proj.maxDist || proj.age >= 250.0;
 
       if (hitPile || hitGround || expired) {
         if (hitGround) proj.pos.y = surf.y;
@@ -2583,6 +2727,10 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       if (n.mesh && n.mesh.parent) n.mesh.parent.remove(n.mesh);
     }
     starterNodes.length = 0;
+    for (const cd of chiralDrops) {
+      if (cd.mesh && cd.mesh.parent) cd.mesh.parent.remove(cd.mesh);
+    }
+    chiralDrops.length = 0;
     starterCellKey = '';
     lastNodeCellX = 1e9;
     lastNodeCellZ = 1e9;
@@ -2600,19 +2748,47 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     tentState.active = false;
     tentState.printing = false;
     tentRoot.visible = false;
-    survLaserGroup.visible = false;
+    survLaserRig.hide();
+    bikeChargeLaserRig.hide();
     state.hasActiveTent = false;
+    state.chiralEssence = 0;
     state.inventory.wood = 0;
     state.inventory.grass = 0;
+    state.inventory.dish = MAX_CARRIED_DISHES;
     selectHeldItem('none');
     if (enemySys) enemySys.clear(true);
     state.enemiesNeutralized = 0;
     respawn();
   }
 
+  function prewarmShaders(renderer, camera) {
+    if (!renderer || !camera) return;
+    const eSys = getOrInitEnemySys();
+    const prevTent = tentRoot.visible;
+    const prevSpark = sparkMesh.visible;
+    const prevProj = plasmaProjectiles[0] ? plasmaProjectiles[0].mesh.visible : false;
+    const prevLaser = survLaserGroup.visible;
+
+    tentRoot.visible = true;
+    sparkMesh.visible = true;
+    if (plasmaProjectiles[0]) plasmaProjectiles[0].mesh.visible = true;
+    survLaserGroup.visible = true;
+
+    eSys.prewarmMaterials(() => {
+      scene.updateMatrixWorld();
+      renderer.compile(scene, camera);
+    });
+
+    tentRoot.visible = prevTent;
+    sparkMesh.visible = prevSpark;
+    if (plasmaProjectiles[0]) plasmaProjectiles[0].mesh.visible = prevProj;
+    survLaserGroup.visible = prevLaser;
+  }
+
   return {
     state,
     update,
+    prewarmShaders,
     gatherNearby,
     getNearbyGatherNodes,
     setSelectedGatherNode,
@@ -2620,7 +2796,17 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     placeHeldItem,
     shootPlasma,
     eatAtTable,
+    takeDishFromTable,
+    consumeInventoryDish,
+    getInventoryTotal,
     printTent,
+    fabricateConsoleTent,
+    addChiralEssence,
+    spendChiralEssence,
+    updateBikeChargeLaser,
+    tentChiralCost: TENT_CHIRAL_COST,
+    bikeChiralCost: BIKE_CHIRAL_COST,
+    getChiralEssence: () => state.chiralEssence,
     toggleSit,
     getNearestTentDoor,
     getNearbyTentTableActions,
@@ -2634,8 +2820,11 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     showStatus,
     plasmaSpeed: PLASMA_SPEED,
     plasmaShotCost: PLASMA_SHOT_COST,
+    maxInventoryCapacity: MAX_INVENTORY_CAPACITY,
+    maxCarriedDishes: MAX_CARRIED_DISHES,
     getEnemies: () => getOrInitEnemySys().getEnemiesSummary(porter.state.pos.x, porter.state.pos.z),
-    spawnGhostAt: (x, z) => getOrInitEnemySys().spawnGhostAt(x, z),
+    spawnGhostAt: (x, z, variant = null) => getOrInitEnemySys().spawnGhostAt(x, z, variant),
+    getEnemySprayProjectiles: () => getOrInitEnemySys().getSprayProjectiles(),
     getTentState: () => (tentState.active ? {
       x: Number(tentState.x.toFixed(2)),
       y: Number(tentState.y.toFixed(2)),
@@ -2646,8 +2835,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       height: TENT_HEIGHT,
       tableX: Number((tentState.x + TENT_TABLE_X * tentState.cosY + TENT_TABLE_Z * tentState.sinY).toFixed(2)),
       tableZ: Number((tentState.z - TENT_TABLE_X * tentState.sinY + TENT_TABLE_Z * tentState.cosY).toFixed(2)),
-      dishesAvailable: tentDishes.filter((d) => !d.consumed).length,
-      dishesTotal: tentDishes.length,
+      dishesAvailable: 0,
+      dishesTotal: 0,
       doorOpen: tentState.doorOpen,
       openProgress: Number(tentState.openProgress.toFixed(3)),
       printing: tentState.printing,

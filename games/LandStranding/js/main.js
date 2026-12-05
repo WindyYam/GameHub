@@ -64,10 +64,21 @@ const IS_MOBILE_PRIMARY = (
   (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') && navigator.maxTouchPoints > 0)
 );
 
-const msaaTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
-  type: THREE.HalfFloatType,
-  samples: IS_MOBILE_PRIMARY ? 0 : 2
-});
+function createComposerTarget(w, h, samples, withDepth) {
+  const opts = {
+    type: THREE.HalfFloatType,
+    samples
+  };
+  if (withDepth) {
+    const depthTex = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+    opts.depthTexture = depthTex;
+  }
+  return new THREE.WebGLRenderTarget(w, h, opts);
+}
+
+let msaaTarget = createComposerTarget(rtW, rtH, IS_MOBILE_PRIMARY ? 0 : 2, !IS_MOBILE_PRIMARY);
 
 // Lightweight planar mirror reflection RT (scales with active render resolution -> fast even at 240p!)
 function calcReflSize(w, h) {
@@ -109,9 +120,13 @@ const _qVec = new THREE.Vector4();
 let lastSceneCalls = 0;
 let lastSceneTris = 0;
 let lastReflRendered = false;
+let hasValidReflTex = false;
 let shadowMapWarmed = false;
 
 const _reflProjPt = new THREE.Vector3();
+const _reflViewPt = new THREE.Vector3();
+let reflSuppressedByShelter = false;
+let reflFrameSeq = 0;
 
 const planarLakePass = {
   enabled: true,
@@ -123,10 +138,16 @@ const planarLakePass = {
     reflRT.setSize(rw, rh);
   },
   render(r, writeBuffer, readBuffer) {
+    // Update world matrices once per rendered frame instead of twice across reflection + main camera passes
+    const prevAutoWorld = scene.matrixWorldAutoUpdate;
+    scene.updateMatrixWorld();
+    scene.matrixWorldAutoUpdate = false;
     camera.updateMatrixWorld();
 
-    // Step 1: Frustum-check visible lakes — skip planar reflection pass completely when disabled or no lake is in view (0.0ms!)
-    const visLake = qualityState.reflections && waterSys ? waterSys.getBestVisibleLake(camera) : null;
+    // Step 1: Frustum-check visible lakes — skip planar reflection pass completely when obstructed, disabled, or no lake is in view
+    const visLake = !reflSuppressedByShelter && qualityState.reflections && waterSys
+      ? waterSys.getBestVisibleLake(camera)
+      : null;
     if (visLake && camera.position.y > visLake.waterY + 0.15) {
       const waterY = visLake.waterY;
 
@@ -146,7 +167,7 @@ const planarLakePass = {
             waterY,
             visLake.cz + lx * visLake.sinR + lz * visLake.cosR
           );
-          const viewZ = _reflProjPt.clone().applyMatrix4(camera.matrixWorldInverse).z;
+          const viewZ = _reflViewPt.copy(_reflProjPt).applyMatrix4(camera.matrixWorldInverse).z;
           if (viewZ >= -camera.near) {
             allInFront = false;
           } else {
@@ -164,6 +185,20 @@ const planarLakePass = {
         if (waterSys) waterSys.updateLakeUniforms(null, null, 16.5, false);
         lastReflRendered = false;
       } else {
+        const lakeCamDist = Math.max(0.0, Math.hypot(visLake.cx - camera.position.x, visLake.cz - camera.position.z) - visLake.avgR);
+        reflFrameSeq++;
+        // Distant lakes (>85m) change sub-pixel per frame: refresh every 2nd frame while reusing last mirror RT cleanly
+        if (hasValidReflTex && lakeCamDist > 85.0 && (reflFrameSeq & 1) === 1) {
+          lastReflRendered = false;
+          r.setRenderTarget(this.renderToScreen ? null : readBuffer);
+          r.autoClear = true;
+          r.clear(true, true, true);
+          r.render(scene, camera);
+          lastSceneCalls = r.info.render.calls;
+          lastSceneTris = r.info.render.triangles;
+          scene.matrixWorldAutoUpdate = prevAutoWorld;
+          return;
+        }
         const rw = reflRT.width;
         const rh = reflRT.height;
         let sx = 0, sy = 0, sw = rw, sh = rh;
@@ -213,6 +248,7 @@ const planarLakePass = {
         }
         if (reflSkyMesh) {
           reflSkyMesh.position.copy(reflCam.position);
+          reflSkyMesh.updateMatrixWorld();
           r.render(reflSkyScene, reflCam);
         }
 
@@ -264,10 +300,12 @@ const planarLakePass = {
 
         waterSys.updateLakeUniforms(reflRT.texture, _reflMatrix, waterY, true);
         lastReflRendered = true;
+        hasValidReflTex = true;
       }
     } else {
       if (waterSys) waterSys.updateLakeUniforms(null, null, 16.5, false);
       lastReflRendered = false;
+      hasValidReflTex = false;
     }
 
     // Step 2: Single-pass main scene render directly into 2x MSAA HDR composer buffer (zero depth-copy overhead!)
@@ -277,11 +315,12 @@ const planarLakePass = {
     r.render(scene, camera);
     lastSceneCalls = r.info.render.calls;
     lastSceneTris = r.info.render.triangles;
+    scene.matrixWorldAutoUpdate = prevAutoWorld;
   }
 };
 
 function renderSceneFrame() {
-  if (!qualityState.bloom && !qualityState.msaa) {
+  if (!qualityState.bloom && !qualityState.msaa && !qualityState.ssao) {
     // Direct-to-screen fast path: skips HalfFloatType offscreen FBO + resolvePass (huge Mali/mobile bandwidth win!)
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = mix(1.06, 1.38, ATMO_UNIFORMS.uNightFactor.value);
@@ -297,8 +336,284 @@ function renderSceneFrame() {
 const composer = new EffectComposer(renderer, msaaTarget);
 composer.addPass(planarLakePass);
 
+// Half-Resolution Depth-Based Screen-Space Ambient Occlusion (SSAO) + Cross-Bilateral Blur Pass
+const ssaoPass = (() => {
+  const aoOpts = {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: false
+  };
+  const initAoW = Math.max(16, Math.floor(rtW * 0.5));
+  const initAoH = Math.max(16, Math.floor(rtH * 0.5));
+  const aoRT = new THREE.WebGLRenderTarget(initAoW, initAoH, aoOpts);
+  const aoBlurRT = new THREE.WebGLRenderTarget(initAoW, initAoH, aoOpts);
+  const quadScene = new THREE.Scene();
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const vs = /* glsl */`
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
+  `;
+
+  const ssaoMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDepth: { value: null },
+      uInvProj: { value: new THREE.Matrix4() },
+      uProj: { value: new THREE.Matrix4() },
+      uDepthTexel: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
+      uRadius: { value: 1.25 },
+      uStrength: { value: 1.0 }
+    },
+    vertexShader: vs,
+    fragmentShader: /* glsl */`
+      uniform sampler2D tDepth;
+      uniform mat4 uInvProj;
+      uniform mat4 uProj;
+      uniform vec2 uDepthTexel;
+      uniform float uRadius;
+      uniform float uStrength;
+      varying vec2 vUv;
+
+      float ign(vec2 p) {
+        return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+      }
+
+      vec3 getViewPos(vec2 uv, float depth) {
+        vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+        vec4 vp = uInvProj * ndc;
+        return vp.xyz / vp.w;
+      }
+
+      vec3 reconstructViewNormal(vec2 uv, float d0, vec3 p0) {
+        vec2 dxUv = vec2(uDepthTexel.x, 0.0);
+        vec2 dyUv = vec2(0.0, uDepthTexel.y);
+        float dL = texture2D(tDepth, uv - dxUv).x;
+        float dR = texture2D(tDepth, uv + dxUv).x;
+        float dD = texture2D(tDepth, uv - dyUv).x;
+        float dU = texture2D(tDepth, uv + dyUv).x;
+        vec3 dPdx = (abs(dR - d0) < abs(d0 - dL))
+          ? (getViewPos(uv + dxUv, dR) - p0)
+          : (p0 - getViewPos(uv - dxUv, dL));
+        vec3 dPdy = (abs(dU - d0) < abs(d0 - dD))
+          ? (getViewPos(uv + dyUv, dU) - p0)
+          : (p0 - getViewPos(uv - dyUv, dD));
+        vec3 n = cross(dPdx, dPdy);
+        float len2 = dot(n, n);
+        if (len2 < 1e-10) return vec3(0.0, 0.0, 1.0);
+        n *= inversesqrt(len2);
+        if (dot(n, -p0) < 0.0) n = -n;
+        return n;
+      }
+
+      void main() {
+        float d0 = texture2D(tDepth, vUv).x;
+        if (d0 >= 0.99995) {
+          gl_FragColor = vec4(1.0);
+          return;
+        }
+        vec3 viewPos = getViewPos(vUv, d0);
+        float distFade = 1.0 - smoothstep(45.0, 115.0, -viewPos.z);
+        if (distFade <= 0.001) {
+          gl_FragColor = vec4(1.0);
+          return;
+        }
+        vec3 viewNormal = reconstructViewNormal(vUv, d0, viewPos);
+        vec3 upVec = abs(viewNormal.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 tangent = normalize(cross(upVec, viewNormal));
+        vec3 bitangent = cross(viewNormal, tangent);
+
+        float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
+        float occlusion = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float fi = float(i);
+          float r = sqrt((fi + 0.5) / 8.0);
+          float theta = fi * 2.39996323 + baseAngle;
+          float zH = mix(0.18, 1.0, fract(fi * 0.61803399 + baseAngle * 0.15915494));
+          float xyScale = sqrt(max(0.0, 1.0 - zH * zH));
+          vec3 sampleDir = tangent * (cos(theta) * xyScale) + bitangent * (sin(theta) * xyScale) + viewNormal * zH;
+          float sampleDist = uRadius * (0.10 + 0.90 * r * r);
+          vec3 samplePos = viewPos + sampleDir * sampleDist;
+
+          vec4 clip = uProj * vec4(samplePos, 1.0);
+          vec2 sampleUv = (clip.xy / clip.w) * 0.5 + 0.5;
+          if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) continue;
+
+          float sd = texture2D(tDepth, sampleUv).x;
+          if (sd >= 0.99995) continue;
+
+          vec3 occluderPos = getViewPos(sampleUv, sd);
+          vec3 v = occluderPos - viewPos;
+          float dLen = length(v);
+          if (dLen > 0.03 && dLen < uRadius) {
+            float cosT = dot(v / dLen, viewNormal);
+            float contrib = max(0.0, cosT - 0.15);
+            float falloff = 1.0 - smoothstep(uRadius * 0.30, uRadius, dLen);
+            occlusion += contrib * falloff;
+          }
+        }
+        float ao = 1.0 - clamp((occlusion / 8.0) * 2.55, 0.0, 1.0);
+        ao = pow(ao, 1.30);
+        ao = mix(1.0, ao, distFade * uStrength);
+        gl_FragColor = vec4(ao, ao, ao, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false
+  });
+
+  const aoBlurMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tAO: { value: null },
+      tDepth: { value: null },
+      uInvProj: { value: new THREE.Matrix4() },
+      uDir: { value: new THREE.Vector2() }
+    },
+    vertexShader: vs,
+    fragmentShader: /* glsl */`
+      uniform sampler2D tAO;
+      uniform sampler2D tDepth;
+      uniform mat4 uInvProj;
+      uniform vec2 uDir;
+      varying vec2 vUv;
+
+      float getViewZ(float d) {
+        vec4 vp = uInvProj * vec4(0.0, 0.0, d * 2.0 - 1.0, 1.0);
+        return vp.z / vp.w;
+      }
+
+      void main() {
+        float d0 = texture2D(tDepth, vUv).x;
+        if (d0 >= 0.99995) {
+          gl_FragColor = vec4(1.0);
+          return;
+        }
+        float z0 = getViewZ(d0);
+        float sum = 0.0;
+        float wSum = 0.0;
+        for (int i = -4; i <= 4; i++) {
+          float fi = float(i);
+          vec2 suv = clamp(vUv + uDir * fi, 0.0, 1.0);
+          float di = texture2D(tDepth, suv).x;
+          if (di >= 0.99995) continue;
+          float zi = getViewZ(di);
+          float w = exp(-(fi * fi) / 8.0) * exp(-abs(zi - z0) * 3.0);
+          sum += texture2D(tAO, suv).r * w;
+          wSum += w;
+        }
+        float res = (wSum > 1e-5) ? (sum / wSum) : texture2D(tAO, vUv).r;
+        gl_FragColor = vec4(res, res, res, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false
+  });
+
+  const compositeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: null },
+      tAO: { value: null },
+      tDepth: { value: null },
+      uUseAO: { value: 1.0 }
+    },
+    vertexShader: vs,
+    fragmentShader: /* glsl */`
+      uniform sampler2D tDiffuse;
+      uniform sampler2D tAO;
+      uniform sampler2D tDepth;
+      uniform float uUseAO;
+      varying vec2 vUv;
+      void main() {
+        vec4 texel = texture2D(tDiffuse, vUv);
+        if (uUseAO > 0.5) {
+          float d0 = texture2D(tDepth, vUv).x;
+          if (d0 < 0.99995) {
+            float ao = texture2D(tAO, vUv).r;
+            float luma = dot(texel.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float aoWeight = mix(1.0, 0.25, smoothstep(0.55, 2.2, luma));
+            texel.rgb *= mix(1.0, ao, aoWeight);
+          }
+        }
+        gl_FragColor = texel;
+      }
+    `,
+    depthTest: false,
+    depthWrite: false
+  });
+
+  const quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), ssaoMat);
+  quadScene.add(quadMesh);
+
+  return {
+    enabled: !IS_MOBILE_PRIMARY,
+    needsSwap: true,
+    clear: false,
+    renderToScreen: false,
+    setSize(w, h) {
+      const aw = Math.max(16, Math.floor(w * 0.5));
+      const ah = Math.max(16, Math.floor(h * 0.5));
+      aoRT.setSize(aw, ah);
+      aoBlurRT.setSize(aw, ah);
+    },
+    render(r, writeBuffer, readBuffer) {
+      const depthTex = readBuffer && readBuffer.depthTexture;
+      if (!depthTex) {
+        compositeMat.uniforms.tDiffuse.value = readBuffer.texture;
+        compositeMat.uniforms.uUseAO.value = 0.0;
+        quadMesh.material = compositeMat;
+        r.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+        r.render(quadScene, quadCam);
+        return;
+      }
+      const prevAutoClear = r.autoClear;
+      r.autoClear = false;
+
+      ssaoMat.uniforms.tDepth.value = depthTex;
+      ssaoMat.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+      ssaoMat.uniforms.uProj.value.copy(camera.projectionMatrix);
+      ssaoMat.uniforms.uDepthTexel.value.set(1.0 / Math.max(1, readBuffer.width), 1.0 / Math.max(1, readBuffer.height));
+      quadMesh.material = ssaoMat;
+      r.setRenderTarget(aoRT);
+      r.clear(true, false, false);
+      r.render(quadScene, quadCam);
+
+      aoBlurMat.uniforms.tDepth.value = depthTex;
+      aoBlurMat.uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+
+      aoBlurMat.uniforms.tAO.value = aoRT.texture;
+      aoBlurMat.uniforms.uDir.value.set(1.0 / Math.max(1, aoRT.width), 0.0);
+      quadMesh.material = aoBlurMat;
+      r.setRenderTarget(aoBlurRT);
+      r.clear(true, false, false);
+      r.render(quadScene, quadCam);
+
+      aoBlurMat.uniforms.tAO.value = aoBlurRT.texture;
+      aoBlurMat.uniforms.uDir.value.set(0.0, 1.0 / Math.max(1, aoRT.height));
+      r.setRenderTarget(aoRT);
+      r.clear(true, false, false);
+      r.render(quadScene, quadCam);
+
+      compositeMat.uniforms.tDiffuse.value = readBuffer.texture;
+      compositeMat.uniforms.tAO.value = aoRT.texture;
+      compositeMat.uniforms.tDepth.value = depthTex;
+      compositeMat.uniforms.uUseAO.value = 1.0;
+      quadMesh.material = compositeMat;
+      r.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+      r.clear(true, false, false);
+      r.render(quadScene, quadCam);
+
+      r.autoClear = prevAutoClear;
+    }
+  };
+})();
+composer.addPass(ssaoPass);
+
 const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.35)), Math.max(1, Math.floor(window.innerHeight * 0.35))),
+  new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.25)), Math.max(1, Math.floor(window.innerHeight * 0.25))),
   0.24,
   0.36,
   1.12
@@ -412,13 +727,42 @@ let lastCamManualTime = 0;
 function triggerPrintMotorcycle() {
   ensureAudioStarted();
   if (bikeSys.state.riding || bikeSys.state.printing) return false;
-  const c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+  let c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
   if (!c) {
     survivalSys.showStatus('Bike 3D printing is only available at Base Center Console', 2.6);
     return false;
   }
+  if (!c.holoCast && landmarkSys.castNearestConsoleHologram) {
+    c = landmarkSys.castNearestConsoleHologram(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z) || c;
+  }
+  const bikeCost = survivalSys.bikeChiralCost || 10;
+  const have = survivalSys.getChiralEssence ? survivalSys.getChiralEssence() : 0;
+  if (have < bikeCost) {
+    survivalSys.showStatus(`Need ${bikeCost} Chiral Essence to print Bike (Have: ${have})`, 2.8);
+    return false;
+  }
   const ok = bikeSys.startPrint(porter, landmarkSys, { x: c.bayX, y: c.bayY, z: c.bayZ, yaw: c.bayYaw });
+  if (ok && survivalSys.spendChiralEssence) {
+    survivalSys.spendChiralEssence(bikeCost);
+    survivalSys.showStatus(`3D Printing Reverse-Trike Bike (-${bikeCost} Chiral Essence)...`, 2.8);
+  }
   refreshBikeHud();
+  return ok;
+}
+
+function triggerFabricateConsoleTent() {
+  ensureAudioStarted();
+  if (bikeSys.state.riding || bikeSys.state.printing) return false;
+  let c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+  if (!c) {
+    survivalSys.showStatus('Tent fabrication is only available at Base Center Console', 2.6);
+    return false;
+  }
+  if (!c.holoCast && landmarkSys.castNearestConsoleHologram) {
+    c = landmarkSys.castNearestConsoleHologram(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z) || c;
+  }
+  const ok = survivalSys.fabricateConsoleTent ? survivalSys.fabricateConsoleTent(c) : false;
+  refreshSurvivalHud();
   return ok;
 }
 
@@ -495,11 +839,24 @@ function getContextAction() {
   if (!bikeSys.state.printing) {
     const nearConsole = landmarkSys.getNearestOutpostConsole(px, py, pz);
     if (nearConsole) {
-      consider(nearConsole.worldX, nearConsole.worldY + 1.1, nearConsole.worldZ, {
-        type: 'console',
-        console: nearConsole,
-        label: bikeSys.state.exists ? 'Reprint Bike at Console' : 'Print Bike at Console'
-      });
+      if (!nearConsole.holoCast) {
+        consider(nearConsole.worldX, nearConsole.worldY + 1.25, nearConsole.worldZ, {
+          type: 'console_cast',
+          console: nearConsole,
+          label: 'Cast Console Hologram'
+        });
+      } else {
+        consider(nearConsole.tentHoloX, nearConsole.tentHoloY, nearConsole.tentHoloZ, {
+          type: 'console_tent',
+          console: nearConsole,
+          label: `Print Tent (${survivalSys.tentChiralCost || 5} Chiral)`
+        });
+        consider(nearConsole.bikeHoloX, nearConsole.bikeHoloY, nearConsole.bikeHoloZ, {
+          type: 'console_bike',
+          console: nearConsole,
+          label: `${bikeSys.state.exists ? 'Reprint' : 'Print'} Bike (${survivalSys.bikeChiralCost || 10} Chiral)`
+        });
+      }
     }
   }
 
@@ -512,10 +869,14 @@ function getContextAction() {
     }
     const addTableCand = (t) => {
       if (t.availableDishes > 0) {
+        const sv = survivalSys.state;
+        const canTake = (sv.inventory.dish || 0) < survivalSys.maxCarriedDishes && survivalSys.getInventoryTotal() < survivalSys.maxInventoryCapacity;
         consider(t.worldX, t.worldY + 0.12, t.worldZ, {
-          type: 'table',
+          type: canTake ? 'table_take' : 'table',
           table: t,
-          label: `Eat Dish (${t.availableDishes}/${t.totalDishes})`
+          label: canTake
+            ? `Take Dish (${sv.inventory.dish || 0}/${survivalSys.maxCarriedDishes})`
+            : `Eat Dish (${t.availableDishes}/${t.totalDishes})`
         });
       } else if (t.noRegen) {
         consider(t.worldX, t.worldY + 0.85, t.worldZ, {
@@ -546,7 +907,7 @@ function getContextAction() {
       consider(n.x, n.y + 0.25, n.z, {
         type: 'gather',
         node: n,
-        label: `Gather ${n.kind === 'wood' ? 'Wood' : 'Grass'}`
+        label: n.kind === 'chiral' ? 'Collect Chiral Essence' : `Gather ${n.kind === 'wood' ? 'Wood' : 'Grass'}`
       });
     }
   }
@@ -578,8 +939,20 @@ function performContextAction() {
       return false;
     case 'tent_door':
       return survivalSys.toggleTentDoor();
+    case 'console_cast':
+      if (landmarkSys.castNearestConsoleHologram) {
+        landmarkSys.castNearestConsoleHologram(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z);
+        survivalSys.showStatus('Console Hologram projected: Tent (5 Chiral) · Bike (10 Chiral)', 3.0);
+        return true;
+      }
+      return false;
+    case 'console_tent':
+      return triggerFabricateConsoleTent();
     case 'console':
+    case 'console_bike':
       return triggerPrintMotorcycle();
+    case 'table_take':
+      return survivalSys.takeDishFromTable(act.table);
     case 'table':
     case 'table_empty':
       return survivalSys.eatAtTable(act.table);
@@ -611,17 +984,115 @@ const CAM_PITCH_MIN = -0.92;
 const CAM_PITCH_MAX = 1.42;
 
 const camState = {
+  viewMode: 'first',
   yaw: 0.0,
-  pitch: 0.08,
+  pitch: 0.04,
   distance: 7.4,
   smoothYaw: 0.0,
-  smoothPitch: 0.08,
+  smoothPitch: 0.04,
   smoothDist: 7.4,
   smoothFloorLift: 0.0,
   target: new THREE.Vector3(),
   pos: new THREE.Vector3(),
   customOverride: false
 };
+
+function isFirstPersonActive() {
+  return camState.viewMode === 'first' && !survivalSys.state.isDead;
+}
+
+function refreshViewButton() {
+  const btn = document.getElementById('btn-view');
+  if (!btn) return;
+  const isFirst = camState.viewMode === 'first';
+  btn.textContent = isFirst ? 'View: 1st' : 'View: 3rd';
+  btn.setAttribute('aria-pressed', String(!isFirst));
+}
+
+function setCameraViewMode(mode) {
+  const next = mode === 'third' ? 'third' : 'first';
+  camState.viewMode = next;
+  refreshViewButton();
+  const fpNow = gameState === 'playing' && isFirstPersonActive();
+  porter.setFirstPersonMode(fpNow);
+  if (gameState === 'playing') {
+    syncCameraImmediate();
+  }
+  return next;
+}
+
+function toggleCameraViewMode() {
+  return setCameraViewMode(camState.viewMode === 'first' ? 'third' : 'first');
+}
+
+function wrapAngleDiff(target, current) {
+  let d = target - current;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function applyFirstPersonCamera(dt, porterCave, immediate) {
+  const p = porter.state.pos;
+  const isAim = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
+
+  if (immediate) {
+    camState.smoothYaw = camState.yaw;
+    camState.smoothPitch = camState.pitch;
+    if (!bikeSys.state.riding && !survivalSys.state.isDead) {
+      porter.state.yaw = camState.yaw + Math.PI;
+      porter.root.rotation.y = porter.state.yaw;
+    }
+  } else {
+    const rotAlpha = 1.0 - Math.exp(-24.0 * dt);
+    camState.smoothYaw += wrapAngleDiff(camState.yaw, camState.smoothYaw) * rotAlpha;
+    camState.smoothPitch = mix(camState.smoothPitch, camState.pitch, rotAlpha);
+  }
+
+  const targetFov = bikeSys.state.riding
+    ? mix(62.0, 72.0, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
+    : (isAim ? 42.0 : 62.0);
+  if (Math.abs(camera.fov - targetFov) > 0.02) {
+    camera.fov = immediate ? targetFov : mix(camera.fov, targetFov, 1.0 - Math.exp(-8.0 * dt));
+    camera.updateProjectionMatrix();
+  }
+
+  const bodyY = (porter.state.smoothBodyY !== undefined && !immediate) ? porter.state.smoothBodyY : p.y;
+  const sitDrop = (porter.state.sitBlend || 0) * 0.52;
+  const eyeHeight = bikeSys.state.riding ? 1.48 : (1.64 - sitDrop);
+  const cp = Math.cos(camState.smoothPitch);
+  const sp = Math.sin(camState.smoothPitch);
+  const horizFwdX = -Math.sin(camState.smoothYaw);
+  const horizFwdZ = -Math.cos(camState.smoothYaw);
+  const fwdX = horizFwdX * cp;
+  const fwdY = -sp;
+  const fwdZ = horizFwdZ * cp;
+  const fwdShift = bikeSys.state.riding ? 0.12 : 0.14;
+
+  const eyeX = p.x + horizFwdX * fwdShift;
+  const eyeZ = p.z + horizFwdZ * fwdShift;
+  let eyeY = bodyY + eyeHeight;
+
+  const cave = porterCave || sampleCaveState(eyeX, p.y, eyeZ);
+  if (cave && cave.inCave) {
+    const minY = Math.max(cave.floorY + 0.48, cave.waterY + 0.35);
+    const maxY = Math.max(minY + 0.15, cave.ceilingY - 0.35);
+    eyeY = clamp(eyeY, minY, maxY);
+  } else {
+    let minGroundY = getTerrainHeight(eyeX, eyeZ) + 0.42;
+    const eyeLk = sampleLake(eyeX, eyeZ, _camLakeTmp);
+    if (eyeLk.lake && eyeLk.shoreMeters > -3.0) {
+      minGroundY = Math.max(minGroundY, eyeLk.waterY + 0.32);
+    }
+    if (eyeY < minGroundY) eyeY = minGroundY;
+  }
+
+  camState.pos.set(eyeX, eyeY, eyeZ);
+  camState.target.set(eyeX + fwdX * 6.0, eyeY + fwdY * 6.0, eyeZ + fwdZ * 6.0);
+  camera.position.copy(camState.pos);
+  camera.lookAt(camState.target);
+  if (immediate) camera.updateMatrixWorld(true);
+}
 
 function placeAtSpawn() {
   if (bikeSys.state.riding) {
@@ -631,8 +1102,9 @@ function placeAtSpawn() {
   const sp = findSpawnPosition();
   porter.placeAt(sp.x, sp.z, sp.yaw);
   camState.yaw = sp.yaw + Math.PI;
-  camState.pitch = 0.08;
+  camState.pitch = camState.viewMode === 'first' ? 0.04 : 0.08;
   camState.distance = 7.4;
+  porter.setFirstPersonMode(gameState === 'playing' && isFirstPersonActive());
   syncCameraImmediate();
 }
 
@@ -640,6 +1112,7 @@ const TITLE_CAM_RADIUS = 100.0;
 const TITLE_CAM_HEIGHT = 50.0;
 
 function updateTitleCamera(yaw) {
+  if (porter.state.firstPersonMode) porter.setFirstPersonMode(false);
   const px = porter.state.pos.x;
   const py = porter.state.pos.y;
   const pz = porter.state.pos.z;
@@ -653,12 +1126,22 @@ function updateTitleCamera(yaw) {
 }
 
 function syncCameraImmediate() {
+  if (gameState === 'playing' && isFirstPersonActive()) {
+    porter.setFirstPersonMode(true);
+    applyFirstPersonCamera(0, null, true);
+    return;
+  }
+  porter.setFirstPersonMode(false);
   const p = porter.state.pos;
   const isAim = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
   camState.smoothYaw = camState.yaw;
   camState.smoothPitch = camState.pitch;
   camState.smoothDist = isAim ? Math.min(camState.distance, 3.85) : camState.distance;
   camState.smoothFloorLift = 0.0;
+  if (Math.abs(camera.fov - 44.0) > 0.05) {
+    camera.fov = 44.0;
+    camera.updateProjectionMatrix();
+  }
 
   // Tight, aligned third-person shoulder pivot directly centered on the porter's upper back/shoulders
   const rightX = Math.cos(camState.smoothYaw);
@@ -721,8 +1204,9 @@ function startGame() {
   ensureAudioStarted();
   camState.yaw = porter.state.yaw + Math.PI;
   camState.distance = 7.4;
-  camState.pitch = 0.08;
+  camState.pitch = camState.viewMode === 'first' ? 0.04 : 0.08;
   camState.customOverride = false;
+  refreshViewButton();
   syncCameraImmediate();
   if (elTitleScreen) {
     elTitleScreen.classList.add('fade-out');
@@ -738,12 +1222,7 @@ function startGame() {
     tryLockLandscape(true);
   } else {
     document.body.classList.remove('touch-active');
-    if (renderer.domElement.requestPointerLock) {
-      try {
-        const p = renderer.domElement.requestPointerLock();
-        if (p && p.catch) p.catch(() => {});
-      } catch (_) {}
-    }
+    requestCanvasPointerLock();
   }
 }
 
@@ -776,6 +1255,7 @@ async function bootWorld() {
   updateTitleCamera(camState.yaw);
   camera.updateMatrixWorld(true);
   bikeSys.prewarmShaders(composer, camera);
+  if (survivalSys.prewarmShaders) survivalSys.prewarmShaders(renderer, camera);
   landmarkSys.finishPrewarm();
   composer.render();
 
@@ -797,6 +1277,90 @@ let lastCamX = 0;
 let lastCamY = 0;
 let lastPinchDist = 0;
 let landscapeAttempted = false;
+
+// Spike-resistant mouse look filter: prevents Chromium pointer-lock warp jumps and post-hitch delta dumps when FPS fluctuates
+const LOOK_SENS_LOCK_YAW = 0.0028;
+const LOOK_SENS_LOCK_PITCH = 0.0024;
+const LOOK_SPIKE_WARP_PX = 140.0;
+const LOOK_MAX_EVENT_PX = 115.0;
+const LOOK_MAX_FRAME_PX = 135.0;
+const lookGuard = {
+  ignoreUntil: 0,
+  lastEventMs: 0,
+  recentPx: 0,
+  framePx: 0
+};
+
+function resetPointerLookState(graceMs = 90) {
+  lookGuard.ignoreUntil = Math.max(lookGuard.ignoreUntil, performance.now() + graceMs);
+  lookGuard.lastEventMs = 0;
+  lookGuard.recentPx = 0;
+  lookGuard.framePx = 0;
+  activePointers.clear();
+  camPointerId = null;
+  lastPinchDist = 0;
+}
+
+function requestCanvasPointerLock() {
+  const el = renderer.domElement;
+  if (!el || !el.requestPointerLock) return;
+  try {
+    const p = el.requestPointerLock({ unadjustedMovement: true });
+    if (p && p.catch) {
+      p.catch(() => {
+        try {
+          const p2 = el.requestPointerLock();
+          if (p2 && p2.catch) p2.catch(() => {});
+        } catch (_) {}
+      });
+    }
+  } catch (_) {
+    try {
+      const p2 = el.requestPointerLock();
+      if (p2 && p2.catch) p2.catch(() => {});
+    } catch (_2) {}
+  }
+}
+
+function applyFilteredLookDelta(rawDx, rawDy, sensX, sensY) {
+  if (!Number.isFinite(rawDx) || !Number.isFinite(rawDy)) return false;
+  const mag = Math.hypot(rawDx, rawDy);
+  if (mag < 0.0001) return false;
+
+  const now = performance.now();
+  // Discard synthetic cursor-center warps immediately following pointer lock acquisition or window focus
+  if (now < lookGuard.ignoreUntil && mag > 26.0) return false;
+
+  // Decay recent motion baseline across idle/hitch gaps so an unprovoked large delta stands out immediately
+  const gapMs = lookGuard.lastEventMs > 0 ? Math.max(0.0, now - lookGuard.lastEventMs) : 1000.0;
+  const baseline = lookGuard.recentPx * Math.exp(-gapMs / 95.0);
+
+  // Drop lone OS/pointer-lock warp spikes (>140px when recent movement was small or idle)
+  if (mag > LOOK_SPIKE_WARP_PX && baseline < 24.0) return false;
+
+  // Adaptive per-event clamp + per-frame angular step budget to avoid sudden jumps during frame hitches
+  const adaptiveCap = Math.min(LOOK_MAX_EVENT_PX, Math.max(40.0, baseline * 3.4 + 32.0));
+  const eventCappedMag = Math.min(mag, adaptiveCap);
+
+  if (gapMs > 120.0) lookGuard.framePx = 0.0;
+  const budgetLeft = Math.max(0.0, LOOK_MAX_FRAME_PX - lookGuard.framePx);
+  const finalMag = Math.min(eventCappedMag, budgetLeft);
+  if (finalMag <= 0.001) return false;
+
+  const scale = finalMag / mag;
+  camState.yaw -= rawDx * scale * sensX;
+  camState.pitch = clamp(camState.pitch + rawDy * scale * sensY, CAM_PITCH_MIN, CAM_PITCH_MAX);
+  camState.customOverride = false;
+  lastCamManualTime = now;
+
+  lookGuard.framePx += finalMag;
+  lookGuard.lastEventMs = now;
+  lookGuard.recentPx = mix(baseline, finalMag, 0.38);
+  return true;
+}
+
+document.addEventListener('pointerlockchange', () => resetPointerLookState(90));
+window.addEventListener('blur', () => resetPointerLookState(90));
 
 function lockOrientationLandscape() {
   if (screen.orientation && screen.orientation.lock) {
@@ -869,8 +1433,11 @@ window.addEventListener('keydown', (e) => {
   if (k === '2' && !e.repeat) {
     survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
   }
-  if ((k === '3' || e.key === 'Tab') && !e.repeat) {
-    if (e.key === 'Tab') e.preventDefault();
+  if (k === '3' && !e.repeat) {
+    survivalSys.consumeInventoryDish();
+  }
+  if (e.key === 'Tab' && !e.repeat) {
+    e.preventDefault();
     survivalSys.selectHeldItem('none');
   }
   if (k === 'c' && !e.repeat) {
@@ -887,6 +1454,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (k === 'e' && !e.repeat) {
     performContextAction();
+  }
+  if (k === 'p' && !e.repeat) {
+    toggleCameraViewMode();
   }
   if (k === 'h') {
     setHudVisible(elHud.classList.contains('hidden'));
@@ -930,12 +1500,7 @@ container.addEventListener('pointerdown', (e) => {
         }
         return;
       }
-      if (renderer.domElement.requestPointerLock) {
-        try {
-          const p = renderer.domElement.requestPointerLock();
-          if (p && p.catch) p.catch(() => {});
-        } catch (_) {}
-      }
+      requestCanvasPointerLock();
     }
   }
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -953,10 +1518,22 @@ container.addEventListener('pointerdown', (e) => {
 
 window.addEventListener('pointermove', (e) => {
   if (document.pointerLockElement === renderer.domElement) {
-    camState.yaw -= (e.movementX || 0) * 0.0028;
-    camState.pitch = clamp(camState.pitch + (e.movementY || 0) * 0.0024, CAM_PITCH_MIN, CAM_PITCH_MAX);
-    camState.customOverride = false;
-    lastCamManualTime = performance.now();
+    const coalesced = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : null;
+    let usedCoalesced = false;
+    if (coalesced && coalesced.length > 1) {
+      for (let i = 0; i < coalesced.length; i++) {
+        const ce = coalesced[i];
+        const cdx = ce.movementX || 0;
+        const cdy = ce.movementY || 0;
+        if (cdx !== 0 || cdy !== 0) {
+          usedCoalesced = true;
+          applyFilteredLookDelta(cdx, cdy, LOOK_SENS_LOCK_YAW, LOOK_SENS_LOCK_PITCH);
+        }
+      }
+    }
+    if (!usedCoalesced) {
+      applyFilteredLookDelta(e.movementX || 0, e.movementY || 0, LOOK_SENS_LOCK_YAW, LOOK_SENS_LOCK_PITCH);
+    }
     return;
   }
   if (!activePointers.has(e.pointerId)) return;
@@ -975,9 +1552,7 @@ window.addEventListener('pointermove', (e) => {
     lastCamX = e.clientX;
     lastCamY = e.clientY;
     const sens = e.pointerType === 'touch' ? 0.0068 : 0.0055;
-    camState.yaw -= dx * sens;
-    camState.pitch = clamp(camState.pitch + dy * (sens * 0.82), CAM_PITCH_MIN, CAM_PITCH_MAX);
-    lastCamManualTime = performance.now();
+    applyFilteredLookDelta(dx, dy, sens, sens * 0.82);
   }
 });
 
@@ -1006,7 +1581,7 @@ const joyBase = document.getElementById('joy-base');
 const joyKnob = document.getElementById('joy-knob');
 if (joyBase && joyKnob) {
   let joyPointerId = null;
-  const maxJoyR = 40;
+  const maxJoyR = 32;
 
   const updateJoy = (clientX, clientY) => {
     const rect = joyBase.getBoundingClientRect();
@@ -1088,38 +1663,12 @@ if (btnMScan) {
   });
 }
 
-const btnMAction = document.getElementById('btn-m-action');
-if (btnMAction) {
-  btnMAction.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    performContextAction();
-  });
-}
-
 const btnMTent = document.getElementById('btn-m-tent');
 if (btnMTent) {
   btnMTent.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     ensureAudioStarted();
     survivalSys.printTent();
-  });
-}
-
-const btnMSit = document.getElementById('btn-m-sit');
-if (btnMSit) {
-  btnMSit.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    ensureAudioStarted();
-    survivalSys.toggleSit();
-  });
-}
-
-const btnMPlace = document.getElementById('btn-m-place');
-if (btnMPlace) {
-  btnMPlace.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    ensureAudioStarted();
-    survivalSys.placeHeldItem();
   });
 }
 
@@ -1197,6 +1746,7 @@ const elBtnAurora = document.getElementById('btn-aurora');
 const elBtnQuality = document.getElementById('btn-quality');
 const elBtnQBloom = document.getElementById('btn-q-bloom');
 const elBtnQMsaa = document.getElementById('btn-q-msaa');
+const elBtnQSsao = document.getElementById('btn-q-ssao');
 const elBtnQRefl = document.getElementById('btn-q-refl');
 const elBtnQShadow = document.getElementById('btn-q-shadow');
 const elBtnQTerrain = document.getElementById('btn-q-terrain');
@@ -1206,6 +1756,7 @@ const elBtnQBench = document.getElementById('btn-q-bench');
 const elBtnQBenchCopy = document.getElementById('btn-q-bench-copy');
 const elBenchOutput = document.getElementById('bench-output');
 const elBtnAudio = document.getElementById('btn-audio');
+const elBtnView = document.getElementById('btn-view');
 const elBikeBanner = document.getElementById('bike-banner');
 const elBikeBannerTitle = document.getElementById('bike-banner-title');
 const elBikeBannerSub = document.getElementById('bike-banner-sub');
@@ -1233,17 +1784,15 @@ function refreshBikeHud() {
         '<div class="key-chip"><b>Shift</b> Chiral Boost</div>' +
         '<div class="key-chip"><b>Space</b> Hop / Handbrake</div>' +
         '<div class="key-chip"><b>E</b> Dismount</div>' +
+        '<div class="key-chip"><b>P</b> 1st/3rd View</div>' +
         '<div class="key-chip"><b>Q</b> Odradek Scan</div>';
     } else {
       elHudKeyHints.innerHTML =
-        '<div class="key-chip"><b>WASD</b> Walk</div>' +
+        '<div class="key-chip"><b>WASD</b> Move</div>' +
         '<div class="key-chip"><b>Shift</b> Sprint</div>' +
-        '<div class="key-chip"><b>E</b> Action (Gather/Door/Eat/Console/Bike)</div>' +
-        '<div class="key-chip"><b>1/2</b> Hold Wood/Grass</div>' +
-        '<div class="key-chip"><b>F</b> Place Fuel</div>' +
-        '<div class="key-chip"><b>T</b> Print Tent</div>' +
-        '<div class="key-chip"><b>X</b> Sit (Boost Fire)</div>' +
-        '<div class="key-chip"><b>RMB/C</b> Aim</div>' +
+        '<div class="key-chip"><b>E</b> Action</div>' +
+        '<div class="key-chip"><b>T/X/F</b> Tent · Sit · Place</div>' +
+        '<div class="key-chip"><b>Q/P</b> Scan · View</div>' +
         '<div class="key-chip"><b>LMB/V</b> Plasma</div>';
     }
   }
@@ -1287,14 +1836,19 @@ const elColdVignette = document.getElementById('cold-vignette');
 const elSurvivalToast = document.getElementById('survival-toast');
 const elSlotWood = document.getElementById('slot-wood');
 const elSlotGrass = document.getElementById('slot-grass');
+const elSlotDish = document.getElementById('slot-dish');
 const elCountWood = document.getElementById('count-wood');
 const elCountGrass = document.getElementById('count-grass');
-const elBtnAction = document.getElementById('btn-action');
+const elCountDish = document.getElementById('count-dish');
+const elCountChiral = document.getElementById('count-chiral');
+const elConsoleHoloBar = document.getElementById('console-holo-bar');
+const elBtnHoloTent = document.getElementById('btn-holo-tent');
+const elBtnHoloBike = document.getElementById('btn-holo-bike');
+const elInvCapacity = document.getElementById('inv-capacity');
 const elBtnPlace = document.getElementById('btn-place');
 const elBtnTent = document.getElementById('btn-tent');
 const elCountTent = document.getElementById('count-tent');
 const elBtnSit = document.getElementById('btn-sit');
-const elBtnAim = document.getElementById('btn-aim');
 const elBtnShoot = document.getElementById('btn-shoot');
 const elDeathOverlay = document.getElementById('death-overlay');
 const elDeathReason = document.getElementById('death-reason');
@@ -1316,213 +1870,309 @@ stopButtonBubble(elSlotWood, () => {
 stopButtonBubble(elSlotGrass, () => {
   survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
 });
-stopButtonBubble(elBtnAction, () => performContextAction());
+stopButtonBubble(elSlotDish, () => {
+  survivalSys.consumeInventoryDish();
+});
 stopButtonBubble(elBtnPlace, () => survivalSys.placeHeldItem());
 stopButtonBubble(elBtnTent, () => survivalSys.printTent());
+let hoveredHoloBtn = null;
+stopButtonBubble(elBtnHoloTent, () => {
+  hoveredHoloBtn = 'tent';
+  triggerFabricateConsoleTent();
+  refreshSurvivalHud();
+});
+stopButtonBubble(elBtnHoloBike, () => {
+  hoveredHoloBtn = 'bike';
+  triggerPrintMotorcycle();
+  refreshSurvivalHud();
+});
+if (elBtnHoloTent) {
+  elBtnHoloTent.addEventListener('pointerenter', () => { hoveredHoloBtn = 'tent'; });
+  elBtnHoloTent.addEventListener('pointerleave', () => { if (hoveredHoloBtn === 'tent') hoveredHoloBtn = null; });
+}
+if (elBtnHoloBike) {
+  elBtnHoloBike.addEventListener('pointerenter', () => { hoveredHoloBtn = 'bike'; });
+  elBtnHoloBike.addEventListener('pointerleave', () => { if (hoveredHoloBtn === 'bike') hoveredHoloBtn = null; });
+}
 stopButtonBubble(elBtnSit, () => survivalSys.toggleSit());
-stopButtonBubble(elBtnAim, () => { survivalSys.state.aimMode = !survivalSys.state.aimMode; });
 stopButtonBubble(elBtnShoot, () => survivalSys.shootPlasma(camera));
 stopButtonBubble(elBtnRespawn, () => {
   survivalSys.respawn();
   syncCameraImmediate();
 });
 
+function hudText(el, val) {
+  if (el && el._lsTxt !== val) {
+    el._lsTxt = val;
+    el.textContent = val;
+  }
+}
+
+function hudWidth(el, val) {
+  if (el && el._lsW !== val) {
+    el._lsW = val;
+    el.style.width = val;
+  }
+}
+
+function hudClass(el, cls, on) {
+  if (!el) return;
+  const key = `_lsC_${cls}`;
+  const b = !!on;
+  if (el[key] !== b) {
+    el[key] = b;
+    el.classList.toggle(cls, b);
+  }
+}
+
+function hudDisabled(el, on) {
+  if (el && el._lsDis !== !!on) {
+    el._lsDis = !!on;
+    el.disabled = !!on;
+  }
+}
+
 function refreshSurvivalHud() {
   const sv = survivalSys.state;
   const pct = Math.round(clamp(sv.stamina, 0, 100));
   if (elStaminaFill) {
-    elStaminaFill.style.width = `${pct}%`;
-    elStaminaFill.classList.toggle('danger', pct <= 28 || (sv.isCold && sv.isWet));
-    elStaminaFill.classList.toggle('warn', pct > 28 && pct <= 55 && !(sv.isCold && sv.isWet));
+    hudWidth(elStaminaFill, `${pct}%`);
+    const danger = pct <= 28 || (sv.isCold && sv.isWet);
+    hudClass(elStaminaFill, 'danger', danger);
+    hudClass(elStaminaFill, 'warn', pct > 28 && pct <= 55 && !danger);
   }
-  if (elStaminaVal) {
-    elStaminaVal.textContent = `${pct}%`;
-  }
+  hudText(elStaminaVal, `${pct}%`);
   const pPct = Math.round(clamp(sv.plasmaEnergy, 0, 100));
   if (elPlasmaFill) {
-    elPlasmaFill.style.width = `${pPct}%`;
-    elPlasmaFill.classList.toggle('charging', !!sv.plasmaRecharging);
-    elPlasmaFill.classList.toggle('low', sv.plasmaEnergy < survivalSys.plasmaShotCost && !sv.plasmaRecharging);
+    hudWidth(elPlasmaFill, `${pPct}%`);
+    hudClass(elPlasmaFill, 'charging', sv.plasmaRecharging);
+    hudClass(elPlasmaFill, 'low', sv.plasmaEnergy < survivalSys.plasmaShotCost && !sv.plasmaRecharging);
   }
-  if (elPlasmaVal) {
-    elPlasmaVal.textContent = sv.plasmaRecharging ? `☀ ${pPct}%` : `${pPct}%`;
-  }
+  hudText(elPlasmaVal, sv.plasmaRecharging ? `☀ ${pPct}%` : `${pPct}%`);
   const bs = bikeSys.state;
   const nearBikeDist = bs.exists ? bs.pos.distanceTo(porter.state.pos) : 9999;
   const showBikeVitals = bs.exists && !bs.printing && (bs.riding || nearBikeDist <= 9.0);
   if (elBikeVitalsRow) {
-    elBikeVitalsRow.classList.toggle('hidden', !showBikeVitals);
+    hudClass(elBikeVitalsRow, 'hidden', !showBikeVitals);
     if (showBikeVitals) {
       const bPct = Math.round(clamp(bs.energy, 0, 100));
       if (elBikeEnergyFill) {
-        elBikeEnergyFill.style.width = `${bPct}%`;
-        elBikeEnergyFill.classList.toggle('charging', !!bs.recharging);
-        elBikeEnergyFill.classList.toggle('low', bs.energy < 15 && !bs.recharging);
+        hudWidth(elBikeEnergyFill, `${bPct}%`);
+        hudClass(elBikeEnergyFill, 'charging', bs.recharging);
+        hudClass(elBikeEnergyFill, 'low', bs.energy < 15 && !bs.recharging);
       }
       if (elBikeEnergyVal) {
-        elBikeEnergyVal.textContent = bs.recharging ? `☀ ${bPct}%` : `${bPct}%`;
+        const icon = bs.baseRecharging ? '⚡ ' : (bs.recharging ? '☀ ' : '');
+        hudText(elBikeEnergyVal, `${icon}${bPct}%`);
       }
     }
   }
   if (elEnvTempPill) {
-    const tRounded = Math.round(sv.feltTempC);
-    elEnvTempPill.textContent = `${tRounded}°C`;
-    elEnvTempPill.classList.toggle('cold', sv.isCold);
-    elEnvTempPill.classList.toggle('fire', sv.nearAnyFire && !sv.isCold);
+    hudText(elEnvTempPill, `${Math.round(sv.feltTempC)}°C`);
+    hudClass(elEnvTempPill, 'cold', sv.isCold);
+    hudClass(elEnvTempPill, 'fire', sv.nearAnyFire && !sv.isCold);
   }
   if (elWetnessPill) {
     const wPct = Math.round(sv.wetness * 100);
-    elWetnessPill.textContent = wPct > 8 ? `WET ${wPct}%` : 'DRY';
-    elWetnessPill.classList.toggle('wet', sv.isWet);
+    hudText(elWetnessPill, wPct > 8 ? `WET ${wPct}%` : 'DRY');
+    hudClass(elWetnessPill, 'wet', sv.isWet);
   }
   if (elShelterPill) {
     if (sv.inShelter) {
-      elShelterPill.textContent = sv.shelterKind === 'cave'
-        ? 'CAVE SHELTER'
-        : (sv.shelterKind === 'tent' ? 'TENT SHELTER' : 'INDOOR SHELTER');
-      elShelterPill.classList.add('shelter');
+      hudText(
+        elShelterPill,
+        sv.shelterKind === 'cave'
+          ? 'CAVE SHELTER'
+          : (sv.shelterKind === 'tent' ? 'TENT SHELTER' : 'INDOOR SHELTER')
+      );
+      hudClass(elShelterPill, 'shelter', true);
     } else {
-      elShelterPill.textContent = 'EXPOSED';
-      elShelterPill.classList.remove('shelter');
+      hudText(elShelterPill, 'EXPOSED');
+      hudClass(elShelterPill, 'shelter', false);
     }
   }
   if (elFirePill) {
     const fp = sv.nearestFirePile;
     if (sv.nearAnyFire && fp && fp.lit) {
-      elFirePill.classList.remove('hidden');
-      elFirePill.classList.add('fire');
+      hudClass(elFirePill, 'hidden', false);
+      hudClass(elFirePill, 'fire', true);
       const sitTag = sv.isSitting ? ' · SIT+' : '';
-      elFirePill.textContent = sv.nearShelterFire
-        ? `DRYING${sitTag} · ${Math.ceil(fp.fuel)}s`
-        : `WARM 50%${sitTag} · ${Math.ceil(fp.fuel)}s`;
+      hudText(
+        elFirePill,
+        sv.nearShelterFire
+          ? `DRYING${sitTag} · ${Math.ceil(fp.fuel)}s`
+          : `WARM 50%${sitTag} · ${Math.ceil(fp.fuel)}s`
+      );
     } else {
-      elFirePill.classList.add('hidden');
+      hudClass(elFirePill, 'hidden', true);
     }
   }
   if (elColdVignette) {
     const coldStress = sv.isCold
       ? clamp((3.5 - sv.feltTempC) / 10.0 * (sv.isWet ? 1.0 : 0.45), 0.0, 0.85)
       : 0.0;
-    elColdVignette.style.opacity = coldStress.toFixed(2);
+    const opStr = coldStress.toFixed(2);
+    if (elColdVignette._lsOp !== opStr) {
+      elColdVignette._lsOp = opStr;
+      elColdVignette.style.opacity = opStr;
+    }
   }
-  if (elCountWood) elCountWood.textContent = String(sv.inventory.wood);
-  if (elCountGrass) elCountGrass.textContent = String(sv.inventory.grass);
+  const dishCount = sv.inventory.dish || 0;
+  const invTotal = (sv.inventory.wood || 0) + (sv.inventory.grass || 0) + dishCount;
+  const invCap = survivalSys.maxInventoryCapacity || 64;
+  hudText(elCountWood, String(sv.inventory.wood));
+  hudText(elCountGrass, String(sv.inventory.grass));
+  hudText(elCountDish, String(dishCount));
+  hudText(elCountChiral, String(sv.chiralEssence || 0));
+  if (elInvCapacity) {
+    hudText(elInvCapacity, `${invTotal}/${invCap}`);
+    hudClass(elInvCapacity, 'full', invTotal >= invCap);
+    hudClass(elInvCapacity, 'near-full', invTotal >= invCap - 8 && invTotal < invCap);
+  }
   if (elSlotWood) {
-    elSlotWood.classList.toggle('active', sv.heldItem === 'wood');
-    elSlotWood.disabled = sv.inventory.wood <= 0;
+    hudClass(elSlotWood, 'active', sv.heldItem === 'wood');
+    hudDisabled(elSlotWood, sv.inventory.wood <= 0);
   }
   if (elSlotGrass) {
-    elSlotGrass.classList.toggle('active', sv.heldItem === 'grass');
-    elSlotGrass.disabled = sv.inventory.grass <= 0;
+    hudClass(elSlotGrass, 'active', sv.heldItem === 'grass');
+    hudDisabled(elSlotGrass, sv.inventory.grass <= 0);
+  }
+  if (elSlotDish) {
+    hudClass(elSlotDish, 'active', sv.isEating && dishCount > 0);
+    hudDisabled(elSlotDish, dishCount <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating);
   }
   if (elBtnPlace) {
-    elBtnPlace.disabled = (sv.inventory.wood + sv.inventory.grass) <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating;
+    const hasFuel = (sv.inventory.wood + sv.inventory.grass) > 0;
+    hudClass(elBtnPlace, 'hidden', !hasFuel);
+    hudDisabled(elBtnPlace, !hasFuel || bikeSys.state.riding || sv.isDead || sv.isEating);
   }
   if (elBtnTent) {
     if (sv.tentRefilling) {
-      elBtnTent.textContent = `Refill ${Math.round(sv.tentRefillProgress * 100)}%`;
-      elBtnTent.classList.add('active');
-      elBtnTent.disabled = true;
+      hudText(elBtnTent, `Refill ${Math.round(sv.tentRefillProgress * 100)}%`);
+      hudClass(elBtnTent, 'active', true);
+      hudDisabled(elBtnTent, true);
     } else if (sv.tentPrinting) {
-      elBtnTent.textContent = `Tent ${Math.round(sv.tentPrintProgress * 100)}%`;
-      elBtnTent.classList.add('active');
-      elBtnTent.disabled = true;
+      hudText(elBtnTent, `Tent ${Math.round(sv.tentPrintProgress * 100)}%`);
+      hudClass(elBtnTent, 'active', true);
+      hudDisabled(elBtnTent, true);
     } else {
-      elBtnTent.textContent = `[T] Tent ${sv.tentCharges}`;
-      elBtnTent.classList.toggle('available', sv.tentCharges > 0 && !sv.inShelter);
-      elBtnTent.classList.remove('active');
-      elBtnTent.disabled = sv.tentCharges <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating;
+      hudText(elBtnTent, `[T] Tent ${sv.tentCharges}`);
+      hudClass(elBtnTent, 'available', sv.tentCharges > 0 && !sv.inShelter);
+      hudClass(elBtnTent, 'active', false);
+      hudDisabled(elBtnTent, sv.tentCharges <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating);
     }
   }
-  if (elCountTent) elCountTent.textContent = String(sv.tentCharges);
+  hudText(elCountTent, String(sv.tentCharges));
   if (elBtnSit) {
-    elBtnSit.classList.toggle('active', sv.isSitting);
-    elBtnSit.textContent = sv.isSitting ? '[X] Stand' : '[X] Sit';
-    elBtnSit.disabled = bikeSys.state.riding || sv.isDead || sv.isEating;
+    hudClass(elBtnSit, 'active', sv.isSitting);
+    hudText(elBtnSit, sv.isSitting ? '[X] Stand' : '[X] Sit');
+    hudDisabled(elBtnSit, bikeSys.state.riding || sv.isDead || sv.isEating);
   }
   if (btnMTent) {
-    btnMTent.textContent = sv.tentRefilling ? `${Math.round(sv.tentRefillProgress * 100)}%` : `Tent ${sv.tentCharges}`;
-    btnMTent.classList.toggle('active', sv.tentRefilling || sv.tentPrinting);
-  }
-  if (btnMSit) {
-    btnMSit.textContent = sv.isSitting ? 'Stand' : 'Sit';
-    btnMSit.classList.toggle('active', sv.isSitting);
+    hudText(btnMTent, sv.tentRefilling ? `${Math.round(sv.tentRefillProgress * 100)}%` : `T${sv.tentCharges}`);
+    hudClass(btnMTent, 'active', sv.tentRefilling || sv.tentPrinting);
+    hudDisabled(btnMTent, sv.tentCharges <= 0 && !sv.tentRefilling);
   }
   const ctxAct = getContextAction();
   if (survivalSys.setSelectedGatherNode) {
     survivalSys.setSelectedGatherNode(ctxAct && ctxAct.type === 'gather' ? ctxAct.node : null);
   }
-  if (elBtnAction) {
-    elBtnAction.disabled = !ctxAct || sv.isDead;
-    elBtnAction.classList.toggle('available', !!ctxAct && !sv.isDead);
-    elBtnAction.textContent = ctxAct ? `[E] ${ctxAct.label.split(' ')[0]}` : '[E] Action';
-    elBtnAction.title = ctxAct ? `${ctxAct.label}${ctxAct.aimSelected ? ` (Crosshair · ${ctxAct.targetCount} nearby)` : ''} (E)` : 'Action: Gather / Open Door / Eat / Console / Bike (E)';
+  const nearHoloCon = (!sv.isDead && !bikeSys.state.riding && !bikeSys.state.printing && landmarkSys.getNearestOutpostConsole)
+    ? landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
+    : null;
+  const ctxHolo = ctxAct && ctxAct.type === 'console_tent'
+    ? 'tent'
+    : (ctxAct && ctxAct.type === 'console_bike' ? 'bike' : null);
+  const activeHoloSel = nearHoloCon ? (hoveredHoloBtn || ctxHolo) : null;
+  if (!nearHoloCon) hoveredHoloBtn = null;
+  if (landmarkSys.setConsoleHoloHighlight) {
+    landmarkSys.setConsoleHoloHighlight(activeHoloSel);
   }
-  if (btnMAction) {
-    btnMAction.textContent = ctxAct ? ctxAct.label.split(' ')[0] : 'Action';
-    btnMAction.classList.toggle('active', !!ctxAct && !sv.isDead);
+  if (elConsoleHoloBar) {
+    const showHoloBar = !!(nearHoloCon && nearHoloCon.holoCast && !elHud.classList.contains('hidden'));
+    hudClass(elConsoleHoloBar, 'hidden', !showHoloBar);
+    if (showHoloBar) {
+      const ce = sv.chiralEssence || 0;
+      const tentCost = survivalSys.tentChiralCost || 5;
+      const bikeCost = survivalSys.bikeChiralCost || 10;
+      if (elBtnHoloTent) {
+        hudClass(elBtnHoloTent, 'selected', activeHoloSel === 'tent');
+        hudClass(elBtnHoloTent, 'unaffordable', ce < tentCost);
+      }
+      if (elBtnHoloBike) {
+        hudClass(elBtnHoloBike, 'selected', activeHoloSel === 'bike');
+        hudClass(elBtnHoloBike, 'unaffordable', ce < bikeCost);
+      }
+    }
   }
   if (elDoorPrompt) {
     if (ctxAct && !sv.isDead) {
       const prefix = IS_MOBILE_PRIMARY ? 'Tap: ' : '[E] ';
-      elDoorPrompt.textContent = ctxAct.aimSelected
-        ? `${prefix}${ctxAct.label} · Crosshair (${ctxAct.targetCount} nearby)`
-        : `${prefix}${ctxAct.label}`;
-      elDoorPrompt.classList.toggle('aim-multi', !!ctxAct.aimSelected);
-      elDoorPrompt.classList.remove('hidden');
+      hudText(
+        elDoorPrompt,
+        ctxAct.aimSelected
+          ? `${prefix}${ctxAct.label} · Crosshair (${ctxAct.targetCount} nearby)`
+          : `${prefix}${ctxAct.label}`
+      );
+      hudClass(elDoorPrompt, 'aim-multi', ctxAct.aimSelected);
+      hudClass(elDoorPrompt, 'hidden', false);
     } else {
-      elDoorPrompt.classList.remove('aim-multi');
-      elDoorPrompt.classList.add('hidden');
+      hudClass(elDoorPrompt, 'aim-multi', false);
+      hudClass(elDoorPrompt, 'hidden', true);
     }
-  }
-  if (elBtnAim) {
-    elBtnAim.classList.toggle('active', sv.aimMode);
-    elBtnAim.disabled = bikeSys.state.riding || sv.isDead || sv.isEating;
   }
   if (elBtnShoot) {
     const lowEnergy = sv.plasmaEnergy < survivalSys.plasmaShotCost;
-    elBtnShoot.disabled = bikeSys.state.riding || sv.isDead || sv.isEating || lowEnergy;
-    elBtnShoot.textContent = `[V] Plasma ${Math.round(sv.plasmaEnergy)}%`;
+    hudDisabled(elBtnShoot, bikeSys.state.riding || sv.isDead || sv.isEating || lowEnergy);
+    hudText(elBtnShoot, `[V] Plasma ${Math.round(sv.plasmaEnergy)}%`);
+  }
+  if (btnMShoot) {
+    const lowEnergy = sv.plasmaEnergy < survivalSys.plasmaShotCost;
+    hudDisabled(btnMShoot, bikeSys.state.riding || sv.isDead || sv.isEating || lowEnergy);
   }
   if (elCrosshair) {
     const showCh = gameState === 'playing' && !bikeSys.state.riding && !sv.isDead && !sv.isEating;
-    elCrosshair.classList.toggle('hidden', !showCh);
-    elCrosshair.classList.toggle('aiming', sv.aimMode);
+    hudClass(elCrosshair, 'hidden', !showCh);
+    hudClass(elCrosshair, 'aiming', sv.aimMode);
     const lockedGhost = !!(sv.aimTargetGhost && !sv.aimTargetGhost.dead && sv.aimTargetGhost.hp > 0);
     const locked = !!(sv.aimTargetPile && !sv.aimTargetPile.lit && sv.aimTargetPile.fuel > 0);
-    elCrosshair.classList.toggle('hostile', lockedGhost);
-    elCrosshair.classList.toggle('locked', !lockedGhost && locked);
+    hudClass(elCrosshair, 'hostile', lockedGhost);
+    hudClass(elCrosshair, 'locked', !lockedGhost && locked);
     if (elChLabel) {
-      elChLabel.classList.remove('action-aim', 'hostile-aim');
       if (lockedGhost) {
-        elChLabel.textContent = `GHOST (${sv.aimTargetGhost.hp}/${sv.aimTargetGhost.maxHp})`;
-        elChLabel.classList.add('hostile-aim');
-        elChLabel.classList.remove('hidden');
+        hudClass(elChLabel, 'action-aim', false);
+        hudClass(elChLabel, 'hostile-aim', true);
+        hudClass(elChLabel, 'hidden', false);
+        hudText(elChLabel, `GHOST (${sv.aimTargetGhost.hp}/${sv.aimTargetGhost.maxHp})`);
       } else if (locked) {
-        elChLabel.textContent = 'IGNITE';
-        elChLabel.classList.remove('hidden');
+        hudClass(elChLabel, 'action-aim', false);
+        hudClass(elChLabel, 'hostile-aim', false);
+        hudClass(elChLabel, 'hidden', false);
+        hudText(elChLabel, 'IGNITE');
       } else if (showCh && ctxAct && (ctxAct.aimSelected || ctxAct.crosshairDist < 0.72)) {
-        elChLabel.textContent = `[E] ${ctxAct.label}`;
-        elChLabel.classList.add('action-aim');
-        elChLabel.classList.remove('hidden');
+        hudClass(elChLabel, 'action-aim', true);
+        hudClass(elChLabel, 'hostile-aim', false);
+        hudClass(elChLabel, 'hidden', false);
+        hudText(elChLabel, `[E] ${ctxAct.label}`);
       } else {
-        elChLabel.textContent = 'IGNITE';
-        elChLabel.classList.add('hidden');
+        hudClass(elChLabel, 'action-aim', false);
+        hudClass(elChLabel, 'hostile-aim', false);
+        hudClass(elChLabel, 'hidden', true);
       }
     }
   }
   if (elSurvivalToast) {
     if (sv.statusMsg) {
-      elSurvivalToast.textContent = sv.statusMsg;
-      elSurvivalToast.classList.remove('hidden');
+      hudText(elSurvivalToast, sv.statusMsg);
+      hudClass(elSurvivalToast, 'hidden', false);
     } else {
-      elSurvivalToast.classList.add('hidden');
+      hudClass(elSurvivalToast, 'hidden', true);
     }
   }
   if (elDeathOverlay) {
-    elDeathOverlay.classList.toggle('hidden', !sv.isDead);
+    hudClass(elDeathOverlay, 'hidden', !sv.isDead);
     if (elDeathReason && sv.isDead) {
-      elDeathReason.textContent = sv.deathReason || 'Stamina Depleted';
+      hudText(elDeathReason, sv.deathReason || 'Stamina Depleted');
     }
   }
 }
@@ -1542,6 +2192,7 @@ const qualityState = {
   preset: IS_MOBILE_PRIMARY ? 'balanced' : 'high',
   bloom: !IS_MOBILE_PRIMARY,
   msaa: !IS_MOBILE_PRIMARY,
+  ssao: !IS_MOBILE_PRIMARY,
   reflections: true,
   shadow: IS_MOBILE_PRIMARY ? 'med' : 'high', // 'high' (1024) | 'med' (512) | 'off'
   terrainFast: IS_MOBILE_PRIMARY,
@@ -1551,11 +2202,26 @@ const qualityState = {
 
 function applyQualitySettings(rebuildDetail = true) {
   bloomPass.enabled = qualityState.bloom;
+  ssaoPass.enabled = qualityState.ssao;
 
   const targetSamples = qualityState.msaa ? 2 : 0;
-  if (msaaTarget.samples !== targetSamples) {
-    msaaTarget.samples = targetSamples;
-    msaaTarget.dispose();
+  const needDepth = qualityState.ssao;
+  const curHasDepth = Boolean(msaaTarget.depthTexture);
+  if (msaaTarget.samples !== targetSamples || curHasDepth !== needDepth) {
+    const old1 = composer.renderTarget1;
+    const old2 = composer.renderTarget2;
+    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    msaaTarget = createComposerTarget(w, h, targetSamples, needDepth);
+    composer.reset(msaaTarget);
+    if (old1) {
+      if (old1.depthTexture) old1.depthTexture.dispose();
+      old1.dispose();
+    }
+    if (old2 && old2 !== old1) {
+      if (old2.depthTexture) old2.depthTexture.dispose();
+      old2.dispose();
+    }
   }
 
   ATMO_UNIFORMS.uCloudSteps.value = qualityState.cloudSteps;
@@ -1598,6 +2264,7 @@ function applyQualityPreset(name) {
     resPresetIdx = 0; // Auto
     qualityState.bloom = true;
     qualityState.msaa = !IS_MOBILE_PRIMARY;
+    qualityState.ssao = !IS_MOBILE_PRIMARY;
     qualityState.reflections = true;
     qualityState.shadow = 'high';
     qualityState.terrainFast = false;
@@ -1607,6 +2274,7 @@ function applyQualityPreset(name) {
     resPresetIdx = 0; // Auto (540p cap on mobile)
     qualityState.bloom = false;
     qualityState.msaa = false;
+    qualityState.ssao = false;
     qualityState.reflections = true;
     qualityState.shadow = 'med';
     qualityState.terrainFast = true;
@@ -1616,6 +2284,7 @@ function applyQualityPreset(name) {
     resPresetIdx = IS_MOBILE_PRIMARY ? 2 : 3; // 360p mobile / 480p desktop
     qualityState.bloom = false;
     qualityState.msaa = false;
+    qualityState.ssao = false;
     qualityState.reflections = false;
     qualityState.shadow = 'off';
     qualityState.terrainFast = true;
@@ -1644,6 +2313,10 @@ function refreshQualityControls() {
     elBtnQMsaa.textContent = `MSAA: ${qualityState.msaa ? '2x' : 'Off'}`;
     elBtnQMsaa.classList.toggle('active', qualityState.msaa);
   }
+  if (elBtnQSsao) {
+    elBtnQSsao.textContent = `SSAO: ${qualityState.ssao ? 'On' : 'Off'}`;
+    elBtnQSsao.classList.toggle('active', qualityState.ssao);
+  }
   if (elBtnQRefl) {
     elBtnQRefl.textContent = `Refl: ${qualityState.reflections ? 'On' : 'Off'}`;
     elBtnQRefl.classList.toggle('active', qualityState.reflections);
@@ -1668,16 +2341,29 @@ function refreshQualityControls() {
   }
 }
 
+let _isIntegratedGpuCached = null;
+function isIntegratedGpu() {
+  if (_isIntegratedGpuCached !== null) return _isIntegratedGpuCached;
+  const g = getGpuRendererName();
+  _isIntegratedGpuCached = /intel|uhd|iris|vega|radeon\(tm\)\s*graphics|mali|adreno|apple|swiftshader/i.test(g);
+  return _isIntegratedGpuCached;
+}
+
 function applyRenderResolution() {
   const w = window.innerWidth;
   const h = Math.max(1, window.innerHeight);
   const minDim = Math.max(1, Math.min(w, h));
   const preset = RES_PRESETS[resPresetIdx];
-  dpr = preset && preset.height > 0
-    ? preset.height / minDim
-    : (IS_MOBILE_PRIMARY
-      ? Math.min(window.devicePixelRatio || 1, 1.0, 540 / minDim)
-      : Math.min(window.devicePixelRatio || 1, 1.0));
+  if (preset && preset.height > 0) {
+    dpr = preset.height / minDim;
+  } else if (IS_MOBILE_PRIMARY) {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.0, 540 / minDim);
+  } else if (isIntegratedGpu()) {
+    // Cap Auto resolution on integrated GPUs so 1080p/1440p monitors stay fluid under MSAA+SSAO
+    dpr = Math.min(window.devicePixelRatio || 1, 1.0, 800 / minDim);
+  } else {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.0);
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(dpr);
@@ -1685,8 +2371,8 @@ function applyRenderResolution() {
   composer.setPixelRatio(dpr);
   composer.setSize(w, h);
   bloomPass.setSize(
-    Math.max(1, Math.floor(w * dpr * 0.35)),
-    Math.max(1, Math.floor(h * dpr * 0.35))
+    Math.max(1, Math.floor(w * dpr * 0.25)),
+    Math.max(1, Math.floor(h * dpr * 0.25))
   );
   resolvePass.uniforms.uAspect.value = w / h;
 }
@@ -1759,6 +2445,13 @@ if (elBtnQMsaa) {
     qualityState.msaa = !qualityState.msaa;
     qualityState.preset = 'custom';
     applyQualitySettings();
+  });
+}
+if (elBtnQSsao) {
+  elBtnQSsao.addEventListener('click', () => {
+    qualityState.ssao = !qualityState.ssao;
+    qualityState.preset = 'custom';
+    applyQualitySettings(false);
   });
 }
 if (elBtnQRefl) {
@@ -1854,7 +2547,7 @@ function finishInGameBenchmark() {
     `CPU ms/f: sim=${avg(benchState.simMs).toFixed(2)} stream=${avg(benchState.streamMs).toFixed(2)} env=${avg(benchState.envMs).toFixed(2)} render=${avg(benchState.renderCpuMs).toFixed(2)} total=${avg(benchState.totalCpuMs).toFixed(2)}`,
     `Scene: calls=${avgCalls} tris=${avgTris.toLocaleString()} refl=${benchState.reflFrames}/${n}`,
     `Mem: geo=${mem.geometries || 0} tex=${mem.textures || 0} prog=${renderer.info.programs ? renderer.info.programs.length : 0}`,
-    `Quality: ${qualityState.preset} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
+    `Quality: ${qualityState.preset} res=${RES_PRESETS[resPresetIdx].label} bloom=${qualityState.bloom} msaa=${qualityState.msaa} ssao=${qualityState.ssao} refl=${qualityState.reflections} shadow=${qualityState.shadow}`,
     `Viewport: ${window.innerWidth}x${window.innerHeight} canvas=${c.width}x${c.height} dpr=${dpr.toFixed(2)} mobile=${IS_MOBILE_PRIMARY}`,
     `Env: wx=${envCtrl.state.weather} time=${formatClock(envCtrl.state.timeOfDay)} pos=${Math.round(porter.state.pos.x)},${Math.round(porter.state.pos.z)}`,
     `GPU: ${getGpuRendererName()}`,
@@ -1915,6 +2608,14 @@ elBtnAudio.addEventListener('click', () => {
   const muted = audioSys.toggleMute();
   elBtnAudio.textContent = muted ? 'Audio: Muted' : 'Audio: On';
 });
+if (elBtnView) {
+  refreshViewButton();
+  elBtnView.addEventListener('pointerdown', (e) => e.stopPropagation());
+  elBtnView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleCameraViewMode();
+  });
+}
 
 elSlTime.addEventListener('input', (e) => {
   envCtrl.setTimeOfDay(parseFloat(e.target.value));
@@ -2140,7 +2841,8 @@ function refreshBikeEnergyTag() {
   const bPct = Math.round(clamp(bs.energy, 0, 100));
   elBikeEnergyTag.style.left = `${sx.toFixed(1)}px`;
   elBikeEnergyTag.style.top = `${sy.toFixed(1)}px`;
-  elBikeEnergyTag.textContent = bs.recharging ? `☀ ${bPct}%` : `${bPct}%`;
+  const icon = bs.baseRecharging ? '⚡ ' : (bs.recharging ? '☀ ' : '');
+  elBikeEnergyTag.textContent = `${icon}${bPct}%`;
   elBikeEnergyTag.classList.toggle('charging', !!bs.recharging);
   elBikeEnergyTag.classList.toggle('low', bs.energy < 15 && !bs.recharging);
   elBikeEnergyTag.classList.remove('hidden');
@@ -2148,6 +2850,7 @@ function refreshBikeEnergyTag() {
 
 function animate() {
   requestAnimationFrame(animate);
+  lookGuard.framePx = 0.0;
   const nowMs = performance.now();
   const rawDtMs = nowMs - lastTimeMs;
   const dt = Math.min(rawDtMs / 1000, 0.05);
@@ -2186,6 +2889,9 @@ function animate() {
       porter.update(dt, input, camState.yaw, terrainSys, landmarkSys, waterSys);
       bikeSys.update(dt, IDLE_INPUT, porter, terrainSys, landmarkSys, bikeEnvInfo);
     }
+    if (survivalSys.updateBikeChargeLaser && bikeSys.getConsoleChargeLink) {
+      survivalSys.updateBikeChargeLaser(bikeSys.getConsoleChargeLink(), dt);
+    }
     refreshBikeHud();
   }
 
@@ -2222,6 +2928,11 @@ function animate() {
         }
         : buildingShelter));
   envCtrl.update(dt, porter.state.pos, shelter);
+  reflSuppressedByShelter = Boolean(
+    (tentShelter && tentShelter.inside)
+    || porterCave.inCave
+    || (buildingShelter && buildingShelter.inside && (buildingShelter.doorOpen || 0) < 0.25 && buildingShelter.isElliptical !== true)
+  );
   survivalSys.update(dt, camera, shelter, gameState === 'playing');
   snowTracks.update(dt, porter.state.pos, bikeSys.state, envCtrl.state.snowCover, envCtrl.curWx.snowIntensity, porter.state.grounded);
   const strike = envCtrl.consumeLightningStrike();
@@ -2251,137 +2962,147 @@ function animate() {
       camState.yaw += diff * (1.0 - Math.exp(-3.2 * dt));
     }
 
-    const isIndoor = !!(shelter && shelter.inside && !shelter.isCave);
-    if (camState.indoorBlend === undefined) camState.indoorBlend = 0.0;
-    camState.indoorBlend = mix(camState.indoorBlend, isIndoor ? 1.0 : 0.0, 1.0 - Math.exp(-7.0 * dt));
-    const inB = camState.indoorBlend;
-
-    // Dynamic speed FOV while riding the RT-04 motorcycle (44° -> 52° during chiral boost!) or wider indoor view (54°) or tighter aim (38°)
-    const isAimingFoot = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
-    const baseFootFov = isAimingFoot ? 38.0 : 44.0;
-    const targetFov = bikeSys.state.riding
-      ? mix(45.5, 52.5, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
-      : mix(baseFootFov, 54.0, inB);
-    if (Math.abs(camera.fov - targetFov) > 0.02) {
-      camera.fov = mix(camera.fov, targetFov, 1.0 - Math.exp(-6.0 * dt));
-      camera.updateProjectionMatrix();
+    const isFirstPerson = isFirstPersonActive();
+    if (porter.state.firstPersonMode !== isFirstPerson) {
+      porter.setFirstPersonMode(isFirstPerson);
+      if (isFirstPerson) applyFirstPersonCamera(dt, porterCave, true);
     }
 
-    // Exponential frame-rate-independent gimbal smoothing (prevents horizon bobbing over moss hummocks & uneven slopes!)
-    const rotAlpha = 1.0 - Math.exp(-16.0 * dt);
-    camState.smoothYaw = mix(camState.smoothYaw, camState.yaw, rotAlpha);
-    camState.smoothPitch = mix(camState.smoothPitch, camState.pitch, rotAlpha);
+    if (isFirstPerson) {
+      applyFirstPersonCamera(dt, porterCave, false);
+    } else {
+      const isIndoor = !!(shelter && shelter.inside && !shelter.isCave);
+      if (camState.indoorBlend === undefined) camState.indoorBlend = 0.0;
+      camState.indoorBlend = mix(camState.indoorBlend, isIndoor ? 1.0 : 0.0, 1.0 - Math.exp(-7.0 * dt));
+      const inB = camState.indoorBlend;
 
-    const rightX = Math.cos(camState.smoothYaw);
-    const rightZ = -Math.sin(camState.smoothYaw);
-    const shoulderOff = bikeSys.state.riding ? 0.14 : (isAimingFoot ? 0.54 : mix(0.42, 0.34, inB));
-    const targetLookX = px + rightX * shoulderOff;
-    const baseEyeH = bikeSys.state.riding
-      ? 1.48
-      : (survivalSys.state.isDead ? 0.48 : (isAimingFoot ? 1.54 : mix(1.56, 1.24, inB)));
-    const targetLookY = (porter.state.smoothBodyY !== undefined ? porter.state.smoothBodyY : porter.state.pos.y) + baseEyeH;
-    const targetLookZ = pz + rightZ * shoulderOff;
-
-    // Responsive XZ follow + heavily damped gimbal vertical Y follow (filters out high-frequency moss pillow bumps!)
-    const fXZ = 1.0 - Math.exp(-(bikeSys.state.riding ? 16.0 : 11.0) * dt);
-    const yDelta = Math.abs(targetLookY - camState.target.y);
-    // Stay silky slow on small ±0.6m moss bumps, accelerate smoothly only on large climbs/jumps (>1.4m)
-    const yRate = porter.state.grounded ? mix(2.4, 6.0, clamp((yDelta - 0.35) / 1.4, 0, 1)) : 5.2;
-    const fY = 1.0 - Math.exp(-yRate * dt);
-
-    camState.target.x = mix(camState.target.x, targetLookX, fXZ);
-    camState.target.y = mix(camState.target.y, targetLookY, fY);
-    camState.target.z = mix(camState.target.z, targetLookZ, fXZ);
-
-    const cp = Math.cos(camState.smoothPitch);
-    const sp = Math.sin(camState.smoothPitch);
-    const rayX = Math.sin(camState.smoothYaw) * cp;
-    const rayZ = Math.cos(camState.smoothYaw) * cp;
-
-    // Spring-arm terrain & 3D cave wall clearance: smoothly pulls camera inside caves or uphill slopes without clipping!
-    const rideDistBoost = bikeSys.state.riding
-      ? mix(0.85, 1.85, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
-      : 0.0;
-    const footGoalDist = isAimingFoot ? Math.min(camState.distance, 3.85) : camState.distance;
-    let targetDist = mix(footGoalDist + rideDistBoost, Math.min(camState.distance, 2.75), inB);
-
-    if (porterCave.inCave) {
-      const caveHeadroom = porterCave.ceilingY - porterCave.floorY;
-      if (caveHeadroom < 5.5) {
-        targetDist = Math.min(targetDist, clamp(caveHeadroom * 0.85, 2.2, 4.6));
+      // Dynamic speed FOV while riding the RT-04 motorcycle (44° -> 52° during chiral boost!) or wider indoor view (54°) or tighter aim (38°)
+      const isAimingFoot = !bikeSys.state.riding && !survivalSys.state.isDead && survivalSys.state.aimMode;
+      const baseFootFov = isAimingFoot ? 38.0 : 44.0;
+      const targetFov = bikeSys.state.riding
+        ? mix(45.5, 52.5, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
+        : mix(baseFootFov, 54.0, inB);
+      if (Math.abs(camera.fov - targetFov) > 0.02) {
+        camera.fov = mix(camera.fov, targetFov, 1.0 - Math.exp(-6.0 * dt));
+        camera.updateProjectionMatrix();
       }
-      const probe = { x: 0, y: porter.state.pos.y, z: 0 };
-      for (let s = 1; s <= 8; s++) {
-        const dTest = (s / 8) * targetDist;
-        const tx = camState.target.x + rayX * dTest;
-        const ty = camState.target.y + sp * dTest + 0.24;
-        const tz = camState.target.z + rayZ * dTest;
-        probe.x = tx;
-        probe.z = tz;
-        const tCave = sampleCaveState(tx, porter.state.pos.y, tz);
-        const clearH = Math.max(0.75, ty - (tCave.inCave ? tCave.floorY : porterCave.floorY) + 0.35);
-        if (resolveCaveCollision(probe, null, 0.46, clearH, porter.state.pos.y)) {
-          const moved = Math.hypot(probe.x - tx, probe.z - tz);
-          if (moved > 0.025) {
-            targetDist = Math.min(targetDist, Math.max(1.45, dTest - moved - 0.18));
-            break;
+
+      // Exponential frame-rate-independent gimbal smoothing (prevents horizon bobbing over moss hummocks & uneven slopes!)
+      const rotAlpha = 1.0 - Math.exp(-16.0 * dt);
+      camState.smoothYaw += wrapAngleDiff(camState.yaw, camState.smoothYaw) * rotAlpha;
+      camState.smoothPitch = mix(camState.smoothPitch, camState.pitch, rotAlpha);
+
+      const rightX = Math.cos(camState.smoothYaw);
+      const rightZ = -Math.sin(camState.smoothYaw);
+      const shoulderOff = bikeSys.state.riding ? 0.14 : (isAimingFoot ? 0.54 : mix(0.42, 0.34, inB));
+      const targetLookX = px + rightX * shoulderOff;
+      const baseEyeH = bikeSys.state.riding
+        ? 1.48
+        : (survivalSys.state.isDead ? 0.48 : (isAimingFoot ? 1.54 : mix(1.56, 1.24, inB)));
+      const targetLookY = (porter.state.smoothBodyY !== undefined ? porter.state.smoothBodyY : porter.state.pos.y) + baseEyeH;
+      const targetLookZ = pz + rightZ * shoulderOff;
+
+      // Responsive XZ follow + heavily damped gimbal vertical Y follow (filters out high-frequency moss pillow bumps!)
+      const fXZ = 1.0 - Math.exp(-(bikeSys.state.riding ? 16.0 : 11.0) * dt);
+      const yDelta = Math.abs(targetLookY - camState.target.y);
+      // Stay silky slow on small ±0.6m moss bumps, accelerate smoothly only on large climbs/jumps (>1.4m)
+      const yRate = porter.state.grounded ? mix(2.4, 6.0, clamp((yDelta - 0.35) / 1.4, 0, 1)) : 5.2;
+      const fY = 1.0 - Math.exp(-yRate * dt);
+
+      camState.target.x = mix(camState.target.x, targetLookX, fXZ);
+      camState.target.y = mix(camState.target.y, targetLookY, fY);
+      camState.target.z = mix(camState.target.z, targetLookZ, fXZ);
+
+      const cp = Math.cos(camState.smoothPitch);
+      const sp = Math.sin(camState.smoothPitch);
+      const rayX = Math.sin(camState.smoothYaw) * cp;
+      const rayZ = Math.cos(camState.smoothYaw) * cp;
+
+      // Spring-arm terrain & 3D cave wall clearance: smoothly pulls camera inside caves or uphill slopes without clipping!
+      const rideDistBoost = bikeSys.state.riding
+        ? mix(0.85, 1.85, clamp(Math.abs(bikeSys.state.speed) / 26.0, 0, 1))
+        : 0.0;
+      const footGoalDist = isAimingFoot ? Math.min(camState.distance, 3.85) : camState.distance;
+      let targetDist = mix(footGoalDist + rideDistBoost, Math.min(camState.distance, 2.75), inB);
+
+      if (porterCave.inCave) {
+        const caveHeadroom = porterCave.ceilingY - porterCave.floorY;
+        if (caveHeadroom < 5.5) {
+          targetDist = Math.min(targetDist, clamp(caveHeadroom * 0.85, 2.2, 4.6));
+        }
+        const probe = { x: 0, y: porter.state.pos.y, z: 0 };
+        for (let s = 1; s <= 8; s++) {
+          const dTest = (s / 8) * targetDist;
+          const tx = camState.target.x + rayX * dTest;
+          const ty = camState.target.y + sp * dTest + 0.24;
+          const tz = camState.target.z + rayZ * dTest;
+          probe.x = tx;
+          probe.z = tz;
+          const tCave = sampleCaveState(tx, porter.state.pos.y, tz);
+          const clearH = Math.max(0.75, ty - (tCave.inCave ? tCave.floorY : porterCave.floorY) + 0.35);
+          if (resolveCaveCollision(probe, null, 0.46, clearH, porter.state.pos.y)) {
+            const moved = Math.hypot(probe.x - tx, probe.z - tz);
+            if (moved > 0.025) {
+              targetDist = Math.min(targetDist, Math.max(1.45, dTest - moved - 0.18));
+              break;
+            }
+          }
+        }
+      } else {
+        for (let s = 1; s <= 8; s++) {
+          const dTest = (s / 8) * camState.distance;
+          const tx = camState.target.x + rayX * dTest;
+          const ty = camState.target.y + sp * dTest + 0.24;
+          const tz = camState.target.z + rayZ * dTest;
+          const tCave = sampleCaveState(tx, ty, tz);
+          if (tCave.inCave && ty < tCave.ceilingY - 0.44 && ty >= tCave.floorY + 0.44) continue;
+          const gH = getTerrainHeight(tx, tz) + 0.58;
+          if (ty < gH && dTest > 1.45) {
+            const pull = clamp((gH - ty) * 0.72, 0, camState.distance - 1.45);
+            targetDist = Math.min(targetDist, Math.max(1.45, camState.distance - pull));
           }
         }
       }
-    } else {
-      for (let s = 1; s <= 8; s++) {
-        const dTest = (s / 8) * camState.distance;
-        const tx = camState.target.x + rayX * dTest;
-        const ty = camState.target.y + sp * dTest + 0.24;
-        const tz = camState.target.z + rayZ * dTest;
-        const tCave = sampleCaveState(tx, ty, tz);
-        if (tCave.inCave && ty < tCave.ceilingY - 0.44 && ty >= tCave.floorY + 0.44) continue;
-        const gH = getTerrainHeight(tx, tz) + 0.58;
-        if (ty < gH && dTest > 1.45) {
-          const pull = clamp((gH - ty) * 0.72, 0, camState.distance - 1.45);
-          targetDist = Math.min(targetDist, Math.max(1.45, camState.distance - pull));
+
+      const distAlpha = 1.0 - Math.exp(-(targetDist < camState.smoothDist ? 10.5 : 3.5) * dt);
+      camState.smoothDist = mix(camState.smoothDist, targetDist, distAlpha);
+
+      const desiredX = camState.target.x + rayX * camState.smoothDist;
+      const desiredY = camState.target.y + sp * camState.smoothDist + mix(0.24, 0.02, inB);
+      const desiredZ = camState.target.z + rayZ * camState.smoothDist;
+
+      let neededLift = 0.0;
+      const caveCam = sampleCaveState(desiredX, porter.state.pos.y, desiredZ);
+      if (caveCam.inCave) {
+        const minCamY = Math.max(caveCam.floorY + 0.65, caveCam.waterY + 0.52);
+        const maxCamY = Math.max(minCamY + 0.15, caveCam.ceilingY - 0.50);
+        const clampedY = clamp(desiredY, minCamY, maxCamY);
+        neededLift = clampedY - desiredY;
+      } else {
+        let floorY = getTerrainHeight(desiredX, desiredZ) + 0.72;
+        // Keep camera smoothly above glacial lake water surface so it never dips underwater!
+        const camLk = sampleLake(desiredX, desiredZ, _camLakeTmp);
+        if (camLk.lake && camLk.shoreMeters > -3.0) {
+          floorY = Math.max(floorY, camLk.waterY + 0.65);
         }
+        if (floorY > desiredY) neededLift = floorY - desiredY;
       }
+
+      // Smoothly damp any remaining floor-clearance lift AND carry partial lift into lookAt so pitch angle stays rock-steady!
+      const liftRate = neededLift > camState.smoothFloorLift ? 8.5 : 2.6;
+      camState.smoothFloorLift = mix(camState.smoothFloorLift, neededLift, 1.0 - Math.exp(-liftRate * dt));
+
+      // Lock camera directly to the already-smoothed gimbal pivot, then hard-constrain against 3D cave shells, terrain & buildings
+      camState.pos.set(desiredX, desiredY + camState.smoothFloorLift, desiredZ);
+      resolveCaveCameraPos(camState.target, camState.pos, porter.state.pos.y, 0.44);
+      landmarkSys.clampCameraPos(camState.target, camState.pos);
+      survivalSys.clampTentCameraPos(camState.target, camState.pos);
+      camera.position.copy(camState.pos);
+      const aimDrop = isAimingFoot ? 1.0 : clamp((camState.smoothPitch - 0.15) / 0.55, 0, 1);
+      const sitDrop = porter.state.sitBlend * 0.48;
+      const lookLift = survivalSys.state.isDead ? 0.0 : (mix(mix(0.56, 0.16, inB), -0.35, aimDrop) - sitDrop);
+      camera.lookAt(camState.target.x, camState.target.y + lookLift + camState.smoothFloorLift * 0.65, camState.target.z);
     }
-
-    const distAlpha = 1.0 - Math.exp(-(targetDist < camState.smoothDist ? 10.5 : 3.5) * dt);
-    camState.smoothDist = mix(camState.smoothDist, targetDist, distAlpha);
-
-    const desiredX = camState.target.x + rayX * camState.smoothDist;
-    const desiredY = camState.target.y + sp * camState.smoothDist + mix(0.24, 0.02, inB);
-    const desiredZ = camState.target.z + rayZ * camState.smoothDist;
-
-    let neededLift = 0.0;
-    const caveCam = sampleCaveState(desiredX, porter.state.pos.y, desiredZ);
-    if (caveCam.inCave) {
-      const minCamY = Math.max(caveCam.floorY + 0.65, caveCam.waterY + 0.52);
-      const maxCamY = Math.max(minCamY + 0.15, caveCam.ceilingY - 0.50);
-      const clampedY = clamp(desiredY, minCamY, maxCamY);
-      neededLift = clampedY - desiredY;
-    } else {
-      let floorY = getTerrainHeight(desiredX, desiredZ) + 0.72;
-      // Keep camera smoothly above glacial lake water surface so it never dips underwater!
-      const camLk = sampleLake(desiredX, desiredZ, _camLakeTmp);
-      if (camLk.lake && camLk.shoreMeters > -3.0) {
-        floorY = Math.max(floorY, camLk.waterY + 0.65);
-      }
-      if (floorY > desiredY) neededLift = floorY - desiredY;
-    }
-
-    // Smoothly damp any remaining floor-clearance lift AND carry partial lift into lookAt so pitch angle stays rock-steady!
-    const liftRate = neededLift > camState.smoothFloorLift ? 8.5 : 2.6;
-    camState.smoothFloorLift = mix(camState.smoothFloorLift, neededLift, 1.0 - Math.exp(-liftRate * dt));
-
-    // Lock camera directly to the already-smoothed gimbal pivot, then hard-constrain against 3D cave shells, terrain & buildings
-    camState.pos.set(desiredX, desiredY + camState.smoothFloorLift, desiredZ);
-    resolveCaveCameraPos(camState.target, camState.pos, porter.state.pos.y, 0.44);
-    landmarkSys.clampCameraPos(camState.target, camState.pos);
-    survivalSys.clampTentCameraPos(camState.target, camState.pos);
-    camera.position.copy(camState.pos);
-    const aimDrop = isAimingFoot ? 1.0 : clamp((camState.smoothPitch - 0.15) / 0.55, 0, 1);
-    const sitDrop = porter.state.sitBlend * 0.48;
-    const lookLift = survivalSys.state.isDead ? 0.0 : (mix(mix(0.56, 0.16, inB), -0.35, aimDrop) - sitDrop);
-    camera.lookAt(camState.target.x, camState.target.y + lookLift + camState.smoothFloorLift * 0.65, camState.target.z);
   }
 
   refreshBikeEnergyTag();
@@ -2548,7 +3269,7 @@ window.__LANDSTRANDING__ = {
     const c = landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 200.0);
     const t = landmarkSys.getNearestTable(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 200.0);
     return {
-      console: c ? { x: c.worldX, y: c.worldY, z: c.worldZ, bayX: c.bayX, bayY: c.bayY, bayZ: c.bayZ, bayYaw: c.bayYaw } : null,
+      console: c ? { x: c.worldX, y: c.worldY, z: c.worldZ, bayX: c.bayX, bayY: c.bayY, bayZ: c.bayZ, bayYaw: c.bayYaw, holoCast: c.holoCast, holoAnim: c.holoAnim } : null,
       table: t ? {
         kind: t.kind,
         label: t.label,
@@ -2601,6 +3322,7 @@ window.__LANDSTRANDING__ = {
       grounded: bikeSys.state.grounded,
       energy: Number(bikeSys.state.energy.toFixed(2)),
       recharging: bikeSys.state.recharging,
+      baseRecharging: !!bikeSys.state.baseRecharging,
       bikeTagVisible: elBikeEnergyTag ? !elBikeEnergyTag.classList.contains('hidden') : false,
       bikeTagText: elBikeEnergyTag ? elBikeEnergyTag.textContent : '',
       canMount: bikeSys.canMount(porter.state.pos)
@@ -2640,13 +3362,30 @@ window.__LANDSTRANDING__ = {
       calls: lastSceneCalls || renderer.info.render.calls,
       triangles: lastSceneTris || renderer.info.render.triangles,
       planarReflActive: lastReflRendered,
+      viewMode: camState.viewMode,
+      fov: Number(camera.fov.toFixed(2)),
+      porterFirstPerson: porter.state.firstPersonMode,
       camPos: camera.position.toArray(),
       camPitch: Number(camState.pitch.toFixed(4))
     };
   },
+  getViewMode() {
+    return camState.viewMode;
+  },
+  setViewMode(mode) {
+    const res = setCameraViewMode(mode);
+    composer.render();
+    return res;
+  },
   getNearestDoor() {
     const d = landmarkSys.getNearestDoor(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 6.0);
     return d ? { id: d.id, label: d.label, isOpen: d.isOpen, openProgress: d.openProgress, worldX: d.worldX, worldY: d.worldY, worldZ: d.worldZ } : null;
+  },
+  setNearestDoorOpen(open) {
+    const d = landmarkSys.getNearestDoor(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z, 10.0);
+    if (!d) return false;
+    d.isOpen = !!open;
+    return true;
   },
   getVillageBuildings() {
     const f = getCellFeatures(Math.round(porter.state.pos.x / 800), Math.round(porter.state.pos.z / 800));
@@ -2741,7 +3480,14 @@ window.__LANDSTRANDING__ = {
       staminaDeltaPerSec: Number(sv.staminaDeltaPerSec.toFixed(2)),
       isDead: sv.isDead,
       deathReason: sv.deathReason,
+      chiralEssence: sv.chiralEssence || 0,
+      tentChiralCost: survivalSys.tentChiralCost || 5,
+      bikeChiralCost: survivalSys.bikeChiralCost || 10,
+      consoleChargeLink: bikeSys.getConsoleChargeLink ? bikeSys.getConsoleChargeLink() : null,
       inventory: { ...sv.inventory },
+      inventoryTotal: survivalSys.getInventoryTotal(),
+      inventoryCapacity: survivalSys.maxInventoryCapacity,
+      maxCarriedDishes: survivalSys.maxCarriedDishes,
       heldItem: sv.heldItem,
       aimMode: sv.aimMode,
       armAimActive: porter.state.armAimActive,
@@ -2752,6 +3498,7 @@ window.__LANDSTRANDING__ = {
       enemiesNeutralized: sv.enemiesNeutralized || 0,
       enemies: survivalSys.getEnemies(),
       projectiles: survivalSys.getActiveProjectiles(),
+      enemySprayProjectiles: survivalSys.getEnemySprayProjectiles(),
       nearestGatherNode: sv.nearestGatherNode
         ? { kind: sv.nearestGatherNode.kind, x: sv.nearestGatherNode.x, y: sv.nearestGatherNode.y, z: sv.nearestGatherNode.z }
         : null,
@@ -2775,6 +3522,11 @@ window.__LANDSTRANDING__ = {
   gatherNearby() {
     return survivalSys.gatherNearby();
   },
+  consumeInventoryDish() {
+    const ok = survivalSys.consumeInventoryDish();
+    refreshSurvivalHud();
+    return ok;
+  },
   selectHeldItem(kind) {
     return survivalSys.selectHeldItem(kind);
   },
@@ -2784,13 +3536,37 @@ window.__LANDSTRANDING__ = {
   shootPlasma() {
     return survivalSys.shootPlasma(camera);
   },
+  getSceneBreakdown() {
+    const out = {};
+    scene.children.forEach((ch, idx) => {
+      const label = `${idx}:${ch.name || ch.type}`;
+      let meshes = 0, instanced = 0, batched = 0, visMeshes = 0;
+      ch.traverseVisible((o) => {
+        if (o.isBatchedMesh) batched++;
+        else if (o.isInstancedMesh) instanced++;
+        else if (o.isMesh || o.isSprite) visMeshes++;
+      });
+      ch.traverse((o) => {
+        if (o.isMesh) meshes++;
+      });
+      if (visMeshes || instanced || batched) {
+        out[label] = { totalMeshes: meshes, visMeshes, instanced, batched };
+      }
+    });
+    return {
+      render: { ...renderer.info.render },
+      memory: { ...renderer.info.memory },
+      programs: renderer.info.programs ? renderer.info.programs.length : 0,
+      trees: out
+    };
+  },
   getEnemies() {
     return survivalSys.getEnemies();
   },
-  spawnGhostAt(x, z) {
-    const g = survivalSys.spawnGhostAt(x, z);
+  spawnGhostAt(x, z, variant = null) {
+    const g = survivalSys.spawnGhostAt(x, z, variant);
     composer.render();
-    return g ? { id: g.id, x: g.x, y: g.y, z: g.z, hp: g.hp, maxHp: g.maxHp } : null;
+    return g ? { id: g.id, variant: g.variant, isGolden: !!g.isGolden, x: g.x, y: g.y, z: g.z, hp: g.hp, maxHp: g.maxHp, chiralDrop: g.chiralDrop } : null;
   },
   printTent() {
     const ok = survivalSys.printTent();
@@ -2817,6 +3593,22 @@ window.__LANDSTRANDING__ = {
     survivalSys.update(0.016, camera, activeSh, gameState === 'playing');
     composer.render();
   },
+  applyLookDelta(dx, dy, resetFrameBudget = true) {
+    if (resetFrameBudget) lookGuard.framePx = 0.0;
+    const beforeYaw = camState.yaw;
+    const beforePitch = camState.pitch;
+    const accepted = applyFilteredLookDelta(dx, dy, LOOK_SENS_LOCK_YAW, LOOK_SENS_LOCK_PITCH);
+    return {
+      accepted,
+      deltaYaw: Number((camState.yaw - beforeYaw).toFixed(5)),
+      deltaPitch: Number((camState.pitch - beforePitch).toFixed(5)),
+      recentPx: Number(lookGuard.recentPx.toFixed(2)),
+      framePx: Number(lookGuard.framePx.toFixed(2))
+    };
+  },
+  resetLookGuard(graceMs = 90) {
+    resetPointerLookState(graceMs);
+  },
   setWetness(w) {
     survivalSys.state.wetness = clamp(w, 0, 1);
   },
@@ -2828,6 +3620,24 @@ window.__LANDSTRANDING__ = {
   },
   setBikeEnergy(e) {
     bikeSys.state.energy = clamp(e, 0, 100);
+  },
+  addChiralEssence(amount) {
+    const val = survivalSys.addChiralEssence ? survivalSys.addChiralEssence(amount) : 0;
+    refreshSurvivalHud();
+    return val;
+  },
+  castConsoleHologram() {
+    const res = landmarkSys.castNearestConsoleHologram
+      ? landmarkSys.castNearestConsoleHologram(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
+      : null;
+    refreshSurvivalHud();
+    composer.render();
+    return res ? { holoCast: res.holoCast, tentHolo: [res.tentHoloX, res.tentHoloY, res.tentHoloZ], bikeHolo: [res.bikeHoloX, res.bikeHoloY, res.bikeHoloZ] } : null;
+  },
+  fabricateConsoleTent() {
+    const ok = triggerFabricateConsoleTent();
+    composer.render();
+    return ok;
   },
   respawn() {
     survivalSys.respawn();

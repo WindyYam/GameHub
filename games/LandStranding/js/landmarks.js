@@ -603,14 +603,14 @@ export function createLandmarkSystem(texLib, scene) {
   }, 'ls_dark_steel_v2', 0.6);
 
   const outpostFloorMat = makeMat({
-    color: 0xc4ced6,
+    color: 0xbac4cc,
     map: texLib.outpostFloor.map,
     normalMap: texLib.outpostFloor.normalMap,
-    normalScale: new THREE.Vector2(1.2, 1.2),
+    normalScale: new THREE.Vector2(0.42, 0.42),
     roughnessMap: texLib.outpostFloor.roughnessMap,
     roughness: 1.0,
-    metalness: 0.66
-  }, 'ls_outpost_floor_v2', 0.12);
+    metalness: 0.30
+  }, 'ls_outpost_floor_v3', 0.0);
 
   const outpostScreenMat = makeMat({
     color: 0xffffff,
@@ -628,6 +628,83 @@ export function createLandmarkSystem(texLib, scene) {
     prewarmGroup.add(m);
   }
 
+  function createHoloPlacardTexture(titleText, priceText, accentHex) {
+    const cvs = document.createElement('canvas');
+    cvs.width = 320;
+    cvs.height = 148;
+    const ctx = cvs.getContext('2d');
+    ctx.clearRect(0, 0, cvs.width, cvs.height);
+
+    ctx.fillStyle = 'rgba(6, 26, 38, 0.84)';
+    ctx.beginPath();
+    ctx.roundRect(10, 10, 300, 128, 16);
+    ctx.fill();
+
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = '#dff8ff';
+    ctx.font = '700 34px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(titleText, 160, 50);
+
+    ctx.fillStyle = accentHex;
+    ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText(priceText, 160, 100);
+
+    const tex = new THREE.CanvasTexture(cvs);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  const holoSolidMat = new THREE.MeshBasicMaterial({
+    color: 0x52e8ff,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const holoWireMat = new THREE.MeshBasicMaterial({
+    color: 0xa6f6ff,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const holoAmberMat = new THREE.MeshBasicMaterial({
+    color: 0xffc656,
+    transparent: true,
+    opacity: 0.75,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const holoConeMat = new THREE.MeshBasicMaterial({
+    color: 0x3ce0ff,
+    transparent: true,
+    opacity: 0.14,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const tentHoloPlacardMat = new THREE.SpriteMaterial({
+    map: createHoloPlacardTexture('TENT', '5 CHIRAL', '#56f0ff'),
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false
+  });
+  const bikeHoloPlacardMat = new THREE.SpriteMaterial({
+    map: createHoloPlacardTexture('BIKE', '10 CHIRAL', '#ffca58'),
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false
+  });
+  let activeConsoleHoloHighlight = null;
+
   // Icelandic grazing sheep wool (warm textured creamy-oatmeal fleece + charcoal face/legs)
   const sheepWoolMat = makeMat({
     color: 0xc2bdb0,
@@ -643,9 +720,8 @@ export function createLandmarkSystem(texLib, scene) {
     metalness: 0.02
   }, 'ls_sheep_dark', 0.25);
 
-  // Realistic Time-of-Day Window Glass Shader:
-  // Dark cool reflective sky-glass in daytime overcast -> warm cozy hearth glow at dusk/night!
-  const windowGlassMat = new THREE.ShaderMaterial({
+  // Opaque reflective sky/hearth glass for solid architectural lanterns, attics, dormers & well water
+  const opaqueWindowGlassMat = new THREE.ShaderMaterial({
     fog: false,
     uniforms: { ...ATMO_UNIFORMS },
     vertexShader: /* glsl */`
@@ -668,13 +744,52 @@ export function createLandmarkSystem(texLib, scene) {
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWPos);
         float fres = pow(1.0 - abs(dot(normalize(vWNorm), viewDir)), 3.0);
-        // Daytime: sky-reflective glass with subtle warm interior candle hint -> rich cozy hearth glow at dusk/night
         vec3 dayGlass = mix(vec3(0.06, 0.075, 0.09), uFogColor * 0.68, clamp(fres * 0.78 + 0.16, 0.0, 0.75));
         float duskGlow = smoothstep(0.05, 0.55, uNightFactor) * 0.86 + 0.12;
         vec3 warmHearth = vec3(1.55, 0.96, 0.42) * mix(0.68, 1.18, 1.0 - vUv.y);
         vec3 col = mix(dayGlass, warmHearth, duskGlow);
         col = applyIcelandAtmo(col, vWPos);
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  });
+
+  // See-through architectural window glass so the player can clearly view the outside world from indoors
+  const windowGlassMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms: { ...ATMO_UNIFORMS },
+    vertexShader: /* glsl */`
+      varying vec3 vWPos;
+      varying vec3 vWNorm;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWPos = wp.xyz;
+        vWNorm = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      varying vec3 vWPos;
+      varying vec3 vWNorm;
+      varying vec2 vUv;
+      ${ATMO_GLSL_PARS}
+      void main() {
+        vec3 viewDir = normalize(cameraPosition - vWPos);
+        float fres = pow(1.0 - abs(dot(normalize(vWNorm), viewDir)), 3.2);
+        vec3 skyGlass = mix(vec3(0.18, 0.24, 0.30), uFogColor * 0.74, clamp(fres * 0.78 + 0.14, 0.0, 0.80));
+        float duskGlow = (smoothstep(0.05, 0.55, uNightFactor) * 0.62 + 0.04) * (1.0 - uInsideBuilding * 0.92);
+        vec3 warmHearth = vec3(1.45, 0.90, 0.40) * mix(0.68, 1.15, 1.0 - vUv.y);
+        vec3 col = mix(skyGlass, warmHearth, duskGlow * (0.35 + 0.65 * fres));
+        col = applyIcelandAtmo(col, vWPos);
+        float alpha = mix(mix(0.14, 0.44, fres), mix(0.07, 0.28, fres), uInsideBuilding);
+        gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
@@ -797,73 +912,164 @@ export function createLandmarkSystem(texLib, scene) {
     return col;
   }
 
+  /**
+   * Partition a 2D wall rectangle (u in [uMin, uMax], y in [yMin, yMax]) around rectangular holes
+   * [{ u, y, w, h }] and invoke emitRect(u0, u1, y0, y1) for each solid sub-panel.
+   */
+  function partitionWallRect(uMin, uMax, yMin, yMax, holes, emitRect) {
+    const eps = 0.004;
+    const uCoords = [uMin, uMax];
+    const activeHoles = [];
+    for (const hole of holes) {
+      const hu0 = Math.max(uMin, hole.u - hole.w * 0.5);
+      const hu1 = Math.min(uMax, hole.u + hole.w * 0.5);
+      const hy0 = Math.max(yMin, hole.y - hole.h * 0.5);
+      const hy1 = Math.min(yMax, hole.y + hole.h * 0.5);
+      if (hu1 - hu0 > eps && hy1 - hy0 > eps) {
+        uCoords.push(hu0, hu1);
+        activeHoles.push({ u0: hu0, u1: hu1, y0: hy0, y1: hy1 });
+      }
+    }
+    uCoords.sort((a, b) => a - b);
+    const uniqueU = [uCoords[0]];
+    for (let i = 1; i < uCoords.length; i++) {
+      if (uCoords[i] - uniqueU[uniqueU.length - 1] > eps) uniqueU.push(uCoords[i]);
+    }
+    for (let ui = 0; ui < uniqueU.length - 1; ui++) {
+      const u0 = uniqueU[ui];
+      const u1 = uniqueU[ui + 1];
+      if (u1 - u0 <= eps) continue;
+      const uMid = (u0 + u1) * 0.5;
+      const stripHoles = activeHoles
+        .filter((h) => uMid > h.u0 && uMid < h.u1)
+        .sort((a, b) => a.y0 - b.y0);
+      let curY = yMin;
+      for (const h of stripHoles) {
+        if (h.y0 - curY > eps) emitRect(u0, u1, curY, h.y0);
+        if (h.y1 > curY) curY = h.y1;
+      }
+      if (yMax - curY > eps) emitRect(u0, u1, curY, yMax);
+    }
+  }
+
   function addHollowWallShell(grp, colliders, spec, opts) {
     const {
       w, h, len, wt, baseY = 0.95,
       doorX = 0, doorW = 1.4, doorH = 2.2,
       sc = 1.0, sideMat, frontMat, backMat,
-      doorState, sideColPad = 0
+      doorState, sideColPad = 0,
+      windows = [],
+      windowRevealMat = trimWhiteMat
     } = opts;
     const fMat = frontMat || sideMat;
     const bMat = backMat || sideMat;
 
-    // Left & right structural walls
-    for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(wt, h, len), sideMat);
-      wall.position.set(side * (w * 0.5 - wt * 0.5), baseY + h * 0.5, 0);
-      wall.castShadow = true;
-      wall.receiveShadow = true;
-      grp.add(wall);
-      addBoxCollider(colliders, spec, side * (w * 0.5 - wt * 0.5), 0, wt * 0.5 + sideColPad, len * 0.5, sc);
-    }
+    const toWinHoles = (face) => windows
+      .filter((win) => win.face === face && (win.y - win.h * 0.5) < baseY + h - 0.05)
+      .map((win) => ({
+        u: (face === 'left' || face === 'right') ? win.z : win.x,
+        y: win.y,
+        w: Math.max(0.1, win.w - 0.04),
+        h: Math.max(0.1, win.h - 0.04)
+      }));
 
-    // Back wall
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(w - wt * 2, h, wt), bMat);
-    backWall.position.set(0, baseY + h * 0.5, -(len * 0.5 - wt * 0.5));
-    backWall.castShadow = true;
-    backWall.receiveShadow = true;
-    grp.add(backWall);
+    const emitWallAlongZ = (xPos, mat, holes) => {
+      partitionWallRect(-len * 0.5, len * 0.5, baseY, baseY + h, holes, (z0, z1, y0, y1) => {
+        const segL = z1 - z0;
+        const segH = y1 - y0;
+        const geo = scaleBoxUVsWorld(new THREE.BoxGeometry(wt, segH, segL), wt, segH, segL, 2.6);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(xPos, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        grp.add(mesh);
+      });
+    };
+
+    const emitWallAlongX = (zPos, mat, holes) => {
+      const innerLeft = -w * 0.5 + wt;
+      const innerRight = w * 0.5 - wt;
+      partitionWallRect(innerLeft, innerRight, baseY, baseY + h, holes, (x0, x1, y0, y1) => {
+        const segW = x1 - x0;
+        const segH = y1 - y0;
+        const geo = scaleBoxUVsWorld(new THREE.BoxGeometry(segW, segH, wt), segW, segH, wt, 2.6);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, zPos);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        grp.add(mesh);
+      });
+    };
+
+    // Left & right structural walls (with window cutouts)
+    emitWallAlongZ(-(w * 0.5 - wt * 0.5), sideMat, toWinHoles('left'));
+    addBoxCollider(colliders, spec, -(w * 0.5 - wt * 0.5), 0, wt * 0.5 + sideColPad, len * 0.5, sc);
+    emitWallAlongZ(w * 0.5 - wt * 0.5, sideMat, toWinHoles('right'));
+    addBoxCollider(colliders, spec, w * 0.5 - wt * 0.5, 0, wt * 0.5 + sideColPad, len * 0.5, sc);
+
+    // Back wall (with window cutouts)
+    emitWallAlongX(-(len * 0.5 - wt * 0.5), bMat, toWinHoles('back'));
     addBoxCollider(colliders, spec, 0, -(len * 0.5 - wt * 0.5), (w - wt * 2) * 0.5, wt * 0.5, sc);
 
-    // Front wall split around doorway opening
+    // Front wall split around doorway opening + front windows
     const frontZ = len * 0.5 - wt * 0.5;
     const innerLeft = -w * 0.5 + wt;
     const innerRight = w * 0.5 - wt;
     const doorLeft = doorX - doorW * 0.5;
     const doorRight = doorX + doorW * 0.5;
+    const frontHoles = [
+      { u: doorX, y: baseY + doorH * 0.5, w: doorW, h: doorH },
+      ...toWinHoles('front')
+    ];
+    emitWallAlongX(frontZ, fMat, frontHoles);
 
     const lw = doorLeft - innerLeft;
     if (lw > 0.05) {
-      const fLeft = new THREE.Mesh(new THREE.BoxGeometry(lw, h, wt), fMat);
-      fLeft.position.set(innerLeft + lw * 0.5, baseY + h * 0.5, frontZ);
-      fLeft.castShadow = true;
-      fLeft.receiveShadow = true;
-      grp.add(fLeft);
       addBoxCollider(colliders, spec, innerLeft + lw * 0.5, frontZ, lw * 0.5, wt * 0.5, sc);
     }
-
     const rw = innerRight - doorRight;
     if (rw > 0.05) {
-      const fRight = new THREE.Mesh(new THREE.BoxGeometry(rw, h, wt), fMat);
-      fRight.position.set(doorRight + rw * 0.5, baseY + h * 0.5, frontZ);
-      fRight.castShadow = true;
-      fRight.receiveShadow = true;
-      grp.add(fRight);
       addBoxCollider(colliders, spec, doorRight + rw * 0.5, frontZ, rw * 0.5, wt * 0.5, sc);
     }
-
-    const lintelH = Math.max(0.18, h - doorH);
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.04, lintelH, wt), fMat);
-    lintel.position.set(doorX, baseY + doorH + lintelH * 0.5, frontZ);
-    lintel.castShadow = true;
-    lintel.receiveShadow = true;
-    grp.add(lintel);
 
     if (doorState) {
       addBoxCollider(colliders, spec, doorX, frontZ, doorW * 0.5, wt * 0.5, sc, {
         doorRef: doorState,
         isDoor: true
       });
+    }
+
+    // Solid window reveal/jamb sleeves bridging outer & inner wall surfaces cleanly
+    const jambT = 0.045;
+    const sleeveD = wt + 0.02;
+    for (const win of windows) {
+      if ((win.y - win.h * 0.5) >= baseY + h - 0.05) continue;
+      const hw = Math.max(0.1, win.w - 0.04);
+      const hh = Math.max(0.1, win.h - 0.04);
+      const rGrp = new THREE.Group();
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(hw, jambT, sleeveD), windowRevealMat);
+      topBar.position.y = hh * 0.5 - jambT * 0.5;
+      rGrp.add(topBar);
+      const botBar = new THREE.Mesh(new THREE.BoxGeometry(hw, jambT, sleeveD), windowRevealMat);
+      botBar.position.y = -hh * 0.5 + jambT * 0.5;
+      rGrp.add(botBar);
+      for (const sx of [-1, 1]) {
+        const sideBar = new THREE.Mesh(new THREE.BoxGeometry(jambT, hh, sleeveD), windowRevealMat);
+        sideBar.position.x = sx * (hw * 0.5 - jambT * 0.5);
+        rGrp.add(sideBar);
+      }
+      if (win.face === 'left') {
+        rGrp.position.set(-(w * 0.5 - wt * 0.5), win.y, win.z);
+        rGrp.rotation.y = Math.PI * 0.5;
+      } else if (win.face === 'right') {
+        rGrp.position.set(w * 0.5 - wt * 0.5, win.y, win.z);
+        rGrp.rotation.y = -Math.PI * 0.5;
+      } else if (win.face === 'front') {
+        rGrp.position.set(win.x, win.y, len * 0.5 - wt * 0.5);
+      } else if (win.face === 'back') {
+        rGrp.position.set(win.x, win.y, -(len * 0.5 - wt * 0.5));
+      }
+      grp.add(rGrp);
     }
   }
 
@@ -912,12 +1118,18 @@ export function createLandmarkSystem(texLib, scene) {
     plinth.receiveShadow = true;
     grp.add(plinth);
 
-    // Hollow tarred-timber nave with openable doorway
+    // Hollow tarred-timber nave with openable doorway & real window openings
+    const churchWinSpecs = [];
+    for (const wz of [-3.8, 0.0, 3.8]) {
+      churchWinSpecs.push({ face: 'left', z: wz, y: baseY + 2.25, w: 0.96, h: 1.72 });
+      churchWinSpecs.push({ face: 'right', z: wz, y: baseY + 2.25, w: 0.96, h: 1.72 });
+    }
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX: 0, doorW, doorH, sc,
       sideMat: tarredChurchMat,
-      doorState
+      doorState,
+      windows: churchWinSpecs
     });
 
     // Front & rear gable end triangles
@@ -984,11 +1196,11 @@ export function createLandmarkSystem(texLib, scene) {
     towerTrim.position.set(0, baseY + h + 4.42, towerZ);
     grp.add(towerTrim);
 
-    const belfryFront = createNordicWindow(0.66, 0.88, trimWhiteMat, windowGlassMat, 2);
+    const belfryFront = createNordicWindow(0.66, 0.88, trimWhiteMat, opaqueWindowGlassMat, 2);
     belfryFront.position.set(0, baseY + h + 3.55, towerZ + 1.07);
     grp.add(belfryFront);
     for (const side of [-1, 1]) {
-      const belfrySide = createNordicWindow(0.64, 0.88, trimWhiteMat, windowGlassMat, 2);
+      const belfrySide = createNordicWindow(0.64, 0.88, trimWhiteMat, opaqueWindowGlassMat, 2);
       belfrySide.position.set(side * 1.07, baseY + h + 3.55, towerZ);
       belfrySide.rotation.y = side * Math.PI * 0.5;
       grp.add(belfrySide);
@@ -1058,7 +1270,7 @@ export function createLandmarkSystem(texLib, scene) {
       const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, 0.24), darkSteelMat);
       bracket.position.set(sx, baseY + 2.15, frontZ + 0.10);
       grp.add(bracket);
-      const lanternGlass = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.28, 0.20), windowGlassMat);
+      const lanternGlass = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.28, 0.20), opaqueWindowGlassMat);
       lanternGlass.position.set(sx, baseY + 1.98, frontZ + 0.18);
       grp.add(lanternGlass);
       const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.12, 4), darkSteelMat);
@@ -1077,7 +1289,7 @@ export function createLandmarkSystem(texLib, scene) {
     grp.add(stepUpper);
 
     // Small gable window above front door
-    const gableWin = createNordicWindow(0.82, 1.04, trimWhiteMat, windowGlassMat, 2);
+    const gableWin = createNordicWindow(0.82, 1.04, trimWhiteMat, opaqueWindowGlassMat, 2);
     gableWin.position.set(0, baseY + h + 1.25, frontZ + 0.05);
     grp.add(gableWin);
 
@@ -1153,7 +1365,7 @@ export function createLandmarkSystem(texLib, scene) {
     stoneFloor.receiveShadow = true;
     grp.add(stoneFloor);
 
-    // Hollow dry-stone side & back walls + tarred-timber front wall with doorway opening
+    // Hollow dry-stone side & back walls + tarred-timber front wall with doorway & window openings
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX, doorW, doorH, sc,
@@ -1161,7 +1373,11 @@ export function createLandmarkSystem(texLib, scene) {
       backMat: tarredChurchMat,
       frontMat: tarredChurchMat,
       doorState,
-      sideColPad: 0.35
+      sideColPad: 0.35,
+      windows: [
+        { face: 'front', x: 1.35, y: baseY + 1.35, w: 1.05, h: 1.08 },
+        { face: 'back', x: 0.0, y: baseY + 1.32, w: 0.95, h: 1.02 }
+      ]
     });
 
     const gGeo = createGableEndGeo(w - 0.24, roofH);
@@ -1244,7 +1460,7 @@ export function createLandmarkSystem(texLib, scene) {
     winF.position.set(1.35, baseY + 1.35, frontZ + 0.04);
     grp.add(winF);
 
-    const winAttic = createNordicWindow(0.72, 0.78, trimWhiteMat, windowGlassMat, 2);
+    const winAttic = createNordicWindow(0.72, 0.78, trimWhiteMat, opaqueWindowGlassMat, 2);
     winAttic.position.set(0.0, baseY + h + 1.15, frontZ + 0.05);
     grp.add(winAttic);
 
@@ -1314,12 +1530,16 @@ export function createLandmarkSystem(texLib, scene) {
     base.receiveShadow = true;
     grp.add(base);
 
-    // Hollow bleached silver-grey vertical board timber walls
+    // Hollow bleached silver-grey vertical board timber walls with window openings
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX: 0, doorW, doorH, sc,
       sideMat: weatheredBarnMat,
-      doorState
+      doorState,
+      windows: [
+        { face: 'right', z: -2.2, y: baseY + 1.65, w: 0.84, h: 0.88 },
+        { face: 'right', z: 2.2, y: baseY + 1.65, w: 0.84, h: 0.88 }
+      ]
     });
 
     // Exposed dark-timber corner posts & mid-wall structural posts
@@ -1455,13 +1675,24 @@ export function createLandmarkSystem(texLib, scene) {
     plinth.receiveShadow = true;
     grp.add(plinth);
 
+    const nordicWinSpecs = [
+      { face: 'front', x: -1.9, y: baseY + 1.35, w: 0.88, h: 1.05 },
+      { face: 'front', x: 1.9, y: baseY + 1.35, w: 0.88, h: 1.05 }
+    ];
+    for (const wz of [-2.4, 0.0, 2.4]) {
+      nordicWinSpecs.push({ face: 'left', z: wz, y: baseY + 1.35, w: 0.88, h: 1.05 });
+      nordicWinSpecs.push({ face: 'right', z: wz, y: baseY + 1.35, w: 0.88, h: 1.05 });
+      nordicWinSpecs.push({ face: 'left', z: wz, y: baseY + 3.15, w: 0.82, h: 0.92 });
+      nordicWinSpecs.push({ face: 'right', z: wz, y: baseY + 3.15, w: 0.82, h: 0.92 });
+    }
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX, doorW, doorH, sc,
       sideMat: wallMat,
       backMat: wallMat,
       frontMat: wallMat,
-      doorState
+      doorState,
+      windows: nordicWinSpecs
     });
 
     const roofY = baseY + h;
@@ -1551,7 +1782,7 @@ export function createLandmarkSystem(texLib, scene) {
       fw.position.set(fx, baseY + 1.35, len * 0.5 + 0.05);
       grp.add(fw);
     }
-    const gableWin = createNordicWindow(0.86, 0.95, trimWhiteMat, windowGlassMat, 2);
+    const gableWin = createNordicWindow(0.86, 0.95, trimWhiteMat, opaqueWindowGlassMat, 2);
     gableWin.position.set(0, roofY + 1.05, len * 0.5 + 0.05);
     grp.add(gableWin);
 
@@ -1893,13 +2124,26 @@ export function createLandmarkSystem(texLib, scene) {
     plinth.receiveShadow = true;
     grp.add(plinth);
 
+    const manorWinSpecs = [
+      { face: 'front', x: -3.4, y: baseY + 1.55, w: 1.05, h: 1.35 },
+      { face: 'front', x: 3.4, y: baseY + 1.55, w: 1.05, h: 1.35 },
+      { face: 'front', x: -3.4, y: baseY + 3.95, w: 0.98, h: 1.15 },
+      { face: 'front', x: 0.0, y: baseY + 4.05, w: 1.05, h: 1.15 },
+      { face: 'front', x: 3.4, y: baseY + 3.95, w: 0.98, h: 1.15 }
+    ];
+    for (const wz of [-4.2, -1.4, 1.4, 4.2]) {
+      manorWinSpecs.push({ face: 'left', z: wz, y: baseY + 1.55, w: 0.95, h: 1.35 });
+      manorWinSpecs.push({ face: 'left', z: wz, y: baseY + 3.95, w: 0.90, h: 1.15 });
+      manorWinSpecs.push({ face: 'right', z: wz, y: baseY + 3.95, w: 0.90, h: 1.15 });
+    }
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX, doorW, doorH, sc,
       sideMat: wallMat,
       backMat: wallMat,
       frontMat: wallMat,
-      doorState
+      doorState,
+      windows: manorWinSpecs
     });
 
     // Main Gable Ends & Steep Roof + Dormers
@@ -1940,7 +2184,7 @@ export function createLandmarkSystem(texLib, scene) {
         dRoof.position.set(side * (w * 0.28), baseY + h + roofH * 0.45 + 0.67, dz);
         dRoof.rotation.y = side * Math.PI * 0.5;
         grp.add(dRoof);
-        const dWin = createNordicWindow(0.82, 0.88, trimWhiteMat, windowGlassMat, 2);
+        const dWin = createNordicWindow(0.82, 0.88, trimWhiteMat, opaqueWindowGlassMat, 2);
         dWin.position.set(side * (w * 0.28 + 0.90), baseY + h + roofH * 0.45, dz);
         dWin.rotation.y = side * Math.PI * 0.5;
         grp.add(dWin);
@@ -1977,7 +2221,7 @@ export function createLandmarkSystem(texLib, scene) {
     wingRoof.castShadow = true;
     grp.add(wingRoof);
     for (const wz of [-1.4, 0.2, 1.8]) {
-      const cw = createNordicWindow(1.15, 1.75, trimWhiteMat, windowGlassMat, 3);
+      const cw = createNordicWindow(1.15, 1.75, trimWhiteMat, opaqueWindowGlassMat, 3);
       cw.position.set(w * 0.5 + wingW - 0.08, baseY + 1.65, wz);
       cw.rotation.y = Math.PI * 0.5;
       grp.add(cw);
@@ -2151,21 +2395,36 @@ export function createLandmarkSystem(texLib, scene) {
     frontSteps.receiveShadow = true;
     grp.add(frontSteps);
 
-    // Hollow Great Hall Shell
+    // Hollow Great Hall Shell with real window openings
+    const mansionWinSpecs = [
+      { face: 'front', x: 0, y: baseY + 4.55, w: 1.25, h: 1.25 }
+    ];
+    for (const wz of [-3.6, 0.0, 3.6]) {
+      mansionWinSpecs.push({ face: 'left', z: wz, y: baseY + 1.55, w: 1.05, h: 1.38 });
+      mansionWinSpecs.push({ face: 'left', z: wz, y: baseY + 4.35, w: 0.98, h: 1.20 });
+      mansionWinSpecs.push({ face: 'right', z: wz, y: baseY + 1.55, w: 1.05, h: 1.38 });
+      mansionWinSpecs.push({ face: 'right', z: wz, y: baseY + 4.35, w: 0.98, h: 1.20 });
+    }
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX, doorW, doorH, sc,
       sideMat: wallMat,
       backMat: wallMat,
       frontMat: wallMat,
-      doorState
+      doorState,
+      windows: mansionWinSpecs
     });
 
-    // Ashlar stone lower-story exterior cladding bands + crisp white belt molding
+    // Ashlar stone lower-story exterior cladding bands (partitioned around lower windows!) + crisp white belt molding
+    const lowerStoneHoles = [-3.6, 0.0, 3.6].map((wz) => ({ u: wz, y: baseY + 1.55, w: 1.01, h: 1.34 }));
     for (const side of [-1, 1]) {
-      const sideStone = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(0.10, 2.85, len + 0.10), 0.10, 2.85, len + 0.10, 2.4), ashlarStoneMat);
-      sideStone.position.set(side * (w * 0.5 + 0.03), baseY + 1.42, 0);
-      grp.add(sideStone);
+      partitionWallRect(-(len + 0.10) * 0.5, (len + 0.10) * 0.5, baseY, baseY + 2.85, lowerStoneHoles, (z0, z1, y0, y1) => {
+        const segL = z1 - z0;
+        const segH = y1 - y0;
+        const sideStone = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(0.10, segH, segL), 0.10, segH, segL, 2.4), ashlarStoneMat);
+        sideStone.position.set(side * (w * 0.5 + 0.03), (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+        grp.add(sideStone);
+      });
       const belt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, len + 0.24), trimWhiteMat);
       belt.position.set(side * (w * 0.5 + 0.04), baseY + 2.90, 0);
       grp.add(belt);
@@ -2239,7 +2498,7 @@ export function createLandmarkSystem(texLib, scene) {
 
       // Front wing multi-pane windows + wing tip collider
       for (const wy of [1.55, 4.25]) {
-        const fw = createNordicWindow(1.15, 1.35, trimWhiteMat, windowGlassMat, 2);
+        const fw = createNordicWindow(1.15, 1.35, trimWhiteMat, opaqueWindowGlassMat, 2);
         fw.position.set(px, baseY + wy, 0.2 + wingLen * 0.5 + 0.08);
         grp.add(fw);
       }
@@ -2274,7 +2533,7 @@ export function createLandmarkSystem(texLib, scene) {
     cupFinial.position.set(0, cupY + 4.35, 0);
     grp.add(cupFinial);
     for (const side of [-1, 1]) {
-      const cw = createNordicWindow(0.86, 0.96, trimWhiteMat, windowGlassMat, 2);
+      const cw = createNordicWindow(0.86, 0.96, trimWhiteMat, opaqueWindowGlassMat, 2);
       cw.position.set(side * 1.27, cupY + 1.05, 0);
       cw.rotation.y = side * Math.PI * 0.5;
       grp.add(cw);
@@ -2542,14 +2801,32 @@ export function createLandmarkSystem(texLib, scene) {
       addBoxCollider(colliders, spec, bx, 16.8, 0.52, 0.52, sc);
     }
 
-    // 2. Massive Central Fortress Keep Shell (24m x 12.5m x 24m) + Pitched Slate Roof
+    // 2. Massive Central Fortress Keep Shell (24m x 12.5m x 24m) with Gothic Lancet Window Openings + Pitched Slate Roof
+    const castleWinSpecs = [];
+    for (const fx of [-6.8, -3.6, 3.6, 6.8]) {
+      castleWinSpecs.push({ face: 'front', x: fx, y: baseY + 7.6, w: 0.88, h: 2.15 });
+    }
+    for (const fx of [-6.8, 6.8]) {
+      castleWinSpecs.push({ face: 'front', x: fx, y: baseY + 2.8, w: 0.88, h: 2.15 });
+    }
+    for (const bx of [-6.8, 0, 6.8]) {
+      castleWinSpecs.push({ face: 'back', x: bx, y: baseY + 8.0, w: 0.88, h: 2.15 });
+    }
+    for (const wz of [-7.2, -2.4, 2.4, 7.2]) {
+      castleWinSpecs.push({ face: 'left', z: wz, y: baseY + 2.8, w: 0.88, h: 2.15 });
+      castleWinSpecs.push({ face: 'left', z: wz, y: baseY + 7.6, w: 0.84, h: 2.10 });
+      castleWinSpecs.push({ face: 'right', z: wz, y: baseY + 2.8, w: 0.88, h: 2.15 });
+      castleWinSpecs.push({ face: 'right', z: wz, y: baseY + 7.6, w: 0.84, h: 2.10 });
+    }
     addHollowWallShell(grp, colliders, spec, {
       w, h, len, wt, baseY,
       doorX, doorW, doorH, sc,
       sideMat: ashlarStoneMat,
       backMat: ashlarStoneMat,
       frontMat: ashlarStoneMat,
-      doorState
+      doorState,
+      windows: castleWinSpecs,
+      windowRevealMat: darkSteelMat
     });
 
     const keepRoof = createThickPitchedRoof(w - 1.6, len - 1.6, roofH, roofMossTinMat, darkSteelMat, 0.25, 0.28);
@@ -2771,7 +3048,7 @@ export function createLandmarkSystem(texLib, scene) {
       grp.add(cap);
     }
 
-    const waterDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.02, 0.06, 12), windowGlassMat);
+    const waterDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.02, 0.06, 12), opaqueWindowGlassMat);
     waterDisc.position.y = 0.58;
     grp.add(waterDisc);
 
@@ -3140,7 +3417,7 @@ export function createLandmarkSystem(texLib, scene) {
       pole.position.y = 1.55;
       pole.castShadow = true;
       post.add(pole);
-      const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.28, 0.20), windowGlassMat);
+      const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.28, 0.20), opaqueWindowGlassMat);
       lantern.position.y = 3.18;
       post.add(lantern);
       const cap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.16, 4), darkSteelMat);
@@ -3373,24 +3650,110 @@ export function createLandmarkSystem(texLib, scene) {
       grp.add(bCap);
     }
 
-    // 3. Elliptical Geodesic Composite Dome Shell (thetaStart avoids pole-pinch; tiled modular UVs!)
+    // Precompute 4 Armored Viewport Louver Pod frames so dome triangles around each aperture are cleanly cut out
+    const vpTheta = 1.28;
+    const vpSin = Math.sin(vpTheta);
+    const vpCos = Math.cos(vpTheta);
+    // Delete only triangles with ALL 3 vertices inside delHalf so no deleted edge can ever stick outside the bezel (1.92 x 0.92),
+    // and push any kept vertices inside rimHalf out to rimHalf so zero triangles encroach on the clear glass (1.16 x 0.52).
+    const vpDelHalfW = 1.66;
+    const vpDelHalfH = 0.78;
+    const vpRimHalfW = 1.24;
+    const vpRimHalfH = 0.56;
+    const vpPods = [];
+    for (const alpha of [-1.39, 1.39, -2.13, 2.13]) {
+      const vx = domeRx * vpSin * Math.sin(alpha);
+      const vy = domeBaseY + domeRy * vpCos;
+      const vz = domeRz * vpSin * Math.cos(alpha);
+      const normVec = new THREE.Vector3(vx / (domeRx * domeRx), (vy - domeBaseY) / (domeRy * domeRy), vz / (domeRz * domeRz)).normalize();
+      const rightVec = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), normVec).normalize();
+      const upVec = new THREE.Vector3().crossVectors(normVec, rightVec).normalize();
+      vpPods.push({ vx, vy, vz, normVec, rightVec, upVec });
+    }
+
+    // 3. Elliptical Geodesic Composite Dome Shell (128x48 grid + watertight all-vertex delete & rim snap!)
     const thetaStart = 0.23;
-    const shellGeo = new THREE.SphereGeometry(14.5, 48, 20, 0, Math.PI * 2, thetaStart, Math.PI * 0.52 - thetaStart);
+    const shellGeo = new THREE.SphereGeometry(14.5, 128, 48, 0, Math.PI * 2, thetaStart, Math.PI * 0.52 - thetaStart);
     shellGeo.scale(1.18, 0.44, 0.85);
     scaleGeoUVs(shellGeo, 14.0, 4.0);
     if (shellGeo.index) {
       const sPos = shellGeo.attributes.position;
       const oldIdx = shellGeo.index.array;
       const newIdx = [];
+      const vertexInBox = (viIdx, vp, hw, hh) => {
+        const dx = sPos.getX(viIdx) - vp.vx;
+        const dy = (sPos.getY(viIdx) + domeBaseY) - vp.vy;
+        const dz = sPos.getZ(viIdx) - vp.vz;
+        const nDot = dx * vp.normVec.x + dy * vp.normVec.y + dz * vp.normVec.z;
+        if (nDot < -1.2) return false;
+        const rDot = dx * vp.rightVec.x + dy * vp.rightVec.y + dz * vp.rightVec.z;
+        const uDot = dx * vp.upVec.x + dy * vp.upVec.y + dz * vp.upVec.z;
+        return Math.abs(rDot) < hw && Math.abs(uDot) < hh;
+      };
       for (let t = 0; t < oldIdx.length; t += 3) {
         const a = oldIdx[t], b = oldIdx[t + 1], c = oldIdx[t + 2];
         const cx = (sPos.getX(a) + sPos.getX(b) + sPos.getX(c)) / 3;
         const cy = (sPos.getY(a) + sPos.getY(b) + sPos.getY(c)) / 3 + domeBaseY;
         const cz = (sPos.getZ(a) + sPos.getZ(b) + sPos.getZ(c)) / 3;
         if (cz > 7.8 && Math.abs(cx) < 2.85 && cy < floorLocalY + 3.75) continue;
+        let inViewport = false;
+        for (let vi = 0; vi < vpPods.length; vi++) {
+          const vp = vpPods[vi];
+          if (vertexInBox(a, vp, vpDelHalfW, vpDelHalfH)
+            && vertexInBox(b, vp, vpDelHalfW, vpDelHalfH)
+            && vertexInBox(c, vp, vpDelHalfW, vpDelHalfH)) {
+            inViewport = true;
+            break;
+          }
+        }
+        if (inViewport) continue;
         newIdx.push(a, b, c);
       }
       shellGeo.setIndex(newIdx);
+
+      // Push any kept triangle vertex inside the clear glass opening cleanly onto the covered bezel rim
+      const touched = new Uint8Array(sPos.count);
+      for (let i = 0; i < newIdx.length; i++) {
+        const viIdx = newIdx[i];
+        if (touched[viIdx]) continue;
+        touched[viIdx] = 1;
+        let px = sPos.getX(viIdx);
+        let py = sPos.getY(viIdx);
+        let pz = sPos.getZ(viIdx);
+        for (let k = 0; k < vpPods.length; k++) {
+          const vp = vpPods[k];
+          const dx = px - vp.vx;
+          const dy = (py + domeBaseY) - vp.vy;
+          const dz = pz - vp.vz;
+          const nDot = dx * vp.normVec.x + dy * vp.normVec.y + dz * vp.normVec.z;
+          if (nDot < -1.2) continue;
+          const rDot = dx * vp.rightVec.x + dy * vp.rightVec.y + dz * vp.rightVec.z;
+          const uDot = dx * vp.upVec.x + dy * vp.upVec.y + dz * vp.upVec.z;
+          if (Math.abs(rDot) < vpRimHalfW && Math.abs(uDot) < vpRimHalfH) {
+            const rxRatio = Math.abs(rDot) / vpRimHalfW;
+            const uyRatio = Math.abs(uDot) / vpRimHalfH;
+            let dr = 0;
+            let du = 0;
+            if (rxRatio >= uyRatio) {
+              dr = (rDot >= 0 ? vpRimHalfW : -vpRimHalfW) - rDot;
+            } else {
+              du = (uDot >= 0 ? vpRimHalfH : -vpRimHalfH) - uDot;
+            }
+            px += vp.rightVec.x * dr + vp.upVec.x * du;
+            py += vp.rightVec.y * dr + vp.upVec.y * du;
+            pz += vp.rightVec.z * dr + vp.upVec.z * du;
+            const ellR = Math.hypot(px / domeRx, py / domeRy, pz / domeRz);
+            if (ellR > 0.001) {
+              px /= ellR;
+              py /= ellR;
+              pz /= ellR;
+            }
+            sPos.setXYZ(viIdx, px, py, pz);
+            break;
+          }
+        }
+      }
+      sPos.needsUpdate = true;
     }
     const shell = new THREE.Mesh(shellGeo, outpostMat);
     shell.position.y = domeBaseY;
@@ -3484,35 +3847,49 @@ export function createLandmarkSystem(texLib, scene) {
     cupBeacon.position.set(0, cupY + 2.2, 0);
     grp.add(cupBeacon);
 
-    // 6. Exterior Armored Viewport Louver Pods (4 flanks, centered cleanly in bays between arch ribs)
-    const vpTheta = 1.24;
-    const vpSin = Math.sin(vpTheta);
-    const vpCos = Math.cos(vpTheta);
-    for (const alpha of [-1.39, 1.39, -2.13, 2.13]) {
-      const vx = domeRx * vpSin * Math.sin(alpha);
-      const vy = domeBaseY + domeRy * vpCos;
-      const vz = domeRz * vpSin * Math.cos(alpha);
-      const normVec = new THREE.Vector3(vx / (domeRx * domeRx), (vy - domeBaseY) / (domeRy * domeRy), vz / (domeRz * domeRz)).normalize();
-
+    // 6. Exterior & Interior Hollow Armored Viewport Louver Pods (wide bezel covers all rim vertices + clean view!)
+    for (const vp of vpPods) {
       const podGrp = new THREE.Group();
-      podGrp.position.set(vx, vy, vz);
-      podGrp.lookAt(vx + normVec.x, vy + normVec.y, vz + normVec.z);
+      podGrp.position.set(vp.vx, vp.vy, vp.vz);
+      podGrp.lookAt(vp.vx + vp.normVec.x, vp.vy + vp.normVec.y, vp.vz + vp.normVec.z);
 
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.92, 0.55), outpostTrimMat);
-      frame.castShadow = true;
-      podGrp.add(frame);
+      // Wide outer+inner collar frame spanning +-1.92 x +-0.92 & -0.44..+0.12 depth to seal curved innerShell corners
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(3.88, 0.40, 0.56), outpostTrimMat);
+      topBar.position.set(0, 0.72, -0.16);
+      topBar.castShadow = true;
+      podGrp.add(topBar);
 
-      const hood = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.20, 0.78), outpostMat);
-      hood.position.set(0, 0.46, 0.12);
+      const botBar = new THREE.Mesh(new THREE.BoxGeometry(3.88, 0.40, 0.56), outpostTrimMat);
+      botBar.position.set(0, -0.72, -0.16);
+      botBar.castShadow = true;
+      podGrp.add(botBar);
+
+      for (const sx of [-1.54, 1.54]) {
+        const sideBar = new THREE.Mesh(new THREE.BoxGeometry(0.80, 1.06, 0.56), outpostTrimMat);
+        sideBar.position.set(sx, 0.0, -0.16);
+        sideBar.castShadow = true;
+        podGrp.add(sideBar);
+      }
+
+      // Slim vertical architectural mullion divider
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1.06, 0.08), outpostTrimMat);
+      mullion.position.set(0, 0.0, -0.06);
+      podGrp.add(mullion);
+
+      // Exterior armored visor hood
+      const hood = new THREE.Mesh(new THREE.BoxGeometry(3.92, 0.12, 0.30), outpostMat);
+      hood.position.set(0, 0.90, 0.04);
       podGrp.add(hood);
 
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.48, 0.08), windowGlassMat);
-      glass.position.set(0, -0.02, 0.26);
+      // Clear see-through window glass (no shadow casting)
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(2.36, 1.06, 0.03), windowGlassMat);
+      glass.position.set(0, 0.0, -0.06);
       podGrp.add(glass);
 
-      const vpTrim = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.10), cyanSoftMat);
-      vpTrim.position.set(0, -0.32, 0.26);
-      podGrp.add(vpTrim);
+      // Single clean interior cyan sill LED accent flush inside window frame
+      const vpTrimInt = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.04, 0.05), cyanSoftMat);
+      vpTrimInt.position.set(0, -0.52, -0.43);
+      podGrp.add(vpTrimInt);
 
       grp.add(podGrp);
     }
@@ -3758,8 +4135,8 @@ export function createLandmarkSystem(texLib, scene) {
       interiorColliders: [],
       interiorLights: [],
       interiorLightLocal: new THREE.Vector3(0, floorLocalY + 4.8, 0.2),
-      interiorLightColor: 0xb8f2ff,
-      interiorLightBase: 36.0
+      interiorLightColor: 0xa4e2f2,
+      interiorLightBase: 14.5
     });
 
     return grp;
@@ -3868,6 +4245,7 @@ export function createLandmarkSystem(texLib, scene) {
   function batchStaticCellGroup(rawGroup, disposables) {
     rawGroup.updateMatrixWorld(true);
     const mergedGroup = new THREE.Group();
+    const staticGroup = new THREE.Group();
     const buckets = new Map();
     const specialChildren = [];
     const seenSourceGeos = new Set();
@@ -3952,9 +4330,16 @@ export function createLandmarkSystem(texLib, scene) {
       const mesh = new THREE.Mesh(mergedGeo, bucket.mat);
       mesh.castShadow = bucket.castShadow;
       mesh.receiveShadow = bucket.receiveShadow;
-      mergedGroup.add(mesh);
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      staticGroup.add(mesh);
       disposables.push(mergedGeo);
     }
+
+    staticGroup.updateMatrixWorld(true);
+    staticGroup.matrixAutoUpdate = false;
+    staticGroup.matrixWorldAutoUpdate = false;
+    mergedGroup.add(staticGroup);
 
     for (const sg of seenSourceGeos) sg.dispose();
     return mergedGroup;
@@ -3989,60 +4374,76 @@ export function createLandmarkSystem(texLib, scene) {
     floor.receiveShadow = true;
     rawInt.add(floor);
 
-    // 2. Interior wall lining (wainscot + upper wall + dado rail)
-    const addWallBands = (ww, wh, wd, px, pz, skipYMin = 0) => {
-      if (ww <= 0.01 || wd <= 0.01) return;
-      if (wainscotH > skipYMin && wainscotH < wh) {
-        const lh = wainscotH - skipYMin;
+    // 2. Interior wall lining (wainscot + upper wall + dado rail, partitioned cleanly around doorway & windows!)
+    const addWallBandPiece = (ww, wd, px, pz, y0, y1) => {
+      if (ww <= 0.01 || wd <= 0.01 || y1 - y0 <= 0.005) return;
+      const splitY = baseY + wainscotH;
+      if (y0 < splitY - 0.005 && y1 > splitY + 0.005) {
+        const lh = splitY - y0;
         const lGeo = scaleBoxUVsWorld(new THREE.BoxGeometry(ww, lh, wd), ww, lh, wd, 2.0);
         const lMesh = new THREE.Mesh(lGeo, lowerWallMat);
-        lMesh.position.set(px, baseY + skipYMin + lh * 0.5, pz);
+        lMesh.position.set(px, y0 + lh * 0.5, pz);
         lMesh.receiveShadow = true;
         rawInt.add(lMesh);
 
-        const uh = wh - wainscotH;
+        const uh = y1 - splitY;
         const uGeo = scaleBoxUVsWorld(new THREE.BoxGeometry(ww, uh, wd), ww, uh, wd, 2.2);
         const uMesh = new THREE.Mesh(uGeo, upperWallMat);
-        uMesh.position.set(px, baseY + wainscotH + uh * 0.5, pz);
+        uMesh.position.set(px, splitY + uh * 0.5, pz);
         uMesh.receiveShadow = true;
         rawInt.add(uMesh);
 
         const railW = ww > wd ? ww : ww + 0.03;
         const railD = wd > ww ? wd : wd + 0.03;
         const rail = new THREE.Mesh(new THREE.BoxGeometry(railW, 0.07, railD), beamMat);
-        rail.position.set(px, baseY + wainscotH, pz);
+        rail.position.set(px, splitY, pz);
         rawInt.add(rail);
       } else {
-        const mh = wh - skipYMin;
-        const mat = skipYMin >= wainscotH ? upperWallMat : lowerWallMat;
+        const mh = y1 - y0;
+        const mat = y0 >= splitY - 0.005 ? upperWallMat : lowerWallMat;
         const mGeo = scaleBoxUVsWorld(new THREE.BoxGeometry(ww, mh, wd), ww, mh, wd, 2.2);
         const mMesh = new THREE.Mesh(mGeo, mat);
-        mMesh.position.set(px, baseY + skipYMin + mh * 0.5, pz);
+        mMesh.position.set(px, y0 + mh * 0.5, pz);
         mMesh.receiveShadow = true;
         rawInt.add(mMesh);
       }
     };
 
-    // Left, right & back wall linings
-    addWallBands(0.04, h, innerLen - 0.04, -innerW * 0.5 + 0.025, 0);
-    addWallBands(0.04, h, innerLen - 0.04, innerW * 0.5 - 0.025, 0);
-    addWallBands(innerW - 0.08, h, 0.04, 0, -innerLen * 0.5 + 0.025);
+    const toIntWinHoles = (face) => windows
+      .filter((win) => win.face === face && (win.y - win.h * 0.5) < baseY + h - 0.05)
+      .map((win) => ({
+        u: (face === 'left' || face === 'right') ? win.z : win.x,
+        y: win.y,
+        w: Math.max(0.1, win.w - 0.04),
+        h: Math.max(0.1, win.h - 0.04)
+      }));
 
-    // Front wall split around doorway opening
+    // Left & right interior wall linings (with window cutouts)
+    const sideUMin = -(innerLen - 0.04) * 0.5;
+    const sideUMax = (innerLen - 0.04) * 0.5;
+    partitionWallRect(sideUMin, sideUMax, baseY, baseY + h, toIntWinHoles('left'), (z0, z1, y0, y1) => {
+      addWallBandPiece(0.04, z1 - z0, -innerW * 0.5 + 0.025, (z0 + z1) * 0.5, y0, y1);
+    });
+    partitionWallRect(sideUMin, sideUMax, baseY, baseY + h, toIntWinHoles('right'), (z0, z1, y0, y1) => {
+      addWallBandPiece(0.04, z1 - z0, innerW * 0.5 - 0.025, (z0 + z1) * 0.5, y0, y1);
+    });
+
+    // Back interior wall lining (with window cutouts)
+    const fbUMin = -(innerW - 0.08) * 0.5;
+    const fbUMax = (innerW - 0.08) * 0.5;
+    partitionWallRect(fbUMin, fbUMax, baseY, baseY + h, toIntWinHoles('back'), (x0, x1, y0, y1) => {
+      addWallBandPiece(x1 - x0, 0.04, (x0 + x1) * 0.5, -innerLen * 0.5 + 0.025, y0, y1);
+    });
+
+    // Front interior wall lining (split around doorway + front windows)
     const frontZ = innerLen * 0.5 - 0.025;
-    const fLeftEdge = -innerW * 0.5 + 0.04;
-    const fRightEdge = innerW * 0.5 - 0.04;
-    const dLeft = doorX - doorW * 0.5 - 0.02;
-    const dRight = doorX + doorW * 0.5 + 0.02;
-    if (dLeft - fLeftEdge > 0.08) {
-      addWallBands(dLeft - fLeftEdge, h, 0.04, (fLeftEdge + dLeft) * 0.5, frontZ);
-    }
-    if (fRightEdge - dRight > 0.08) {
-      addWallBands(fRightEdge - dRight, h, 0.04, (dRight + fRightEdge) * 0.5, frontZ);
-    }
-    if (h - doorH > 0.10) {
-      addWallBands(doorW + 0.06, h, 0.04, doorX, frontZ, doorH);
-    }
+    const frontIntHoles = [
+      { u: doorX, y: baseY + doorH * 0.5, w: doorW + 0.04, h: doorH },
+      ...toIntWinHoles('front')
+    ];
+    partitionWallRect(fbUMin, fbUMax, baseY, baseY + h, frontIntHoles, (x0, x1, y0, y1) => {
+      addWallBandPiece(x1 - x0, 0.04, (x0 + x1) * 0.5, frontZ, y0, y1);
+    });
 
     // 3. Interior gable end triangles (properly UV-scaled, tucked 4cm below eaves to seal seam)
     const igGeo = scaleGeoUVs(createGableEndGeo(innerW, roofH + 0.06), innerW / 2.2, (roofH + 0.06) / 2.2);
@@ -4070,8 +4471,10 @@ export function createLandmarkSystem(texLib, scene) {
     rawInt.add(ridge);
 
     // 5. Interior multi-pane windows matching exterior openings
+    const intWinTrim = b.kind === 'castle' ? darkSteelMat : trimWhiteMat;
     for (const win of windows) {
-      const wGrp = createNordicWindow(win.w, win.h, trimWhiteMat, windowGlassMat, win.panesY || 2);
+      if ((win.y - win.h * 0.5) >= baseY + h - 0.05) continue;
+      const wGrp = createNordicWindow(win.w, win.h, intWinTrim, windowGlassMat, win.panesY || 2);
       if (win.face === 'left') {
         wGrp.position.set(-innerW * 0.5 + 0.07, win.y, win.z);
         wGrp.rotation.y = Math.PI * 0.5;
@@ -4314,8 +4717,8 @@ export function createLandmarkSystem(texLib, scene) {
     runner.receiveShadow = true;
     rawInt.add(runner);
 
-    // Exposed dark oak ceiling tie-beams & wall pilasters
-    for (let z = -innerLen * 0.4; z <= innerLen * 0.4 + 0.01; z += 2.35) {
+    // Exposed dark oak ceiling tie-beams & wall pilasters positioned cleanly between flank windows (-3.8, 0.0, 3.8)
+    for (const z of [-5.5, -1.9, 1.9, 5.5]) {
       const tieBeam = new THREE.Mesh(scaleBoxUVsWorld(new THREE.BoxGeometry(innerW, 0.16, 0.16), innerW, 0.16, 0.16, 1.8), interiorDarkWoodMat);
       tieBeam.position.set(0, baseY + h - 0.10, z);
       rawInt.add(tieBeam);
@@ -5400,7 +5803,7 @@ export function createLandmarkSystem(texLib, scene) {
     const baseY = 0.90;
 
     // 1. Textured anti-slip diamond-tread steel walkway deck + perimeter curb + airlock guide strips
-    const deckGeo = scaleGeoUVs(new THREE.CircleGeometry(13.3, 32), 8.6, 6.4);
+    const deckGeo = scaleGeoUVs(new THREE.CircleGeometry(13.3, 32), 5.4, 4.0);
     const deck = new THREE.Mesh(deckGeo, outpostFloorMat);
     deck.rotation.x = -Math.PI * 0.5;
     deck.scale.set(1.23, 0.87, 1.0);
@@ -5437,19 +5840,134 @@ export function createLandmarkSystem(texLib, scene) {
     holoMapDisc.position.set(0, baseY + 0.99, 0.2);
     rawInt.add(holoMapDisc);
 
-    const holoRing = new THREE.Mesh(new THREE.TorusGeometry(1.32, 0.04, 6, 28), cyanSoftMat);
+    if (b.consoleHoloCast === undefined) b.consoleHoloCast = true;
+
+    // 2b. Live Dynamic Hologram Rig (keepDynamic = true so batchStaticCellGroup preserves individual spinning/floating units!)
+    const holoDynRoot = new THREE.Group();
+    holoDynRoot.position.set(0, baseY + 1.02, 0.2);
+    holoDynRoot.userData.keepDynamic = true;
+    rawInt.add(holoDynRoot);
+
+    const regHoloGeo = (g) => {
+      if (b.interiorDisposables) b.interiorDisposables.push(g);
+      return g;
+    };
+
+    const holoRing = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(1.32, 0.04, 6, 28)), cyanSoftMat);
     holoRing.rotation.x = Math.PI * 0.5;
-    holoRing.position.set(0, baseY + 1.18, 0.2);
-    rawInt.add(holoRing);
+    holoRing.position.set(0, 0.18, 0);
+    holoDynRoot.add(holoRing);
 
-    const holoRingInner = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.025, 6, 24), amberGlowMat);
+    const holoRingInner = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(0.84, 0.025, 6, 24)), amberGlowMat);
     holoRingInner.rotation.x = Math.PI * 0.5;
-    holoRingInner.position.set(0, baseY + 1.38, 0.2);
-    rawInt.add(holoRingInner);
+    holoRingInner.position.set(0, 0.36, 0);
+    holoDynRoot.add(holoRingInner);
 
-    const holoPeak = new THREE.Mesh(new THREE.ConeGeometry(0.54, 0.52, 6), cyanSoftMat);
-    holoPeak.position.set(0, baseY + 1.32, 0.2);
-    rawInt.add(holoPeak);
+    const holoPeak = new THREE.Mesh(regHoloGeo(new THREE.ConeGeometry(0.54, 0.52, 6)), cyanSoftMat);
+    holoPeak.position.set(0, 0.34, 0);
+    holoPeak.visible = !b.consoleHoloCast;
+    holoDynRoot.add(holoPeak);
+
+    const holoCastGroup = new THREE.Group();
+    holoCastGroup.visible = !!b.consoleHoloCast;
+    holoDynRoot.add(holoCastGroup);
+
+    const holoCone = new THREE.Mesh(regHoloGeo(new THREE.CylinderGeometry(1.56, 0.94, 1.08, 24, 1, true)), holoConeMat);
+    holoCone.position.set(0, 0.54, 0);
+    holoCastGroup.add(holoCone);
+
+    // Left Hologram Pod: Tent (5 Chiral Essence)
+    const tentHoloPod = new THREE.Group();
+    tentHoloPod.position.set(-0.72, 0.42, 0.0);
+    holoCastGroup.add(tentHoloPod);
+
+    const tentHoloRing = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(0.42, 0.022, 6, 24)), holoSolidMat);
+    tentHoloRing.rotation.x = Math.PI * 0.5;
+    tentHoloPod.add(tentHoloRing);
+
+    const tentScanRing = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(0.34, 0.014, 6, 20)), holoAmberMat);
+    tentScanRing.rotation.x = Math.PI * 0.5;
+    tentHoloPod.add(tentScanRing);
+
+    const tentHoloModel = new THREE.Group();
+    const tentPrismGeo = regHoloGeo(new THREE.CylinderGeometry(0.32, 0.38, 0.52, 3, 1));
+    tentPrismGeo.rotateZ(Math.PI * 0.5);
+    tentPrismGeo.rotateY(Math.PI * 0.5);
+    const tentHoloBody = new THREE.Mesh(tentPrismGeo, holoSolidMat);
+    tentHoloBody.scale.set(1.05, 0.88, 1.0);
+    tentHoloBody.position.y = 0.22;
+    tentHoloModel.add(tentHoloBody);
+    const tentHoloWire = new THREE.Mesh(tentPrismGeo, holoWireMat);
+    tentHoloWire.scale.set(1.06, 0.89, 1.01);
+    tentHoloWire.position.y = 0.22;
+    tentHoloModel.add(tentHoloWire);
+    tentHoloPod.add(tentHoloModel);
+
+    const tentPlacard = new THREE.Sprite(tentHoloPlacardMat);
+    tentPlacard.position.set(0, 0.86, 0);
+    tentPlacard.scale.set(0.92, 0.42, 1);
+    tentHoloPod.add(tentPlacard);
+
+    // Right Hologram Pod: Reverse-Trike Bike (10 Chiral Essence)
+    const bikeHoloPod = new THREE.Group();
+    bikeHoloPod.position.set(0.72, 0.42, 0.0);
+    holoCastGroup.add(bikeHoloPod);
+
+    const bikeHoloRing = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(0.46, 0.022, 6, 24)), holoAmberMat);
+    bikeHoloRing.rotation.x = Math.PI * 0.5;
+    bikeHoloPod.add(bikeHoloRing);
+
+    const bikeScanRing = new THREE.Mesh(regHoloGeo(new THREE.TorusGeometry(0.36, 0.014, 6, 20)), holoSolidMat);
+    bikeScanRing.rotation.x = Math.PI * 0.5;
+    bikeHoloPod.add(bikeScanRing);
+
+    const bikeHoloModel = new THREE.Group();
+    const wheelGeo = regHoloGeo(new THREE.TorusGeometry(0.11, 0.032, 6, 16));
+    for (const wz of [-0.26, 0.26]) {
+      const wMesh = new THREE.Mesh(wheelGeo, holoWireMat);
+      wMesh.rotation.y = Math.PI * 0.5;
+      wMesh.position.set(0, 0.14, wz);
+      bikeHoloModel.add(wMesh);
+    }
+    const chassisMesh = new THREE.Mesh(regHoloGeo(new THREE.BoxGeometry(0.14, 0.13, 0.52)), holoSolidMat);
+    chassisMesh.position.set(0, 0.22, 0);
+    bikeHoloModel.add(chassisMesh);
+    const cowlMesh = new THREE.Mesh(regHoloGeo(new THREE.BoxGeometry(0.18, 0.14, 0.22)), holoWireMat);
+    cowlMesh.position.set(0, 0.32, 0.10);
+    cowlMesh.rotation.x = -0.35;
+    bikeHoloModel.add(cowlMesh);
+    const barMesh = new THREE.Mesh(regHoloGeo(new THREE.BoxGeometry(0.32, 0.03, 0.04)), holoAmberMat);
+    barMesh.position.set(0, 0.40, 0.18);
+    bikeHoloModel.add(barMesh);
+    bikeHoloPod.add(bikeHoloModel);
+
+    const bikePlacard = new THREE.Sprite(bikeHoloPlacardMat);
+    bikePlacard.position.set(0, 0.86, 0);
+    bikePlacard.scale.set(0.92, 0.42, 1);
+    bikeHoloPod.add(bikePlacard);
+
+    b.consoleHolo = {
+      dynRoot: holoDynRoot,
+      castGroup: holoCastGroup,
+      peak: holoPeak,
+      ringOuter: holoRing,
+      ringInner: holoRingInner,
+      tentPod: tentHoloPod,
+      tentModel: tentHoloModel,
+      tentRing: tentHoloRing,
+      tentScanRing,
+      tentPlacard,
+      bikePod: bikeHoloPod,
+      bikeModel: bikeHoloModel,
+      bikeRing: bikeHoloRing,
+      bikeScanRing,
+      bikePlacard,
+      tentSel: 0.0,
+      bikeSel: 0.0,
+      tentSpinAngle: 0.0,
+      bikeSpinAngle: 0.4,
+      castProg: b.consoleHoloCast ? 1.0 : 0.0
+    };
 
     // Central overhead ceiling LED light hub & cupola collar
     const hubRing = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.09, 6, 28), cyanSoftMat);
@@ -5457,8 +5975,8 @@ export function createLandmarkSystem(texLib, scene) {
     hubRing.position.set(0, baseY + 5.5, 0.2);
     rawInt.add(hubRing);
 
-    // 4 perimeter wall light sconces
-    for (const [lx, lz, lyaw] of [[-11.2, 4.2, 1.1], [11.2, 4.2, -1.1], [-10.6, -4.6, 2.0], [10.6, -4.6, -2.0]]) {
+    // 4 perimeter wall light sconces mounted flush against solid dome panels between viewports
+    for (const [lx, lz, lyaw] of [[-13.49, 5.57, 1.05], [13.49, 5.57, -1.05], [-9.05, -9.11, 2.52], [9.05, -9.11, -2.52]]) {
       const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.16, 0.18), outpostTrimMat);
       bracket.position.set(lx, baseY + 2.45, lz);
       bracket.rotation.y = lyaw;
@@ -5797,6 +6315,95 @@ export function createLandmarkSystem(texLib, scene) {
             }
           }
         }
+        if (b.consoleHolo) {
+          const ch = b.consoleHolo;
+          const targetCast = b.consoleHoloCast ? 1.0 : 0.0;
+          ch.castProg += (targetCast - ch.castProg) * Math.min(1.0, safeDt * 7.5);
+          if (Math.abs(ch.castProg - targetCast) < 0.005) ch.castProg = targetCast;
+          const cp = ch.castProg;
+          ch.castGroup.visible = cp > 0.01;
+          if (ch.castGroup.visible) {
+            const ease = cp * cp * (3.0 - 2.0 * cp);
+            ch.castGroup.scale.set(0.55 + 0.45 * ease, Math.max(0.05, ease), 0.55 + 0.45 * ease);
+
+            // Smooth selection zoom + accelerated spin on selected hologram unit
+            const targetTentSel = activeConsoleHoloHighlight === 'tent' ? 1.0 : 0.0;
+            const targetBikeSel = activeConsoleHoloHighlight === 'bike' ? 1.0 : 0.0;
+            const selStep = Math.min(1.0, safeDt * 10.0);
+            ch.tentSel += (targetTentSel - ch.tentSel) * selStep;
+            ch.bikeSel += (targetBikeSel - ch.bikeSel) * selStep;
+
+            ch.tentSpinAngle += safeDt * (1.85 + ch.tentSel * 4.35);
+            ch.bikeSpinAngle -= safeDt * (1.75 + ch.bikeSel * 4.35);
+
+            const tentZoom = (1.0 - ch.bikeSel * 0.12) + ch.tentSel * 0.48;
+            const bikeZoom = (1.0 - ch.tentSel * 0.12) + ch.bikeSel * 0.48;
+            ch.tentPod.scale.setScalar(tentZoom);
+            ch.bikePod.scale.setScalar(bikeZoom);
+
+            // Float & spin both projected units continuously
+            const tentFloat = Math.sin(nowT * 2.4) * 0.13;
+            const bikeFloat = Math.sin(nowT * 2.4 + 1.8) * 0.13;
+            ch.tentPod.position.y = 0.42 + tentFloat + ch.tentSel * 0.18;
+            ch.bikePod.position.y = 0.42 + bikeFloat + ch.bikeSel * 0.18;
+
+            ch.tentModel.rotation.set(
+              Math.sin(nowT * 1.7) * 0.06,
+              ch.tentSpinAngle,
+              Math.cos(nowT * 1.9) * 0.05
+            );
+            ch.bikeModel.rotation.set(
+              Math.cos(nowT * 1.6) * 0.05,
+              ch.bikeSpinAngle,
+              Math.sin(nowT * 2.0) * 0.06
+            );
+
+            const tentHL = ch.tentSel > 0.05 ? 1.15 + Math.sin(nowT * 7.0) * 0.06 * ch.tentSel : 1.0;
+            const bikeHL = ch.bikeSel > 0.05 ? 1.15 + Math.sin(nowT * 7.0) * 0.06 * ch.bikeSel : 1.0;
+            ch.tentRing.scale.setScalar(tentHL);
+            ch.bikeRing.scale.setScalar(bikeHL);
+            ch.tentRing.rotation.set(
+              Math.PI * 0.5 + Math.sin(nowT * 1.9) * 0.16,
+              Math.cos(nowT * 1.5) * 0.16,
+              ch.tentSpinAngle * 1.1
+            );
+            ch.bikeRing.rotation.set(
+              Math.PI * 0.5 + Math.cos(nowT * 1.8) * 0.16,
+              Math.sin(nowT * 1.4) * 0.16,
+              ch.bikeSpinAngle * 1.1
+            );
+
+            // Sweeping scan rings up/down through each hologram unit
+            const scanU = (nowT * (0.65 + ch.tentSel * 0.55)) % 1.0;
+            const scanV = ((nowT * (0.65 + ch.bikeSel * 0.55)) + 0.5) % 1.0;
+            ch.tentScanRing.position.y = 0.05 + scanU * 0.48;
+            ch.tentScanRing.scale.setScalar(0.75 + Math.sin(scanU * Math.PI) * 0.38);
+            ch.bikeScanRing.position.y = 0.05 + scanV * 0.48;
+            ch.bikeScanRing.scale.setScalar(0.75 + Math.sin(scanV * Math.PI) * 0.38);
+          }
+
+          // Gyroscopic float + spin on the central console pedestal rings (coordinates local to holoDynRoot!)
+          ch.ringOuter.position.y = 0.20 + Math.sin(nowT * 2.0) * 0.07;
+          ch.ringOuter.rotation.set(
+            Math.PI * 0.5 + Math.sin(nowT * 1.25) * 0.16,
+            Math.cos(nowT * 1.05) * 0.16,
+            nowT * 0.9
+          );
+          ch.ringInner.position.y = 0.40 + Math.cos(nowT * 2.3) * 0.08;
+          ch.ringInner.rotation.set(
+            Math.PI * 0.5 - Math.cos(nowT * 1.45) * 0.22,
+            Math.sin(nowT * 1.2) * 0.22,
+            -nowT * 1.4
+          );
+          ch.peak.visible = cp < 0.35;
+          ch.peak.position.y = 0.42 + Math.sin(nowT * 2.6) * 0.13;
+          ch.peak.rotation.set(
+            Math.sin(nowT * 1.8) * 0.14,
+            nowT * 1.85,
+            Math.cos(nowT * 1.5) * 0.14
+          );
+          ch.peak.scale.setScalar(Math.max(0.05, 1.0 - cp * 2.5));
+        }
         const dist = Math.hypot(b.spec.x - centerX, b.spec.z - centerZ);
         if (dist < activeDist) {
           activeDist = dist;
@@ -5817,8 +6424,8 @@ export function createLandmarkSystem(texLib, scene) {
       const isOutpost = activeB.kind === 'outpost';
       const isCastle = activeB.kind === 'castle';
       const isGrand = activeB.kind === 'mansion' || activeB.kind === 'manor';
-      interiorLight.distance = isCastle ? 54 : (isOutpost ? 45 : (isGrand ? 36 : 26));
-      interiorLight.decay = isCastle ? 0.70 : (isOutpost ? 0.75 : (isGrand ? 0.88 : 1.05));
+      interiorLight.distance = isCastle ? 54 : (isOutpost ? 36 : (isGrand ? 36 : 26));
+      interiorLight.decay = isCastle ? 0.70 : (isOutpost ? 0.95 : (isGrand ? 0.88 : 1.05));
       const flicker = isOutpost
         ? (0.98 + 0.02 * Math.sin(nowT * 4.0))
         : (1.0 + 0.08 * Math.sin(nowT * 7.3) + 0.04 * Math.sin(nowT * 13.7));
@@ -5883,7 +6490,10 @@ export function createLandmarkSystem(texLib, scene) {
         if (d <= maxDist) {
           const cw = localToWorldXZ(b, 0.0, 0.2);
           const bw = localToWorldXZ(b, 0.0, 4.5);
+          const tw = localToWorldXZ(b, -0.72, 0.2);
+          const bkw = localToWorldXZ(b, 0.72, 0.2);
           return {
+            building: b,
             worldX: cw.x,
             worldY: b.floorWorldY,
             worldZ: cw.z,
@@ -5891,12 +6501,41 @@ export function createLandmarkSystem(texLib, scene) {
             bayY: b.floorWorldY,
             bayZ: bw.z,
             bayYaw: b.spec.yaw,
+            holoCast: !!b.consoleHoloCast,
+            holoCastProg: b.consoleHolo ? Number(b.consoleHolo.castProg.toFixed(3)) : 0.0,
+            holoAnim: b.consoleHolo ? {
+              tentRotY: Number(b.consoleHolo.tentModel.rotation.y.toFixed(3)),
+              tentFloatY: Number(b.consoleHolo.tentPod.position.y.toFixed(3)),
+              tentScale: Number(b.consoleHolo.tentPod.scale.x.toFixed(3)),
+              bikeRotY: Number(b.consoleHolo.bikeModel.rotation.y.toFixed(3)),
+              bikeFloatY: Number(b.consoleHolo.bikePod.position.y.toFixed(3)),
+              bikeScale: Number(b.consoleHolo.bikePod.scale.x.toFixed(3)),
+              selected: activeConsoleHoloHighlight
+            } : null,
+            tentHoloX: tw.x,
+            tentHoloY: b.floorWorldY + 1.48,
+            tentHoloZ: tw.z,
+            bikeHoloX: bkw.x,
+            bikeHoloY: b.floorWorldY + 1.48,
+            bikeHoloZ: bkw.z,
             label: 'Center Console'
           };
         }
       }
     }
     return null;
+  }
+
+  function castNearestConsoleHologram(x, y, z, maxDist = 4.6) {
+    const info = getNearestOutpostConsole(x, y, z, maxDist);
+    if (!info || !info.building) return null;
+    info.building.consoleHoloCast = true;
+    info.holoCast = true;
+    return info;
+  }
+
+  function setConsoleHoloHighlight(activeType) {
+    activeConsoleHoloHighlight = activeType === 'tent' || activeType === 'bike' ? activeType : null;
   }
 
   const TABLE_SPECS_BY_KIND = {
@@ -6366,12 +7005,16 @@ export function createLandmarkSystem(texLib, scene) {
     return clampedRoom;
   }
 
-  function getCollidersNear(x, z, radius = 8) {
-    const out = [];
+  function getCollidersNear(x, z, radius = 8, outList = null) {
+    const out = outList || [];
+    if (outList) outList.length = 0;
     for (const cell of activeCells.values()) {
       for (const col of cell.colliders) {
         if (col.disabled) continue;
-        if (Math.hypot(col.x - x, col.z - z) < radius + col.r) {
+        const rSum = radius + col.r;
+        const dx = col.x - x;
+        const dz = col.z - z;
+        if (dx * dx + dz * dz < rSum * rSum) {
           out.push(col);
         }
       }
@@ -6413,6 +7056,7 @@ export function createLandmarkSystem(texLib, scene) {
     const dz = z - bestB.spec.z;
     const lx = dx * bestB.cosY - dz * bestB.sinY;
     const lz = dx * bestB.sinY + dz * bestB.cosY;
+    const isOutpost = bestB.kind === 'outpost';
     _shelterTmp.cx = bestB.spec.x;
     _shelterTmp.cz = bestB.spec.z;
     _shelterTmp.roofY = roofY;
@@ -6422,7 +7066,22 @@ export function createLandmarkSystem(texLib, scene) {
     _shelterTmp.halfW = hw;
     _shelterTmp.halfL = hl;
     _shelterTmp.doorOpen = doorOpen;
-    _shelterTmp.inside = Math.abs(lx) < hw && Math.abs(lz) < hl && y < roofY;
+    _shelterTmp.isElliptical = isOutpost;
+    _shelterTmp.indoorMinY = bestB.floorWorldY - 0.25 * bestB.sc;
+    if (isOutpost) {
+      _shelterTmp.indoorHalfW = 16.95;
+      _shelterTmp.indoorHalfL = 12.20;
+      _shelterTmp.indoorWallTopY = bestB.floorWorldY;
+      _shelterTmp.indoorRidgeY = bestB.floorWorldY + 6.32;
+      _shelterTmp.inside = ((lx * lx) / (16.8 * 16.8) + (lz * lz) / (12.1 * 12.1) <= 1.0) && y < roofY;
+    } else {
+      const inset = (bestB.wt || 0.28) * 0.30;
+      _shelterTmp.indoorHalfW = (bestB.w * 0.5 - inset) * bestB.sc;
+      _shelterTmp.indoorHalfL = (bestB.len * 0.5 - inset) * bestB.sc;
+      _shelterTmp.indoorWallTopY = bestB.floorWorldY + bestB.h * bestB.sc;
+      _shelterTmp.indoorRidgeY = bestB.floorWorldY + (bestB.h + (bestB.roofH || 0)) * bestB.sc;
+      _shelterTmp.inside = Math.abs(lx) < hw && Math.abs(lz) < hl && y < roofY;
+    }
     return _shelterTmp;
   }
 
@@ -6509,6 +7168,281 @@ export function createLandmarkSystem(texLib, scene) {
     return false;
   }
 
+  function getDoorOpenForBuilding(b) {
+    return b && b.door ? (b.door.openProgress || 0.0) : 0.0;
+  }
+
+  function isPointInBuildingFootprint(b, x, z, margin = 0.0) {
+    const dx = x - b.spec.x;
+    const dz = z - b.spec.z;
+    const lx = (dx * b.cosY - dz * b.sinY) / b.sc;
+    const lz = (dx * b.sinY + dz * b.cosY) / b.sc;
+    if (b.kind === 'outpost') {
+      const inDome = (lx * lx) / ((16.5 - margin) * (16.5 - margin)) + (lz * lz) / ((11.8 - margin) * (11.8 - margin)) <= 1.0;
+      const inAirlock = Math.abs(lx) < (2.15 - margin * 0.5) && lz >= 8.2 && lz < 14.5;
+      return inDome || inAirlock;
+    }
+    const wt = Math.max(0.28, b.wt || 0.32);
+    const hw = Math.max(0.5, b.w * 0.5 - wt * 0.45 - margin);
+    const hl = Math.max(0.5, b.len * 0.5 - wt * 0.45 - margin);
+    return Math.abs(lx) < hw && Math.abs(lz) < hl;
+  }
+
+  function getBuildingEntryForPoint(x, y, z, maxDist = 36) {
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        if (Math.hypot(b.spec.x - x, b.spec.z - z) > maxDist) continue;
+        if (!isPlayerInsideBuilding(b, x, z, y)) continue;
+        const doorOpen = getDoorOpenForBuilding(b) > 0.65;
+        let dlx = 0.0;
+        let dlz = b.len * 0.5;
+        let alx = 0.0;
+        let alz = b.len * 0.5 + 2.5;
+        if (b.kind === 'outpost') {
+          dlx = 0.0;
+          dlz = 14.5;
+          alx = 0.0;
+          alz = 18.0;
+        } else if (b.kind === 'castle') {
+          dlx = 0.0;
+          dlz = b.len * 0.5;
+          alx = 0.0;
+          alz = b.len * 0.5 + 3.0;
+        } else if (b.kind === 'turf_cottage') {
+          dlx = -1.15;
+          dlz = b.len * 0.5;
+          alx = -1.15;
+          alz = b.len * 0.5 + 2.4;
+        }
+        const dw = localToWorldXZ(b, dlx, dlz);
+        const aw = localToWorldXZ(b, alx, alz);
+        return {
+          building: b,
+          doorOpen,
+          doorX: dw.x,
+          doorZ: dw.z,
+          approachX: aw.x,
+          approachZ: aw.z,
+          floorY: b.floorWorldY,
+          containsPoint: (qx, qz) => isPointInBuildingFootprint(b, qx, qz, 0.2)
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Push a ghost out of solid building walls and CLOSED doors, while allowing passage through OPEN doors.
+   */
+  const _ghostColTmp = [];
+  function resolveGhostCollisions(pos, ghostR = 0.55) {
+    const cols = getCollidersNear(pos.x, pos.z, 3.2, _ghostColTmp);
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (c.isInterior) continue;
+      if (c.doorRef && c.doorRef.openProgress > 0.65) continue;
+      if (c.kind === 'box') {
+        const dx = pos.x - c.x;
+        const dz = pos.z - c.z;
+        const lx = dx * c.cosY - dz * c.sinY;
+        const lz = dx * c.sinY + dz * c.cosY;
+        const cx = clamp(lx, -c.hx, c.hx);
+        const cz = clamp(lz, -c.hz, c.hz);
+        const dlx = lx - cx;
+        const dlz = lz - cz;
+        const dist = Math.hypot(dlx, dlz);
+        let plx = 0;
+        let plz = 0;
+        if (dist > 0.0001 && dist < ghostR) {
+          const push = (ghostR - dist) / dist;
+          plx = dlx * push;
+          plz = dlz * push;
+        } else if (dist <= 0.0001) {
+          const ox = c.hx - Math.abs(lx);
+          const oz = c.hz - Math.abs(lz);
+          if (ox < oz) plx = (lx >= 0 ? 1 : -1) * (ox + ghostR);
+          else plz = (lz >= 0 ? 1 : -1) * (oz + ghostR);
+        }
+        if (plx !== 0 || plz !== 0) {
+          pos.x += plx * c.cosY + plz * c.sinY;
+          pos.z += -plx * c.sinY + plz * c.cosY;
+        }
+      } else {
+        const dx = pos.x - c.x;
+        const dz = pos.z - c.z;
+        const d = Math.hypot(dx, dz);
+        const minR = c.r + ghostR;
+        if (d > 0.001 && d < minR) {
+          const push = (minR - d) / d;
+          pos.x += dx * push;
+          pos.z += dz * push;
+        }
+      }
+    }
+  }
+
+  function raySegHitAABB(ox, oy, oz, rdx, rdy, rdz, xMin, xMax, yMin, yMax, zMin, zMax) {
+    let tMin = -Infinity;
+    let tMax = Infinity;
+    const axes = [
+      [ox, rdx, xMin, xMax],
+      [oy, rdy, yMin, yMax],
+      [oz, rdz, zMin, zMax]
+    ];
+    for (let i = 0; i < 3; i++) {
+      const o = axes[i][0], d = axes[i][1], lo = axes[i][2], hi = axes[i][3];
+      if (Math.abs(d) < 1e-8) {
+        if (o < lo || o > hi) return 2.0;
+      } else {
+        const inv = 1.0 / d;
+        let t1 = (lo - o) * inv;
+        let t2 = (hi - o) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) return 2.0;
+      }
+    }
+    if (tMax <= 0.002 || tMin > 1.0) return 2.0;
+    return Math.max(0.0, tMin);
+  }
+
+  function raySegHitPitchedRoof(ox, oy, oz, rdx, rdy, rdz, halfW, halfLen, roofBaseY, roofH) {
+    if (roofH <= 0.05) return 2.0;
+    let bestT = 2.0;
+    for (const side of [-1, 1]) {
+      const slope = roofH / halfW;
+      const denom = rdy + side * slope * rdx;
+      if (Math.abs(denom) < 1e-6) continue;
+      const t = (roofBaseY + roofH - oy - side * slope * ox) / denom;
+      if (t >= 0.0 && t <= 1.0 && t < bestT) {
+        const hx = ox + rdx * t;
+        const hz = oz + rdz * t;
+        if (hx * side >= -0.05 && Math.abs(hx) <= halfW + 0.25 && Math.abs(hz) <= halfLen + 0.25) {
+          bestT = t;
+        }
+      }
+    }
+    return bestT;
+  }
+
+  /**
+   * Raycast building walls, roofs, and closed doors (open doorways remain passable for plasma shots).
+   */
+  function raycastBuildings(ox, oy, oz, dirX, dirY, dirZ, maxDist) {
+    if (maxDist <= 0.001) return null;
+    const x1 = ox + dirX * maxDist;
+    const y1 = oy + dirY * maxDist;
+    const z1 = oz + dirZ * maxDist;
+    const midX = 0.5 * (ox + x1);
+    const midZ = 0.5 * (oz + z1);
+    const halfSpan = maxDist * 0.5;
+    let bestT = 2.0;
+    let hitBuilding = null;
+
+    for (const cell of activeCells.values()) {
+      for (const b of cell.buildings) {
+        const bRange = (b.kind === 'castle' ? 32.0 : Math.max(b.w, b.len)) * b.sc + 6.0;
+        if (Math.hypot(b.spec.x - midX, b.spec.z - midZ) > halfSpan + bRange) continue;
+
+        const doorOpen = getDoorOpenForBuilding(b) > 0.65;
+        const oDx = ox - b.spec.x;
+        const oDz = oz - b.spec.z;
+        const olx = (oDx * b.cosY - oDz * b.sinY) / b.sc;
+        const olz = (oDx * b.sinY + oDz * b.cosY) / b.sc;
+        const oly = (oy - b.floorWorldY) / b.sc;
+
+        const eDx = x1 - b.spec.x;
+        const eDz = z1 - b.spec.z;
+        const elx = (eDx * b.cosY - eDz * b.sinY) / b.sc;
+        const elz = (eDx * b.sinY + eDz * b.cosY) / b.sc;
+        const ely = (y1 - b.floorWorldY) / b.sc;
+
+        const rdx = elx - olx;
+        const rdy = ely - oly;
+        const rdz = elz - olz;
+        let bBestT = 2.0;
+
+        if (b.kind === 'outpost') {
+          // Outpost elliptical dome shell (subtracting the open front airlock doorway cutout)
+          const rx = 16.9, ry = 6.38, rz = 12.1;
+          const cy = 0.0;
+          const oyC = oly - cy;
+          const a = (rdx * rdx) / (rx * rx) + (rdy * rdy) / (ry * ry) + (rdz * rdz) / (rz * rz);
+          if (a > 1e-8) {
+            const qb = 2.0 * ((olx * rdx) / (rx * rx) + (oyC * rdy) / (ry * ry) + (olz * rdz) / (rz * rz));
+            const qc = (olx * olx) / (rx * rx) + (oyC * oyC) / (ry * ry) + (olz * olz) / (rz * rz) - 1.0;
+            const disc = qb * qb - 4.0 * a * qc;
+            if (disc >= 0) {
+              const sq = Math.sqrt(disc);
+              for (const t of [(-qb - sq) / (2.0 * a), (-qb + sq) / (2.0 * a)]) {
+                if (t >= 0.001 && t <= 1.0 && t < bBestT) {
+                  const hx = olx + rdx * t;
+                  const hy = oly + rdy * t;
+                  const hz = olz + rdz * t;
+                  const inAirlockCutout = hz > 7.6 && Math.abs(hx) < 2.18 && hy >= -0.3 && hy < 3.05;
+                  if (!inAirlockCutout && hy >= -0.3) bBestT = t;
+                }
+              }
+            }
+          }
+          // Airlock side walls + airlock roof
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -3.55, -2.16, -0.4, 3.85, 8.6, 14.8));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, 2.16, 3.55, -0.4, 3.85, 8.6, 14.8));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -3.55, 3.55, 3.0, 3.9, 8.6, 14.8));
+          // Sliding blast gate blocks when closed
+          if (!doorOpen) {
+            bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -2.25, 2.25, -0.4, 3.15, 14.1, 14.85));
+          }
+        } else {
+          const wt = Math.max(0.28, b.wt || 0.34);
+          const hw = b.w * 0.5;
+          const hl = b.len * 0.5;
+          const h = b.h || 3.4;
+          const roofH = b.roofH || 0.0;
+          const doorX = b.kind === 'turf_cottage' ? -1.15 : 0.0;
+          const doorW = b.doorW || 1.6;
+          const doorH = b.doorH || 2.3;
+          const doorL = doorX - doorW * 0.5;
+          const doorR = doorX + doorW * 0.5;
+
+          // Left, Right, Back walls
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -hw, -hw + wt, -0.4, h, -hl, hl));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, hw - wt, hw, -0.4, h, -hl, hl));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -hw, hw, -0.4, h + roofH, -hl, -hl + wt));
+
+          // Front wall split around doorway (left pier, right pier, lintel/gable above door)
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, -hw, doorL, -0.4, h + roofH, hl - wt, hl));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, doorR, hw, -0.4, h + roofH, hl - wt, hl));
+          bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, doorL, doorR, doorH, h + roofH, hl - wt, hl));
+
+          // Door panel itself blocks plasma when closed; open doorway lets plasma pass cleanly
+          if (!doorOpen) {
+            bBestT = Math.min(bBestT, raySegHitAABB(olx, oly, olz, rdx, rdy, rdz, doorL, doorR, -0.4, doorH, hl - wt, hl));
+          }
+
+          // Pitched roof slopes
+          bBestT = Math.min(bBestT, raySegHitPitchedRoof(olx, oly, olz, rdx, rdy, rdz, hw, hl, h, roofH));
+        }
+
+        if (bBestT < bestT && bBestT <= 1.0) {
+          bestT = bBestT;
+          hitBuilding = b;
+        }
+      }
+    }
+
+    if (!hitBuilding || bestT > 1.0) return null;
+    const dist = bestT * maxDist;
+    return {
+      dist,
+      x: ox + dirX * dist,
+      y: oy + dirY * dist,
+      z: oz + dirZ * dist,
+      building: hitBuilding
+    };
+  }
+
   function finishPrewarm() {
     if (prewarmGroup.parent) {
       scene.remove(prewarmGroup);
@@ -6524,11 +7458,16 @@ export function createLandmarkSystem(texLib, scene) {
     getNearbyDoors,
     toggleNearestDoor,
     getNearestOutpostConsole,
+    castNearestConsoleHologram,
+    setConsoleHoloHighlight,
     getNearestTable,
     getNearbyTableActions,
     consumeDish,
     getFloorHeightAt,
     getNearestShelterBox,
+    getBuildingEntryForPoint,
+    resolveGhostCollisions,
+    raycastBuildings,
     pushOutsideBuildings,
     isInsideOrNearBuilding,
     clampCameraPos,

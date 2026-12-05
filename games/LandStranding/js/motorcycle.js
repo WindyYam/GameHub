@@ -1159,6 +1159,16 @@ export function createMotorcycleSystem(scene, audioSys) {
     kickstandPivot.rotation.x = (!state.riding && !state.printing) ? 0.0 : -0.85;
   }
 
+  const consoleChargeLink = {
+    active: false,
+    fromX: 0,
+    fromY: 0,
+    fromZ: 0,
+    toX: 0,
+    toY: 0,
+    toZ: 0
+  };
+
   function clear() {
     state.exists = false;
     state.printing = false;
@@ -1167,9 +1177,9 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.riding = false;
     state.energy = 100.0;
     state.recharging = false;
+    state.baseRecharging = false;
     state.speed = 0;
-    state.energy = 100.0;
-    state.recharging = false;
+    consoleChargeLink.active = false;
     state.vel.set(0, 0, 0);
     root.visible = false;
     fxGroup.visible = false;
@@ -1430,7 +1440,8 @@ export function createMotorcycleSystem(scene, audioSys) {
     state.riding = true;
     state.rollAngle = 0;
     porter.setRiding(true);
-    if (audioSys && audioSys.playOdradekChime) audioSys.playOdradekChime();
+    if (audioSys && audioSys.playBikeMount) audioSys.playBikeMount();
+    else if (audioSys && audioSys.playOdradekChime) audioSys.playOdradekChime();
     return true;
   }
 
@@ -1984,6 +1995,27 @@ export function createMotorcycleSystem(scene, audioSys) {
       }
     }
 
+    // Base Console laser recharge whenever bike is inside Outpost dome/pad & stationary (mounted or parked)
+    const baseCon = (state.exists && !state.printing && (!state.riding || Math.abs(state.speed) < 0.65) && landmarkSystem && landmarkSystem.getNearestOutpostConsole)
+      ? landmarkSystem.getNearestOutpostConsole(state.pos.x, state.pos.y, state.pos.z, 17.5)
+      : null;
+    if (baseCon && state.energy < state.maxEnergy - 0.05) {
+      state.energy = Math.min(state.maxEnergy, state.energy + 14.0 * safeDt);
+      state.recharging = true;
+      state.baseRecharging = true;
+      consoleChargeLink.active = true;
+      consoleChargeLink.fromX = baseCon.worldX;
+      consoleChargeLink.fromY = baseCon.worldY + 1.48;
+      consoleChargeLink.fromZ = baseCon.worldZ;
+      consoleChargeLink.toX = state.pos.x;
+      consoleChargeLink.toY = state.pos.y + 0.68;
+      consoleChargeLink.toZ = state.pos.z;
+    } else {
+      state.baseRecharging = false;
+      consoleChargeLink.active = false;
+      if (state.riding) state.recharging = false;
+    }
+
     applyRootTransform();
     root.updateMatrixWorld(true);
 
@@ -2043,6 +2075,11 @@ export function createMotorcycleSystem(scene, audioSys) {
     dismount,
     teleportWithRider,
     setPrintProgressForDebug,
+    getConsoleChargeLink: () => ({ ...consoleChargeLink }),
+    setEnergyForDebug: (val) => {
+      state.energy = clamp(Number(val) || 0, 0, state.maxEnergy);
+      return state.energy;
+    },
     update
   };
 }

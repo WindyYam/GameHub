@@ -833,20 +833,21 @@ function createOutpostTextures(size = 512) {
       const du = (fxL + rot * fyL) * 0.707;
       const dv = (-fxL + rot * fyL) * 0.707;
       const lugDist = Math.max(Math.abs(du) * 1.1, Math.abs(dv) * 3.1);
-      const lug = fEdge > 0.05 ? clamp((0.36 - lugDist) / 0.09, 0, 1) : 0;
+      const lugRaw = fEdge > 0.05 ? clamp((0.36 - lugDist) / 0.16, 0, 1) : 0;
+      const lug = lugRaw * lugRaw * (3 - 2 * lugRaw);
 
       const fWear = tileFbm(u * 4.0, v * 4.0, 8, 3, 2467);
-      const fHVal = clamp(0.15 + 0.45 * fSeam + lug * 0.36 + (fWear - 0.5) * 0.06, 0, 1);
+      const fHVal = clamp(0.18 + 0.38 * fSeam + lug * 0.12 + (fWear - 0.5) * 0.04, 0, 1);
       floorH[pIdx] = fHVal;
 
       const baseSteel = mix(64, 108, 0.35 + 0.65 * fWear) * mix(0.45, 1.0, fSeam);
-      const lugHighlight = lug * mix(44, 68, fWear);
+      const lugHighlight = lug * mix(28, 46, fWear);
       floorBuf[idx] = clamp(Math.round(baseSteel + lugHighlight - 3), 0, 255);
       floorBuf[idx + 1] = clamp(Math.round(baseSteel + lugHighlight + 2), 0, 255);
       floorBuf[idx + 2] = clamp(Math.round(baseSteel + lugHighlight + 8), 0, 255);
       floorBuf[idx + 3] = 255;
 
-      const fRByte = Math.round(clamp(mix(0.84, 0.58, fSeam) - lug * 0.28, 0.24, 0.92) * 255);
+      const fRByte = Math.round(clamp(mix(0.88, 0.72, fSeam) - lug * 0.08, 0.58, 0.94) * 255);
       floorRough[idx] = fRByte;
       floorRough[idx + 1] = fRByte;
       floorRough[idx + 2] = fRByte;
@@ -1055,9 +1056,9 @@ function createOutpostTextures(size = 512) {
       roughnessMap: makeDataTexture(concRough, size, { srgb: false })
     },
     outpostFloor: {
-      map: makeDataTexture(floorBuf, size, { srgb: true }),
-      normalMap: heightToNormalDataTexture(floorH, size, 3.4),
-      roughnessMap: makeDataTexture(floorRough, size, { srgb: false })
+      map: makeDataTexture(floorBuf, size, { srgb: true, anisotropy: 8 }),
+      normalMap: heightToNormalDataTexture(floorH, size, 1.15),
+      roughnessMap: makeDataTexture(floorRough, size, { srgb: false, anisotropy: 8 })
     },
     outpostDoor: {
       map: makeDataTexture(doorBuf, size, { srgb: true }),

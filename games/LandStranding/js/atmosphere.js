@@ -321,6 +321,9 @@ export const ATMO_UNIFORMS = {
   uNightFactor: { value: 0.0 },
   uIndoorDarkness: { value: 0.0 },
   uInsideBuilding: { value: 0.0 },
+  uIndoorBoxA: { value: new THREE.Vector4(0, 0, 0, 0) }, // cx, minY, cz, active
+  uIndoorBoxB: { value: new THREE.Vector4(1, 0, 1, 1) }, // cosY, sinY, halfW, halfL
+  uIndoorBoxRoof: { value: new THREE.Vector4(1e5, 1e5, 0, 0) }, // wallTopY, ridgeY, isEllipse, unused
   uInsideCave: { value: 0.0 },
   uCaveShelterBounds: { value: new THREE.Vector4(1e9, -1e9, 1e9, -1e9) },
   uAuroraStrength: { value: 0.0 },
@@ -414,6 +417,10 @@ uniform float uCloudDarkness;
 uniform float uRainWetness;
 uniform float uNightFactor;
 uniform float uInsideBuilding;
+uniform float uIndoorDarkness;
+uniform vec4 uIndoorBoxA;
+uniform vec4 uIndoorBoxB;
+uniform vec4 uIndoorBoxRoof;
 uniform float uInsideCave;
 uniform vec4 uCaveShelterBounds; // minX, maxX, minZ, maxZ of active sheltered cave
 uniform float uAuroraStrength;
@@ -706,6 +713,37 @@ float sampleActiveCaveShelter(vec3 worldPos) {
     * step(uCaveShelterBounds.z, worldPos.z) * step(worldPos.z, uCaveShelterBounds.w);
 }
 
+// 1 inside the current building/tent interior volume, 0 everywhere outside in the world
+float sampleActiveBuildingMask(vec3 wp) {
+  if (uIndoorBoxA.w < 0.5) return 0.0;
+  if (wp.y < uIndoorBoxA.y) return 0.0;
+  float dx = wp.x - uIndoorBoxA.x;
+  float dz = wp.z - uIndoorBoxA.z;
+  float lx = dx * uIndoorBoxB.x - dz * uIndoorBoxB.y;
+  float lz = dx * uIndoorBoxB.y + dz * uIndoorBoxB.x;
+  float maskXZ = 0.0;
+  float yFade = smoothstep(uIndoorBoxA.y - 0.10, uIndoorBoxA.y + 0.14, wp.y);
+  if (uIndoorBoxRoof.z > 0.5) {
+    float rx = max(uIndoorBoxB.z, 0.1);
+    float rz = max(uIndoorBoxB.w, 0.1);
+    float ry = max(uIndoorBoxRoof.y - uIndoorBoxRoof.x, 0.1);
+    float dy = max(0.0, wp.y - uIndoorBoxRoof.x);
+    float er = (lx * lx) / (rx * rx) + (lz * lz) / (rz * rz) + (dy * dy) / (ry * ry);
+    maskXZ = 1.0 - smoothstep(0.92, 1.02, er);
+  } else {
+    float edgeDist = min(uIndoorBoxB.z - abs(lx), uIndoorBoxB.w - abs(lz));
+    maskXZ = smoothstep(-0.08, 0.16, edgeDist);
+    float maxY = mix(uIndoorBoxRoof.y, uIndoorBoxRoof.x, clamp(abs(lx) / max(uIndoorBoxB.z, 0.1), 0.0, 1.0));
+    yFade *= (1.0 - smoothstep(maxY - 0.22, maxY + 0.06, wp.y));
+  }
+  return maskXZ * yFade;
+}
+
+float sampleCurrentBuildingIndoor(vec3 wp) {
+  if (uIndoorDarkness <= 0.001) return 0.0;
+  return uIndoorDarkness * sampleActiveBuildingMask(wp);
+}
+
 vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {
   if (uScanStrength <= 0.001 || uScanRadius < 0.0) return vec3(0.0);
   float d = length(worldPos.xz - uScanOrigin.xz);
@@ -721,6 +759,46 @@ vec3 sampleOdradekScan(vec3 worldPos, vec3 worldNorm) {
   return scanCol * intensity;
 }
 `;
+
+/**
+ * Patch a Three.js PBR fragment shader so world directional/ambient/IBL lights
+ * are suppressed ONLY inside the current enclosed building/tent volume while
+ * keeping the entire outside world and local indoor lights untouched.
+ */
+export function injectAtmoIndoorLighting(fragmentShader, worldPosExpr) {
+  let out = fragmentShader;
+  const rawLightsBegin = THREE.ShaderChunk && THREE.ShaderChunk.lights_fragment_begin;
+  const dirCallRe = /getDirectionalLightInfo\s*\(\s*directionalLight\s*,\s*directLight\s*\)\s*;/;
+  if (rawLightsBegin && dirCallRe.test(rawLightsBegin)) {
+    const patchedBegin = rawLightsBegin.replace(
+      dirCallRe,
+      '$&\n\tdirectLight.color *= ( 1.0 - lsLocalIndoorDark );'
+    );
+    out = out.replace(
+      '#include <lights_fragment_begin>',
+      `float lsLocalIndoorDark = sampleCurrentBuildingIndoor(${worldPosExpr});\n${patchedBegin}`
+    );
+  } else {
+    out = out.replace(
+      '#include <lights_fragment_begin>',
+      `float lsLocalIndoorDark = sampleCurrentBuildingIndoor(${worldPosExpr});\n#include <lights_fragment_begin>`
+    );
+  }
+  return out.replace(
+    '#include <lights_fragment_end>',
+    /* glsl */`
+    #include <lights_fragment_end>
+    {
+      float lsShelf = sampleActiveBuildingMask(${worldPosExpr});
+      float tShadow = mix(sampleTerrainShadow(${worldPosExpr}), 1.0, lsShelf);
+      reflectedLight.directDiffuse *= tShadow;
+      reflectedLight.directSpecular *= tShadow;
+      reflectedLight.indirectDiffuse *= (1.0 - lsLocalIndoorDark * 0.94);
+      reflectedLight.indirectSpecular *= (1.0 - lsLocalIndoorDark * 0.92);
+    }
+    `
+  );
+}
 
 /**
  * Inject Icelandic dual-layer aerial perspective, rain darkening/gloss,
@@ -808,43 +886,34 @@ export function enhanceMaterialWithAtmo(mat, { cacheKey, windSway = 0.0, wetness
         `
       );
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        /* glsl */`
-        #include <common>
-        varying vec3 vLsWorldPos;
-        varying vec3 vLsWorldNorm;
-        ${ATMO_GLSL_PARS}
-        `
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        /* glsl */`
-        #include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, max(0.18, roughnessFactor * 0.45), uRainWetness * ${wetnessBoost.toFixed(3)});
-        `
-      )
-      .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */`
-        #include <lights_fragment_end>
-        {
-          float tShadow = mix(sampleTerrainShadow(vLsWorldPos), 1.0, uInsideBuilding);
-          reflectedLight.directDiffuse *= tShadow;
-          reflectedLight.directSpecular *= tShadow;
-        }
-        `
-      )
-      .replace(
-        '#include <tonemapping_fragment>',
-        /* glsl */`
-        gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
-        ${snow === 'plant' ? 'gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);' : (snow ? 'gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vLsWorldPos);' : '')}
-        gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
-        #include <tonemapping_fragment>
-        `
-      );
+    shader.fragmentShader = injectAtmoIndoorLighting(
+      shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */`
+          #include <common>
+          varying vec3 vLsWorldPos;
+          varying vec3 vLsWorldNorm;
+          ${ATMO_GLSL_PARS}
+          `
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          /* glsl */`
+          #include <roughnessmap_fragment>
+          roughnessFactor = mix(roughnessFactor, max(0.18, roughnessFactor * 0.45), uRainWetness * ${wetnessBoost.toFixed(3)});
+          `
+        ),
+      'vLsWorldPos'
+    ).replace(
+      '#include <tonemapping_fragment>',
+      /* glsl */`
+      gl_FragColor.rgb += sampleOdradekScan(vLsWorldPos, normalize(vLsWorldNorm));
+      ${snow === 'plant' ? 'gl_FragColor.rgb = applyPlantSnow(gl_FragColor.rgb, vLsWorldPos);' : (snow ? 'gl_FragColor.rgb = applySnowCover(gl_FragColor.rgb, vLsWorldPos);' : '')}
+      gl_FragColor.rgb = applyIcelandAtmo(gl_FragColor.rgb, vLsWorldPos);
+      #include <tonemapping_fragment>
+      `
+    );
   };
   return mat;
 }
@@ -2084,7 +2153,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
 
     const targetInside = shelter && shelter.inside ? 1.0 : 0.0;
     const targetInsideCave = shelter && shelter.inside && shelter.isCave ? 1.0 : 0.0;
-    const targetEnclosed = shelter && shelter.inside ? (1.0 - clamp(shelter.doorOpen || 0.0, 0.0, 1.0)) : 0.0;
+    const targetEnclosed = shelter && shelter.inside && !shelter.isCave ? (1.0 - clamp(shelter.doorOpen || 0.0, 0.0, 1.0)) : 0.0;
     const inLerp = 1.0 - Math.exp(-8.5 * Math.min(dt || 0.016, 0.05));
     ATMO_UNIFORMS.uInsideBuilding.value = mix(ATMO_UNIFORMS.uInsideBuilding.value, targetInside, inLerp);
     ATMO_UNIFORMS.uInsideCave.value = mix(ATMO_UNIFORMS.uInsideCave.value, targetInsideCave, inLerp);
@@ -2095,12 +2164,23 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     } else if (ATMO_UNIFORMS.uInsideCave.value <= 0.001) {
       ATMO_UNIFORMS.uCaveShelterBounds.value.set(1e9, -1e9, 1e9, -1e9);
     }
-    const indoorDark = ATMO_UNIFORMS.uIndoorDarkness.value;
-    const extMask = 1.0 - indoorDark;
+    if (shelter && shelter.inside && !shelter.isCave) {
+      const minY = shelter.indoorMinY !== undefined ? shelter.indoorMinY : (playerPos.y - 2.0);
+      const halfW = shelter.indoorHalfW !== undefined ? shelter.indoorHalfW : shelter.halfW;
+      const halfL = shelter.indoorHalfL !== undefined ? shelter.indoorHalfL : shelter.halfL;
+      const wallTopY = shelter.indoorWallTopY !== undefined ? shelter.indoorWallTopY : (shelter.wallTopY !== undefined ? shelter.wallTopY : shelter.roofY);
+      const ridgeY = shelter.indoorRidgeY !== undefined ? shelter.indoorRidgeY : shelter.roofY;
+      ATMO_UNIFORMS.uIndoorBoxA.value.set(shelter.cx, minY, shelter.cz, 1.0);
+      ATMO_UNIFORMS.uIndoorBoxB.value.set(shelter.cosY, shelter.sinY, halfW, halfL);
+      ATMO_UNIFORMS.uIndoorBoxRoof.value.set(wallTopY, ridgeY, shelter.isElliptical ? 1.0 : 0.0, 0.0);
+    } else if (ATMO_UNIFORMS.uIndoorDarkness.value <= 0.001 && ATMO_UNIFORMS.uInsideBuilding.value <= 0.001) {
+      ATMO_UNIFORMS.uIndoorBoxA.value.w = 0.0;
+    }
 
+    // Keep global world lights unchanged so the outside world & other buildings remain naturally lit
     const dayKeyInt = (2.35 - overcastFrac * 0.82) * curWx.sunGain * (1.0 - nightFactor * 0.92);
     const nightKeyInt = 0.26 * nightFactor;
-    sunLight.intensity = (dayKeyInt + nightKeyInt + state.lightningFlash * 1.6) * extMask;
+    sunLight.intensity = dayKeyInt + nightKeyInt + state.lightningFlash * 1.6;
 
     // Soft overcast Nordic sky fill + natural warm-olive ground bounce (eliminates harsh pitch-black shadow spots!)
     _hemiSky.copy(_horizonCol).lerp(new THREE.Color(0.88, 0.92, 0.96), (1.0 - nightFactor) * 0.48);
@@ -2108,10 +2188,10 @@ export function createEnvironmentController(scene, renderer, skyDome) {
     if (state.snowCover > 0.01) _hemiGnd.lerp(_cA.setRGB(0.62, 0.68, 0.76).multiplyScalar(1.0 - nightFactor * 0.85), state.snowCover * 0.7);
     hemiLight.color.copy(_hemiSky);
     hemiLight.groundColor.copy(_hemiGnd);
-    hemiLight.intensity = (mix(1.12 * curWx.ambientGain, 0.30, nightFactor) + state.lightningFlash * 0.8) * (1.0 - indoorDark * 0.94);
+    hemiLight.intensity = mix(1.12 * curWx.ambientGain, 0.30, nightFactor) + state.lightningFlash * 0.8;
 
     auroraBounceLight.color.copy(ATMO_UNIFORMS.uAuroraTint.value);
-    auroraBounceLight.intensity = auroraIntensity * 0.24 * extMask;
+    auroraBounceLight.intensity = auroraIntensity * 0.24;
 
     skyDome.mesh.position.copy(playerPos);
 
@@ -2133,7 +2213,7 @@ export function createEnvironmentController(scene, renderer, skyDome) {
       currentEnvRT = nextRT;
       scene.environment = currentEnvRT.texture;
     }
-    scene.environmentIntensity = mix(0.62, 0.42, nightFactor) * (1.0 - indoorDark * 0.92);
+    scene.environmentIntensity = mix(0.62, 0.42, nightFactor);
   }
 
   return {
