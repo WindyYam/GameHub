@@ -1408,10 +1408,22 @@ body.touch-active .compass {
   clip-path: polygon(16% 95%, 8% 35%, 30% 72%, 50% 8%, 70% 72%, 92% 35%, 84% 95%);
 }
 
-.cell-icon-dish {
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 48%, #c86424 0%, #8e3d14 48%, #d8d3c6 54%, #9e9a90 100%);
-  border: 1px solid rgba(255, 228, 185, 0.45);
+.cell-icon-raw-meat {
+  border-radius: 6px 8px 5px 7px;
+  background:
+    radial-gradient(circle at 26% 34%, #f4ebd8 0%, #f4ebd8 16%, transparent 18%),
+    linear-gradient(135deg, #f0dfd2 0%, #f0dfd2 16%, #b3262d 19%, #9a1d24 62%, #d9696b 65%, #8f1a20 100%);
+  border: 1px solid rgba(255, 212, 204, 0.48);
+  transform: rotate(-10deg);
+}
+
+.cell-icon-cooked-meat {
+  border-radius: 6px 8px 5px 7px;
+  background:
+    radial-gradient(circle at 26% 34%, #e8d8bc 0%, #e8d8bc 15%, transparent 17%),
+    repeating-linear-gradient(125deg, #6b3317 0px, #6b3317 4px, #341609 4px, #341609 6px);
+  border: 1px solid rgba(255, 198, 128, 0.55);
+  transform: rotate(-10deg);
 }
 
 .cell-icon-chiral {
@@ -1828,11 +1840,17 @@ body.touch-active .surv-slot .slot-key {
           <span class="cell-name">Grass</span>
           <b class="cell-count" id="count-grass">0</b>
         </button>
-        <button id="slot-dish" class="inv-cell surv-slot" type="button" title="Eat Carried Dish (3)">
+        <button id="slot-raw-meat" class="inv-cell surv-slot" type="button" title="Hold Raw Meat (3) · Max 2 · Press [F] near fire to cook">
           <span class="slot-key">3</span>
-          <span class="cell-icon cell-icon-dish" aria-hidden="true"></span>
-          <span class="cell-name">Dish</span>
-          <b class="cell-count" id="count-dish">2</b>
+          <span class="cell-icon cell-icon-raw-meat" aria-hidden="true"></span>
+          <span class="cell-name">Raw</span>
+          <b class="cell-count" id="count-raw-meat">2/2</b>
+        </button>
+        <button id="slot-cooked-meat" class="inv-cell surv-slot" type="button" title="Select Cooked Meat (4) · Max 2 · Click or Press Again to Eat · [F] Place">
+          <span class="slot-key">4</span>
+          <span class="cell-icon cell-icon-cooked-meat" aria-hidden="true"></span>
+          <span class="cell-name">Cooked</span>
+          <b class="cell-count" id="count-cooked-meat">0/2</b>
         </button>
         <div class="inv-cell chiral-cell" id="slot-chiral" title="Chiral Essence Currency (Collected from Enemies)">
           <span class="cell-icon cell-icon-chiral" aria-hidden="true"></span>
@@ -1842,7 +1860,7 @@ body.touch-active .surv-slot .slot-key {
         <div class="inv-cap" id="inv-capacity" title="Inventory Capacity (Max 64)">2/64</div>
       </div>
       <div class="surv-actions">
-        <button id="btn-place" class="surv-btn hidden" type="button" title="Place Held Item (F)">[F] Place</button>
+        <button id="btn-place" class="surv-btn hidden" type="button" title="Place Held Item on Ground (F)">[F] Place</button>
         <button id="btn-tent" class="surv-btn" type="button" title="Print Outdoor Expedition Tent (T)">[T] Tent <b id="count-tent">0</b></button>
         <button id="btn-sit" class="surv-btn" type="button" title="Sit on Ground for +50% Fire Warmth (X)">[X] Sit</button>
         <button id="btn-shoot" class="surv-btn surv-btn-plasma" type="button" title="Shoot Mechanic Arm Plasma (LMB / V)">[V] Plasma</button>
@@ -7495,7 +7513,335 @@ function createTextureLibrary() {
   };
 }
 
-return { createTextureLibrary };
+let _cachedSurvivalItemTextures = null;
+
+/**
+ * Shared procedural PBR texture set (diffuse + height-derived normal maps) for
+ * survival pickups & held items: marbled meat, tree trunk bark, and wrapped dry-grass patches.
+ */
+function getSurvivalItemTextures() {
+  if (_cachedSurvivalItemTextures) return _cachedSurvivalItemTextures;
+
+  const size = 256;
+  const count = size * size;
+
+  // --- 1. Meat Texture (Muscle fibers + fat marbling on neutral bright base so color tinting works raw -> cooked) ---
+  const meatRgba = new Uint8Array(count * 4);
+  const meatH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const warpU = u + (tileFbm(u, v, 4, 3, 4101) - 0.5) * 0.14;
+      const warpV = v + (tileFbm(u, v, 4, 3, 4219) - 0.5) * 0.14;
+
+      // Directional striated muscle grain
+      const diag = warpU * 0.85 + warpV * 0.52;
+      const fiberWave = Math.sin(diag * Math.PI * 36 + tileNoise(warpU, warpV, 12, 4307) * 3.8) * 0.5 + 0.5;
+      const microGrain = tileFbm(warpU * 1.4, warpV * 1.4, 16, 2, 4409);
+
+      // Intersecting pale fat marbling veins
+      const veinRaw = tileRidged(warpU, warpV, 4, 4, 4513);
+      const fatMask = clamp((veinRaw - 0.54) / 0.24, 0, 1);
+      const fatFine = clamp((tileRidged(warpU, warpV, 8, 2, 4603) - 0.68) / 0.20, 0, 1);
+      const marbling = clamp(Math.max(fatMask, fatFine * 0.68), 0, 1);
+
+      // Base crimson-friendly light tone + subtle darker myofibril crevices + bright cream fat seams
+      const fleshShade = 0.72 + fiberWave * 0.20 + microGrain * 0.08;
+      let r = mix(fleshShade * 242, 255, marbling);
+      let g = mix(fleshShade * 208, 246, marbling);
+      let b = mix(fleshShade * 204, 238, marbling);
+
+      meatH[idx] = clamp(0.32 + fiberWave * 0.28 + marbling * 0.34 + microGrain * 0.06, 0, 1);
+      const o = idx * 4;
+      meatRgba[o] = clamp(Math.round(r), 0, 255);
+      meatRgba[o + 1] = clamp(Math.round(g), 0, 255);
+      meatRgba[o + 2] = clamp(Math.round(b), 0, 255);
+      meatRgba[o + 3] = 255;
+    }
+  }
+  const meatMap = makeDataTexture(meatRgba, size, { srgb: true });
+  meatMap.repeat.set(1.4, 1.4);
+  const meatNormalMap = heightToNormalDataTexture(meatH, size, 2.8, 0.45);
+  meatNormalMap.repeat.set(1.4, 1.4);
+
+  // --- 2. Tree Trunk Bark Texture (Deep vertical bark plates + rough weathered fissures) ---
+  const barkRgba = new Uint8Array(count * 4);
+  const barkH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const grooveWarp = u + (tileFbm(u, v * 0.5, 4, 3, 5107) - 0.5) * 0.08;
+      // Vertically elongated ridges for trunk bark
+      const ridgeMajor = tileRidged(grooveWarp * 2.6, v * 0.45, 8, 4, 5209);
+      const fissure = clamp((0.62 - ridgeMajor) / 0.42, 0, 1);
+      const plateDetail = tileFbm(grooveWarp * 3.0, v * 0.85, 10, 3, 5303);
+      const knot = tileWorley(u, v, 3, 5413);
+      const knotRing = clamp(1.0 - Math.abs(knot.f1 - 0.22) * 14.0, 0, 1) * 0.35;
+
+      // Subtle darker horizontal ring bands near cut ends
+      const endFade = clamp(Math.min(v, 1.0 - v) * 8.0, 0, 1);
+      const hVal = clamp((1.0 - fissure * 0.78) * (0.55 + plateDetail * 0.45) - knotRing * 0.25, 0, 1);
+      barkH[idx] = hVal;
+
+      let r = mix(118, 42, fissure) * (0.85 + plateDetail * 0.30);
+      let g = mix(88, 30, fissure) * (0.85 + plateDetail * 0.30);
+      let b = mix(64, 21, fissure) * (0.85 + plateDetail * 0.30);
+      // Warm moss/lichen flecks on outer bark plates
+      const lichen = clamp((plateDetail - 0.66) * (1.0 - fissure) * 3.0, 0, 1);
+      r = mix(r, 128, lichen * 0.42) * mix(0.84, 1.0, endFade);
+      g = mix(g, 118, lichen * 0.42) * mix(0.84, 1.0, endFade);
+      b = mix(b, 86, lichen * 0.42) * mix(0.84, 1.0, endFade);
+
+      const o = idx * 4;
+      barkRgba[o] = clamp(Math.round(r), 0, 255);
+      barkRgba[o + 1] = clamp(Math.round(g), 0, 255);
+      barkRgba[o + 2] = clamp(Math.round(b), 0, 255);
+      barkRgba[o + 3] = 255;
+    }
+  }
+  const trunkBarkMap = makeDataTexture(barkRgba, size, { srgb: true });
+  trunkBarkMap.repeat.set(1.5, 1.0);
+  const trunkBarkNormalMap = heightToNormalDataTexture(barkH, size, 4.2, 0.32);
+  trunkBarkNormalMap.repeat.set(1.5, 1.0);
+
+  // --- 3. Dry Grass Blade Texture (Longitudinal fibrous leaf veins on light base for crisp vertexColor tinting) ---
+  const grassRgba = new Uint8Array(count * 4);
+  const grassH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const veinWarp = (tileFbm(u * 2.0, v * 0.35, 6, 2, 6101) - 0.5) * 0.04;
+      // Fine vertical parallel leaf veins + midrib ridge
+      const midrib = clamp(1.0 - Math.abs(u - 0.5) * 9.0, 0, 1);
+      const fineVeins = Math.sin((u + veinWarp) * 14.0 * Math.PI * 2) * 0.5 + 0.5;
+      const drySpeckle = tileFbm(u * 2.5, v * 1.5, 10, 3, 6217);
+      const fiberShade = clamp(0.76 + fineVeins * 0.14 + midrib * 0.08 + (drySpeckle - 0.5) * 0.12, 0.58, 1.0);
+
+      grassH[idx] = clamp(0.28 + fineVeins * 0.38 + midrib * 0.28 + drySpeckle * 0.06, 0, 1);
+      const o = idx * 4;
+      grassRgba[o] = clamp(Math.round(252 * fiberShade), 0, 255);
+      grassRgba[o + 1] = clamp(Math.round(244 * fiberShade), 0, 255);
+      grassRgba[o + 2] = clamp(Math.round(218 * fiberShade), 0, 255);
+      grassRgba[o + 3] = 255;
+    }
+  }
+  const grassWrapMap = makeDataTexture(grassRgba, size, { srgb: true });
+  const grassWrapNormalMap = heightToNormalDataTexture(grassH, size, 3.2, 0.42);
+
+  _cachedSurvivalItemTextures = {
+    meatMap,
+    meatNormalMap,
+    trunkBarkMap,
+    trunkBarkNormalMap,
+    grassWrapMap,
+    grassWrapNormalMap
+  };
+  return _cachedSurvivalItemTextures;
+}
+
+/**
+ * Build a merged, vertex-colored hourglass sheaf of dry yellow grass blades pinched & tied
+ * with coiled brown twine cord ~30% up from the base (matches real tied grass bundles).
+ */
+function createTiedGrassSheafGeometry({
+  height = 0.62,
+  bladeCount = 50,
+  waistRadius = 0.056,
+  baseRadius = 0.155,
+  topRadius = 0.255,
+  waistFrac = 0.30,
+  centerOffsetY = 0.0,
+  seed = 71
+} = {}) {
+  const SEGS = 6;
+  const baseCol = new THREE.Color();
+  const tipCol = new THREE.Color();
+  const cordCol = new THREE.Color(0x946b3b);
+  const tmpCol = new THREE.Color();
+
+  // Palette of dry yellow / golden-straw grass tones (sRGB -> linear via setHex)
+  const palette = [0xe8cc64, 0xd8b84e, 0xf2da7e, 0xc7a33d, 0xdec05b];
+
+  let totalVerts = 0;
+  const posChunks = [];
+  const normChunks = [];
+  const uvChunks = [];
+  const colChunks = [];
+
+  for (let i = 0; i < bladeCount; i++) {
+    const h0 = hash2i(i, seed);
+    const h1 = hash2i(i + 137, seed + 19);
+    const h2 = hash2i(i + 293, seed + 43);
+    const h3 = hash2i(i + 419, seed + 89);
+
+    // Distribute blades across inner core, mid ring, and outer flaring skirt
+    const ringRoll = (i % 5) / 4; // 0..1 radial ring
+    const ringFactor = 0.22 + ringRoll * 0.78;
+    const ang = (i / bladeCount) * Math.PI * 2 + (h0 - 0.5) * 0.28;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+
+    const bladeH = height * (0.86 + (1.0 - ringFactor) * 0.20 + h1 * 0.12);
+    const rWaist = waistRadius * (0.28 + ringFactor * 0.72);
+    const rBot = baseRadius * (0.30 + ringFactor * 0.78) * (0.88 + h2 * 0.24);
+    const rTop = topRadius * (0.24 + ringFactor * 0.92) * (0.86 + h3 * 0.30);
+    const droop = height * (0.04 + ringFactor * 0.14) * (0.6 + h1 * 0.7);
+    const wMax = (0.022 + h2 * 0.014) * (height / 0.62);
+
+    // Twist leaf face angle so blades catch light from all viewing directions
+    const faceAng = ang + (h3 - 0.5) * 1.45;
+    const tanX = -Math.sin(faceAng);
+    const tanZ = Math.cos(faceAng);
+
+    baseCol.setHex(palette[i % palette.length]);
+    tipCol.setHex(palette[(i + 2) % palette.length]).offsetHSL(0.0, -0.05, 0.09);
+
+    // Build strip points for SEGS+1 rings -> SEGS quads (2 tris each)
+    const ringPtsL = [];
+    const ringPtsR = [];
+    const ringCols = [];
+    const ringNorms = [];
+    const nVec = new THREE.Vector3();
+
+    for (let s = 0; s <= SEGS; s++) {
+      const t = s / SEGS;
+      let rad;
+      if (t < waistFrac) {
+        const u = 1.0 - t / waistFrac;
+        rad = mix(rWaist, rBot, Math.pow(u, 1.32));
+      } else {
+        const u = (t - waistFrac) / (1.0 - waistFrac);
+        rad = mix(rWaist, rTop, Math.pow(u, 1.15));
+      }
+      const py = t * bladeH - droop * Math.pow(Math.max(0, (t - 0.45) / 0.55), 2.1) + centerOffsetY;
+      const cx = cosA * rad;
+      const cz = sinA * rad;
+
+      // Narrow slightly at pinched waist, full mid-blade, sharp tip at t=1
+      let halfW;
+      if (t < waistFrac) {
+        halfW = wMax * mix(0.50, 0.36, t / waistFrac);
+      } else {
+        const u = (t - waistFrac) / (1.0 - waistFrac);
+        halfW = wMax * (0.36 + Math.sin(u * Math.PI * 0.72) * 0.22) * (1.0 - Math.pow(u, 2.2) * 0.90);
+      }
+      halfW = Math.max(0.0018, halfW);
+
+      ringPtsL.push([cx - tanX * halfW, py, cz - tanZ * halfW]);
+      ringPtsR.push([cx + tanX * halfW, py, cz + tanZ * halfW]);
+
+      tmpCol.copy(baseCol).lerp(tipCol, t);
+      ringCols.push([tmpCol.r, tmpCol.g, tmpCol.b]);
+
+      nVec.set(cosA * 0.78 + Math.cos(faceAng) * 0.45, 0.35, sinA * 0.78 + Math.sin(faceAng) * 0.45).normalize();
+      ringNorms.push([nVec.x, nVec.y, nVec.z]);
+    }
+
+    const pArr = new Float32Array(SEGS * 6 * 3);
+    const nArr = new Float32Array(SEGS * 6 * 3);
+    const uArr = new Float32Array(SEGS * 6 * 2);
+    const cArr = new Float32Array(SEGS * 6 * 3);
+
+    for (let s = 0; s < SEGS; s++) {
+      const t0 = s / SEGS;
+      const t1 = (s + 1) / SEGS;
+      const L0 = ringPtsL[s], R0 = ringPtsR[s];
+      const L1 = ringPtsL[s + 1], R1 = ringPtsR[s + 1];
+      const C0 = ringCols[s], C1 = ringCols[s + 1];
+      const N0 = ringNorms[s], N1 = ringNorms[s + 1];
+
+      const verts = [L0, R0, R1, L0, R1, L1];
+      const cols = [C0, C0, C1, C0, C1, C1];
+      const norms = [N0, N0, N1, N0, N1, N1];
+      const uvs = [[0, t0], [1, t0], [1, t1], [0, t0], [1, t1], [0, t1]];
+
+      for (let v = 0; v < 6; v++) {
+        const vi = s * 6 + v;
+        pArr[vi * 3] = verts[v][0];
+        pArr[vi * 3 + 1] = verts[v][1];
+        pArr[vi * 3 + 2] = verts[v][2];
+        nArr[vi * 3] = norms[v][0];
+        nArr[vi * 3 + 1] = norms[v][1];
+        nArr[vi * 3 + 2] = norms[v][2];
+        cArr[vi * 3] = cols[v][0];
+        cArr[vi * 3 + 1] = cols[v][1];
+        cArr[vi * 3 + 2] = cols[v][2];
+        uArr[vi * 2] = uvs[v][0];
+        uArr[vi * 2 + 1] = uvs[v][1];
+      }
+    }
+    posChunks.push(pArr);
+    normChunks.push(nArr);
+    uvChunks.push(uArr);
+    colChunks.push(cArr);
+    totalVerts += SEGS * 6;
+  }
+
+  // Add 3 coiled hemp/twine wrap rings tightly outside the pinched waist
+  const waistY = height * waistFrac + centerOffsetY;
+  const cordRadius = waistRadius * 1.16;
+  const cordTube = Math.max(0.0055, waistRadius * 0.14);
+  const cordOffsets = [-cordTube * 1.7, 0.0, cordTube * 1.7];
+  const cordObj = new THREE.Object3D();
+
+  for (let c = 0; c < cordOffsets.length; c++) {
+    const rawTorus = new THREE.TorusGeometry(cordRadius, cordTube, 6, 16);
+    const nonIdx = rawTorus.toNonIndexed();
+    rawTorus.dispose();
+    cordObj.position.set(0, waistY + cordOffsets[c], 0);
+    cordObj.rotation.set(Math.PI * 0.5 + (c - 1) * 0.03, 0, (c - 1) * 0.02);
+    cordObj.scale.set(1, 1, 1);
+    cordObj.updateMatrix();
+    nonIdx.applyMatrix4(cordObj.matrix);
+
+    const pa = nonIdx.attributes.position;
+    const na = nonIdx.attributes.normal;
+    const ua = nonIdx.attributes.uv;
+    const vc = pa.count;
+    const cArr = new Float32Array(vc * 3);
+    for (let vi = 0; vi < vc; vi++) {
+      cArr[vi * 3] = cordCol.r;
+      cArr[vi * 3 + 1] = cordCol.g;
+      cArr[vi * 3 + 2] = cordCol.b;
+    }
+    posChunks.push(pa.array.slice());
+    normChunks.push(na.array.slice());
+    uvChunks.push(ua.array.slice());
+    colChunks.push(cArr);
+    totalVerts += vc;
+    nonIdx.dispose();
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  const outNorm = new Float32Array(totalVerts * 3);
+  const outUv = new Float32Array(totalVerts * 2);
+  const outCol = new Float32Array(totalVerts * 3);
+  let off = 0;
+  for (let i = 0; i < posChunks.length; i++) {
+    const vc = posChunks[i].length / 3;
+    outPos.set(posChunks[i], off * 3);
+    outNorm.set(normChunks[i], off * 3);
+    outUv.set(uvChunks[i], off * 2);
+    outCol.set(colChunks[i], off * 3);
+    off += vc;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+return { createTextureLibrary, getSurvivalItemTextures, createTiedGrassSheafGeometry };
 })();
 
 // --- atmosphere.js ---
@@ -17232,6 +17578,7 @@ const __mod_landmarks = (() => {
 const {hash2i} = __mod_noise;
 const {CELL_SIZE, getCellFeatures, getTerrainHeight, getTerrainNormal, getVolcanoSpec} = __mod_world;
 const {ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo} = __mod_atmosphere;
+const {getSurvivalItemTextures} = __mod_textures;
 /**
  * Photorealistic Procedural Icelandic Settlements & Landscape Objects System:
  * - Authentic Icelandic Villages matching real Westfjords / Búðir architecture:
@@ -17246,6 +17593,7 @@ const {ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo} = __mod_atmospher
  * - Hexagonal Basalt Column Outcrops, Weathered Timber Footbridges, Stone Cairns (Vörður),
  *   Bridges Geothermal Research Domes, Trail Beacons & Rusted Hydro-Relay Towers
  */
+
 
 
 
@@ -17656,79 +18004,30 @@ function createLandmarkSystem(texLib, scene) {
   const emberGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.92, 0.22) });
   const candleGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.65, 0.62) });
 
-  // Tableware & Hot Meal Steam Materials (shared across indoor tables)
+  // Provision Table Raw Meat & Butcher Board Materials (shared across indoor tables)
   const dishPlateMat = new THREE.MeshStandardMaterial({
-    color: 0xf0ece2,
-    roughness: 0.28,
-    metalness: 0.06
+    color: 0x704d31,
+    roughness: 0.84,
+    metalness: 0.03
   });
-  const dishBowlMat = new THREE.MeshStandardMaterial({
-    color: 0xb65e3b,
+  const survivalItemTex = getSurvivalItemTextures();
+  const rawMeatFleshMat = new THREE.MeshStandardMaterial({
+    color: 0xc92c34,
+    map: survivalItemTex.meatMap,
+    normalMap: survivalItemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughness: 0.42,
-    metalness: 0.05
+    metalness: 0.04
   });
-  const dishStewMat = new THREE.MeshStandardMaterial({
-    color: 0x9c4d1e,
-    roughness: 0.22,
-    metalness: 0.08
-  });
-  const dishRoastMat = new THREE.MeshStandardMaterial({
-    color: 0x6e3116,
-    roughness: 0.65,
+  const rawMeatFatMat = new THREE.MeshStandardMaterial({
+    color: 0xebd7c7,
+    roughness: 0.48,
     metalness: 0.02
   });
-  const dishBreadMat = new THREE.MeshStandardMaterial({
-    color: 0xd99e52,
-    roughness: 0.85,
-    metalness: 0.0
-  });
-  const dishHerbMat = new THREE.MeshStandardMaterial({
-    color: 0x4c7e34,
-    roughness: 0.78,
-    metalness: 0.0
-  });
-  const dishSteamMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: ATMO_UNIFORMS.uTime
-    },
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        vUv = uv;
-        vec4 worldBase = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vSeed = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.28318;
-        vec3 pos = position;
-        float sway = sin(uTime * 1.45 + vSeed + pos.y * 5.5) * 0.026 * uv.y;
-        float swirl = cos(uTime * 1.05 + vSeed * 1.7 + pos.y * 4.2) * 0.018 * uv.y;
-        pos.x += sway;
-        pos.z += swirl;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        float rise = vUv.y * 2.2 - uTime * 0.85 + vSeed;
-        float xCurl = vUv.x + 0.12 * sin(rise * 2.4 + vSeed) * vUv.y;
-        float dx = (xCurl - 0.5) * 2.0;
-        float horiz = exp(-dx * dx * 5.2) * smoothstep(1.0, 0.72, abs(dx));
-        float wispA = 0.5 + 0.5 * sin(rise * 5.2 + xCurl * 11.0);
-        float wispB = 0.5 + 0.5 * sin(rise * 8.4 - xCurl * 15.0 + vSeed);
-        float wispy = mix(wispA, wispB, 0.45);
-        float vertEnv = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
-        float alpha = horiz * vertEnv * (0.24 + 0.44 * wispy);
-        if (alpha < 0.015) discard;
-        vec3 col = mix(vec3(0.90, 0.92, 0.96), vec3(0.99, 0.97, 0.93), wispy);
-        gl_FragColor = vec4(col, alpha * 0.68);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide
+  const rawMeatBoneMat = new THREE.MeshStandardMaterial({
+    color: 0xf1e8d6,
+    roughness: 0.58,
+    metalness: 0.02
   });
 
   for (const pm of [
@@ -21745,66 +22044,53 @@ function createLandmarkSystem(texLib, scene) {
   let latestGameHours = 13.4;
   let _curBuildBuilding = null;
 
-  const _dishStewGeo = new THREE.CylinderGeometry(0.095, 0.092, 0.012, 12);
-  const _dishRoastGeo = new THREE.SphereGeometry(0.026, 7, 5);
-  const _dishBreadGeo = new THREE.SphereGeometry(0.032, 8, 6);
-  const _dishHerbGeo = new THREE.BoxGeometry(0.024, 0.012, 0.016);
-  const _dishSteamGeo = new THREE.PlaneGeometry(0.24, 0.46, 4, 8);
-  _dishSteamGeo.translate(0, 0.23, 0);
+  const _rawMeatSlabGeo = new THREE.BoxGeometry(0.15, 0.042, 0.105, 3, 2, 3);
+  const _rawMeatLobeGeo = new THREE.CylinderGeometry(0.056, 0.062, 0.040, 10);
+  const _rawMeatFatGeo = new THREE.BoxGeometry(0.145, 0.014, 0.022);
+  const _rawMeatBoneGeo = new THREE.CylinderGeometry(0.015, 0.014, 0.046, 8);
 
   function addSteamingDish(rawInt, x, y, z, scale = 1.0, yaw = 0.0) {
     const grp = new THREE.Group();
-    grp.name = 'steamingDish';
+    grp.name = 'rawMeatBoard';
     grp.position.set(x, y, z);
     grp.scale.setScalar(scale);
     grp.rotation.y = yaw;
 
-    // Static dishware uses per-call geometries so batchStaticCellGroup merges & disposes them safely
-    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.115, 0.018, 12), dishPlateMat);
-    plate.position.y = 0.009;
-    plate.receiveShadow = true;
-    grp.add(plate);
+    // Static cutting board uses per-call geometry so batchStaticCellGroup merges & disposes safely
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.018, 0.20), dishPlateMat);
+    board.position.y = 0.009;
+    board.receiveShadow = true;
+    grp.add(board);
 
-    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.068, 0.056, 12), dishBowlMat);
-    bowl.position.y = 0.044;
-    bowl.castShadow = true;
-    grp.add(bowl);
-
-    // Consumable food + steam live inside one dynamic subgroup toggled per-dish on a 4h regen timer
+    // Consumable Raw Meat cut inside dynamic subgroup toggled on a 4h regen timer
     const foodGroup = new THREE.Group();
     foodGroup.name = 'dishFood';
     foodGroup.userData.keepDynamic = true;
 
-    const stew = new THREE.Mesh(_dishStewGeo, dishStewMat);
-    stew.position.y = 0.068;
-    foodGroup.add(stew);
+    const slab = new THREE.Mesh(_rawMeatSlabGeo, rawMeatFleshMat);
+    slab.position.set(-0.012, 0.039, 0.0);
+    slab.rotation.y = 0.14;
+    foodGroup.add(slab);
 
-    for (let k = 0; k < 3; k++) {
-      const a = k * 2.1 + 0.4;
-      const chunk = new THREE.Mesh(_dishRoastGeo, dishRoastMat);
-      chunk.position.set(Math.cos(a) * 0.036, 0.074, Math.sin(a) * 0.036);
-      chunk.scale.set(1.25, 0.72, 1.0);
-      foodGroup.add(chunk);
-    }
+    const lobe = new THREE.Mesh(_rawMeatLobeGeo, rawMeatFleshMat);
+    lobe.position.set(0.048, 0.038, 0.012);
+    lobe.scale.set(1.1, 1.0, 0.92);
+    foodGroup.add(lobe);
 
-    const herb = new THREE.Mesh(_dishHerbGeo, dishHerbMat);
-    herb.position.set(0.012, 0.078, -0.010);
-    herb.rotation.y = 0.55;
-    foodGroup.add(herb);
+    const fatRim = new THREE.Mesh(_rawMeatFatGeo, rawMeatFatMat);
+    fatRim.position.set(-0.01, 0.044, -0.046);
+    fatRim.rotation.y = 0.12;
+    foodGroup.add(fatRim);
 
-    const roll = new THREE.Mesh(_dishBreadGeo, dishBreadMat);
-    roll.position.set(0.118, 0.028, 0.032);
-    roll.scale.set(1.15, 0.72, 0.88);
-    foodGroup.add(roll);
+    const marbling = new THREE.Mesh(_rawMeatFatGeo, rawMeatFatMat);
+    marbling.position.set(-0.018, 0.059, 0.005);
+    marbling.scale.set(0.72, 0.5, 0.45);
+    marbling.rotation.y = -0.35;
+    foodGroup.add(marbling);
 
-    for (let k = 0; k < 3; k++) {
-      const steam = new THREE.Mesh(_dishSteamGeo, dishSteamMat);
-      steam.name = 'dishSteam';
-      steam.position.set(0, 0.066, 0);
-      steam.rotation.y = k * (Math.PI / 3);
-      steam.renderOrder = 2;
-      foodGroup.add(steam);
-    }
+    const bone = new THREE.Mesh(_rawMeatBoneGeo, rawMeatBoneMat);
+    bone.position.set(-0.052, 0.039, -0.018);
+    foodGroup.add(bone);
 
     grp.add(foodGroup);
 
@@ -24744,6 +25030,7 @@ const {getTerrainHeight,
   resolveCaveCollision,
   getRiverCaveState} = __mod_world;
 const {enhanceMaterialWithAtmo, ATMO_UNIFORMS} = __mod_atmosphere;
+const {getSurvivalItemTextures, createTiedGrassSheafGeometry} = __mod_textures;
 /**
  * High-Fidelity Articulated Bridges-Style Icelandic Snow-Suit Porter & Weighted Locomotion Controller.
  * Features:
@@ -24756,6 +25043,7 @@ const {enhanceMaterialWithAtmo, ATMO_UNIFORMS} = __mod_atmosphere;
  *   kinematics, slope-adaptive climbing/bracing lean, wading gait, airborne/weighted landing compression, turn
  *   banking, secondary backpack spring-damper physics, natural idle breathing/look-around, and Odradek scan gesture.
  */
+
 
 
 
@@ -25878,61 +26166,121 @@ function createPorter(scene, onFootstep) {
   const leftArm = createArm(1);
   const rightArm = createArm(-1);
 
-  // --- HELD IN HAND ITEMS (Wood bundle & Dry Grass sheaf carried in right hand) ---
+  // --- HELD IN HAND ITEMS (Tree trunk log, Dry Grass wrap patch, Raw/Cooked Meat in right hand) ---
+  const itemTex = getSurvivalItemTextures();
   const heldItemGroup = new THREE.Group();
   heldItemGroup.position.set(0.02, -0.075, 0.055);
   rightArm.wrist.add(heldItemGroup);
 
   const heldWoodGroup = new THREE.Group();
-  const heldLogMat = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.9, metalness: 0.02 });
-  const heldTwineMat = new THREE.MeshStandardMaterial({ color: 0xa6895b, roughness: 0.92, metalness: 0.0 });
-  enhanceMaterialWithAtmo(heldLogMat, { cacheKey: 'ls_held_wood_v1', wetnessBoost: 0.6, snow: false });
-  const logOffsets = [
-    [0.0, 0.0, 0.0, 0.026, 0.42, 0.06],
-    [0.032, 0.024, 0.012, 0.022, 0.38, -0.08],
-    [-0.026, 0.026, -0.010, 0.021, 0.40, 0.11]
-  ];
-  for (const [lx, ly, lz, rad, len, tilt] of logOffsets) {
-    const logM = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.9, rad, len, 7), heldLogMat);
-    logM.rotation.x = Math.PI * 0.5 + tilt;
-    logM.rotation.z = tilt * 0.7;
-    logM.position.set(lx, ly, lz);
-    logM.castShadow = true;
-    heldWoodGroup.add(logM);
-  }
-  const heldTwine = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 5, 12), heldTwineMat);
-  heldWoodGroup.add(heldTwine);
+  const heldLogMat = new THREE.MeshStandardMaterial({
+    color: 0xd8ccb8,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.9,
+    metalness: 0.02
+  });
+  enhanceMaterialWithAtmo(heldLogMat, { cacheKey: 'ls_held_wood_v2', wetnessBoost: 0.6, snow: false });
+  const heldTrunkMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.056, 0.44, 10), heldLogMat);
+  heldTrunkMesh.rotation.x = Math.PI * 0.5 + 0.06;
+  heldTrunkMesh.position.set(0.0, 0.01, 0.02);
+  heldTrunkMesh.castShadow = true;
+  heldWoodGroup.add(heldTrunkMesh);
   heldWoodGroup.visible = false;
   heldItemGroup.add(heldWoodGroup);
 
   const heldGrassGroup = new THREE.Group();
-  const heldGrassMat = new THREE.MeshStandardMaterial({ color: 0xa4944e, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide });
-  enhanceMaterialWithAtmo(heldGrassMat, { cacheKey: 'ls_held_grass_v1', wetnessBoost: 0.4, snow: false });
-  for (let gi = 0; gi < 9; gi++) {
-    const ang = (gi / 9) * Math.PI * 2;
-    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.34, 4), heldGrassMat);
-    blade.position.set(Math.cos(ang) * 0.024, 0.02, Math.sin(ang) * 0.024);
-    blade.rotation.z = -Math.cos(ang) * 0.36;
-    blade.rotation.x = Math.sin(ang) * 0.36 + 0.35;
-    blade.castShadow = true;
-    heldGrassGroup.add(blade);
-  }
-  const grassTie = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.007, 5, 10), heldTwineMat);
-  grassTie.rotation.x = Math.PI * 0.5;
-  heldGrassGroup.add(grassTie);
+  const heldGrassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: itemTex.grassWrapMap,
+    normalMap: itemTex.grassWrapNormalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
+  enhanceMaterialWithAtmo(heldGrassMat, { cacheKey: 'ls_held_grass_v3', wetnessBoost: 0.4, snow: false });
+  const heldSheafGeo = createTiedGrassSheafGeometry({
+    height: 0.42,
+    bladeCount: 30,
+    waistRadius: 0.036,
+    baseRadius: 0.095,
+    topRadius: 0.155,
+    waistFrac: 0.30,
+    centerOffsetY: -0.126,
+    seed: 211
+  });
+  const heldSheafMesh = new THREE.Mesh(heldSheafGeo, heldGrassMat);
+  heldSheafMesh.rotation.set(Math.PI * 0.5 - 0.15, 0.1, 0.08);
+  heldSheafMesh.position.set(0.0, 0.005, 0.02);
+  heldSheafMesh.castShadow = true;
+  heldGrassGroup.add(heldSheafMesh);
   heldGrassGroup.visible = false;
   heldItemGroup.add(heldGrassGroup);
 
+  const heldRawMeatGroup = new THREE.Group();
+  const heldRawFleshMat = new THREE.MeshStandardMaterial({
+    color: 0xc92c34,
+    map: itemTex.meatMap,
+    normalMap: itemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.42,
+    metalness: 0.04
+  });
+  const heldRawFatMat = new THREE.MeshStandardMaterial({ color: 0xebd7c7, roughness: 0.48, metalness: 0.02 });
+  const heldBoneMat = new THREE.MeshStandardMaterial({ color: 0xf1e8d6, roughness: 0.58, metalness: 0.02 });
+  {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.082), heldRawFleshMat);
+    slab.position.set(0, 0.005, 0.015);
+    slab.castShadow = true;
+    heldRawMeatGroup.add(slab);
+    const lobe = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.030, 10), heldRawFleshMat);
+    lobe.position.set(0.035, 0.005, 0.022);
+    heldRawMeatGroup.add(lobe);
+    const fat = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.012, 0.018), heldRawFatMat);
+    fat.position.set(0, 0.010, -0.022);
+    heldRawMeatGroup.add(fat);
+    const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.011, 0.035, 8), heldBoneMat);
+    bone.position.set(-0.038, 0.005, -0.005);
+    heldRawMeatGroup.add(bone);
+  }
+  heldRawMeatGroup.visible = false;
+  heldItemGroup.add(heldRawMeatGroup);
+
   const heldFoodGroup = new THREE.Group();
-  const rationBarMat = new THREE.MeshStandardMaterial({ color: 0xc98c4e, roughness: 0.72, metalness: 0.05 });
-  const rationWrapMat = new THREE.MeshStandardMaterial({ color: 0x2f5362, roughness: 0.38, metalness: 0.35 });
-  const rationBar = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.125), rationBarMat);
-  rationBar.position.set(0, 0.004, 0.018);
-  rationBar.castShadow = true;
-  heldFoodGroup.add(rationBar);
-  const rationSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.033, 0.068), rationWrapMat);
-  rationSleeve.position.set(0, 0.004, -0.016);
-  heldFoodGroup.add(rationSleeve);
+  const heldCookedFleshMat = new THREE.MeshStandardMaterial({
+    color: 0x7c3e1e,
+    map: itemTex.meatMap,
+    normalMap: itemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.68,
+    metalness: 0.03
+  });
+  const heldCookedFatMat = new THREE.MeshStandardMaterial({ color: 0xc99652, roughness: 0.55, metalness: 0.04 });
+  const heldCharMat = new THREE.MeshStandardMaterial({ color: 0x261209, roughness: 0.85, metalness: 0.0 });
+  {
+    const steak = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.030, 0.078), heldCookedFleshMat);
+    steak.position.set(0, 0.005, 0.015);
+    steak.castShadow = true;
+    heldFoodGroup.add(steak);
+    const lobe = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.044, 0.028, 10), heldCookedFleshMat);
+    lobe.position.set(0.032, 0.005, 0.020);
+    heldFoodGroup.add(lobe);
+    const fat = new THREE.Mesh(new THREE.BoxGeometry(0.100, 0.011, 0.016), heldCookedFatMat);
+    fat.position.set(0, 0.010, -0.020);
+    heldFoodGroup.add(fat);
+    for (const cz of [-0.01, 0.018]) {
+      const charLine = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.004, 0.007), heldCharMat);
+      charLine.position.set(0.004, 0.021, cz);
+      charLine.rotation.y = 0.25;
+      heldFoodGroup.add(charLine);
+    }
+    const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.010, 0.033, 8), heldBoneMat);
+    bone.position.set(-0.036, 0.005, -0.004);
+    heldFoodGroup.add(bone);
+  }
   heldFoodGroup.visible = false;
   heldItemGroup.add(heldFoodGroup);
 
@@ -26183,11 +26531,13 @@ function createPorter(scene, onFootstep) {
   }
 
   function setHeldItem(kind) {
-    const next = (kind === 'wood' || kind === 'grass') ? kind : 'none';
+    const next = (kind === 'wood' || kind === 'grass' || kind === 'rawMeat' || kind === 'cookedMeat') ? kind : 'none';
     state.heldItem = next;
     if (!state.isEating) {
       heldWoodGroup.visible = next === 'wood';
       heldGrassGroup.visible = next === 'grass';
+      heldRawMeatGroup.visible = next === 'rawMeat';
+      heldFoodGroup.visible = next === 'cookedMeat';
     }
   }
 
@@ -26208,6 +26558,7 @@ function createPorter(scene, onFootstep) {
     }
     heldWoodGroup.visible = false;
     heldGrassGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     heldFoodGroup.visible = true;
     return true;
   }
@@ -26247,6 +26598,7 @@ function createPorter(scene, onFootstep) {
     state.isSitting = false;
     state.sitBlend = 0.0;
     heldFoodGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     state.deathTime = 0.0;
     state.deathFallSide = Math.random() < 0.5 ? 1 : -1;
     state.isSprinting = false;
@@ -26261,6 +26613,7 @@ function createPorter(scene, onFootstep) {
     state.isSitting = false;
     state.sitBlend = 0.0;
     heldFoodGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     state.deathTime = 0.0;
     state.stamina = 100.0;
     state.wetness = 0.0;
@@ -26315,9 +26668,10 @@ function createPorter(scene, onFootstep) {
       if (state.eatAge >= state.eatDuration) {
         state.isEating = false;
         state.eatAge = 0.0;
-        heldFoodGroup.visible = false;
         heldWoodGroup.visible = state.heldItem === 'wood';
         heldGrassGroup.visible = state.heldItem === 'grass';
+        heldRawMeatGroup.visible = state.heldItem === 'rawMeat';
+        heldFoodGroup.visible = state.heldItem === 'cookedMeat';
       } else {
         const dxEat = state.eatTargetPos.x - state.pos.x;
         const dzEat = state.eatTargetPos.z - state.pos.z;
@@ -30156,89 +30510,350 @@ function createEnemySystem({
   };
   const _pushTmp = { x: 0, z: 0 };
 
-  // Shared geometries so all pooled ghost rigs batch with minimal GPU memory
-  const headGeo = new THREE.SphereGeometry(0.16, 10, 8);
-  const torsoGeo = new THREE.CylinderGeometry(0.21, 0.10, 0.72, 10);
-  const shroudGeo = new THREE.CylinderGeometry(0.28, 0.15, 0.86, 10);
-  const upperArmGeo = new THREE.CylinderGeometry(0.048, 0.034, 0.40, 7);
-  const forearmGeo = new THREE.CylinderGeometry(0.032, 0.022, 0.38, 7);
-  const clawGeo = new THREE.ConeGeometry(0.012, 0.14, 5);
-  const tendrilGeo = new THREE.BoxGeometry(0.065, 0.58, 0.032);
-  const legWispGeo = new THREE.CylinderGeometry(0.045, 0.014, 0.62, 6);
+  // Cohesive floating wraith + billowing cloud-shroud geometries (tapered organic forms, no stiff toy joints)
+  const headGeo = new THREE.SphereGeometry(0.115, 16, 14);
+  const torsoGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.012, -0.62),
+    new THREE.Vector2(0.048, -0.38),
+    new THREE.Vector2(0.072, -0.14),
+    new THREE.Vector2(0.105, 0.08),
+    new THREE.Vector2(0.175, 0.28),
+    new THREE.Vector2(0.155, 0.42),
+    new THREE.Vector2(0.062, 0.50),
+    new THREE.Vector2(0.042, 0.56),
+    new THREE.Vector2(0.010, 0.59)
+  ], 16);
+  // Flowing cloud veils enveloping upper body & dissolving smoothly downward
+  const shroudGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.22, -0.96),
+    new THREE.Vector2(0.27, -0.54),
+    new THREE.Vector2(0.24, -0.15),
+    new THREE.Vector2(0.28, 0.18),
+    new THREE.Vector2(0.24, 0.44),
+    new THREE.Vector2(0.14, 0.64),
+    new THREE.Vector2(0.02, 0.78)
+  ], 18);
+  const outerMistGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.30, -1.08),
+    new THREE.Vector2(0.36, -0.56),
+    new THREE.Vector2(0.33, -0.06),
+    new THREE.Vector2(0.36, 0.30),
+    new THREE.Vector2(0.26, 0.60),
+    new THREE.Vector2(0.05, 0.86)
+  ], 18);
+  const upperArmGeo = new THREE.CylinderGeometry(0.034, 0.020, 0.44, 8, 5);
+  const forearmGeo = new THREE.CylinderGeometry(0.020, 0.005, 0.48, 8, 5);
+  const clawGeo = new THREE.ConeGeometry(0.007, 0.15, 5);
+  const tendrilGeo = new THREE.CylinderGeometry(0.042, 0.002, 1.05, 6, 6);
+  const legWispGeo = new THREE.CylinderGeometry(0.048, 0.002, 1.15, 7, 6);
   const cordGeos = Array.from({ length: CORD_SEGS }, (_, k) => {
-    const rBot = mix(0.036, 0.012, k / CORD_SEGS);
-    const rTop = mix(0.036, 0.012, (k + 1) / CORD_SEGS);
-    return new THREE.CylinderGeometry(rTop, rBot, CORD_SEG_LEN + 0.08, 6);
+    const rBot = mix(0.058, 0.018, k / CORD_SEGS);
+    const rTop = mix(0.058, 0.018, (k + 1) / CORD_SEGS);
+    return new THREE.CylinderGeometry(rTop, rBot, CORD_SEG_LEN + 0.08, 7, 4);
   });
-  const lodBodyGeo = new THREE.CylinderGeometry(0.24, 0.09, 1.48, 5);
-  const lodCordGeo = new THREE.CylinderGeometry(0.034, 0.014, 34.0, 4);
+  const lodBodyGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.04, -0.95),
+    new THREE.Vector2(0.18, -0.45),
+    new THREE.Vector2(0.26, 0.15),
+    new THREE.Vector2(0.21, 0.55),
+    new THREE.Vector2(0.06, 0.85)
+  ], 10);
+  const lodCordGeo = new THREE.CylinderGeometry(0.048, 0.016, 34.0, 5, 6);
 
-  function makeAtmoGhostMat(opts, cacheKey) {
-    const m = new THREE.MeshStandardMaterial(opts);
-    enhanceMaterialWithAtmo(m, { cacheKey, wetnessBoost: 0.35, snow: false });
+  function makeAtmoGasGhostMat(opts, gasOpts = {}) {
+    const {
+      density = 0.86,
+      swirlScale = 1.65,
+      billowAmp = 0.045,
+      edgeSoftness = 0.72,
+      golden = 0.0,
+      seed = 0.0,
+      yFlowScale = 1.0,
+      topFadeStart = 1e6,
+      topFadeEnd = 1e6,
+      isInstancedDegen = false
+    } = gasOpts;
+
+    const gasUniforms = {
+      uGasDensity: { value: density },
+      uGasSwirlScale: { value: swirlScale },
+      uGasBillowAmp: { value: billowAmp },
+      uGasEdgeSoftness: { value: edgeSoftness },
+      uGasGolden: { value: golden },
+      uGasHit: { value: 0.0 },
+      uGasAggro: { value: 0.0 },
+      uGasSeed: { value: seed },
+      uGasYFlowScale: { value: yFlowScale },
+      uGasTopFade: { value: new THREE.Vector2(topFadeStart, topFadeEnd) }
+    };
+
+    const m = new THREE.MeshStandardMaterial({
+      ...opts,
+      transparent: false,
+      depthWrite: true,
+      side: THREE.DoubleSide
+    });
+    enhanceMaterialWithAtmo(m, {
+      cacheKey: isInstancedDegen ? 'ls_ghost_gas_degen' : 'ls_ghost_gas_shared',
+      wetnessBoost: 0.10,
+      snow: false
+    });
+    const atmoCompile = m.onBeforeCompile;
+    m.customProgramCacheKey = () => (isInstancedDegen ? 'ls_atmo_cloud_degen_v2' : 'ls_atmo_cloud_v2');
+
+    m.onBeforeCompile = (shader, renderer) => {
+      if (atmoCompile) atmoCompile(shader, renderer);
+      Object.assign(shader.uniforms, gasUniforms);
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */`
+          #include <common>
+          uniform float uGasBillowAmp;
+          uniform float uGasSeed;
+          varying vec3 vLsGasLocalPos;
+          `
+        )
+        .replace(
+          '#include <begin_vertex>',
+          /* glsl */`
+          #include <begin_vertex>
+          vLsGasLocalPos = position;
+          if (uGasBillowAmp > 0.0001) {
+            float gP1 = position.y * 4.4 - uTime * 2.4 + uGasSeed * 6.2831;
+            float gP2 = position.x * 6.8 + position.z * 5.9 + uTime * 1.7 + uGasSeed * 3.14;
+            float gBillow = sin(gP1 + cos(gP2) * 0.9) * 0.62 + cos(gP1 * 0.65 - gP2 * 0.8) * 0.38;
+            transformed += objectNormal * (gBillow * uGasBillowAmp);
+          }
+          `
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */`
+          #include <common>
+          uniform float uGasDensity;
+          uniform float uGasSwirlScale;
+          uniform float uGasEdgeSoftness;
+          uniform float uGasGolden;
+          uniform float uGasHit;
+          uniform float uGasAggro;
+          uniform float uGasSeed;
+          uniform float uGasYFlowScale;
+          uniform vec2 uGasTopFade;
+          varying vec3 vLsGasLocalPos;
+
+          float lsGasHash3(vec3 p) {
+            p = fract(p * 0.1031);
+            p += dot(p, p.zyx + 31.32);
+            return fract((p.x + p.y) * p.z);
+          }
+
+          float lsGasNoise3(vec3 p) {
+            vec3 i = floor(p);
+            vec3 f = fract(p);
+            vec3 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(
+                mix(lsGasHash3(i + vec3(0.0, 0.0, 0.0)), lsGasHash3(i + vec3(1.0, 0.0, 0.0)), u.x),
+                mix(lsGasHash3(i + vec3(0.0, 1.0, 0.0)), lsGasHash3(i + vec3(1.0, 1.0, 0.0)), u.x),
+                u.y
+              ),
+              mix(
+                mix(lsGasHash3(i + vec3(0.0, 0.0, 1.0)), lsGasHash3(i + vec3(1.0, 0.0, 1.0)), u.x),
+                mix(lsGasHash3(i + vec3(0.0, 1.0, 1.0)), lsGasHash3(i + vec3(1.0, 1.0, 1.0)), u.x),
+                u.y
+              ),
+              u.z
+            );
+          }
+
+          float lsCloudOct(vec3 p) {
+            float n = lsGasNoise3(p);
+            // Smooth cumulus-style billow shaping (rounded cloud puffs, zero harsh spikes)
+            return mix(n, 1.0 - abs(n * 2.0 - 1.0), 0.36);
+          }
+
+          float lsCloudFbm4(vec3 p) {
+            float v = 0.0;
+            float a = 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.03 + vec3(13.1, 7.7, 19.3);
+            a *= 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.07 + vec3(5.3, 17.9, 11.7);
+            a *= 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.11 + vec3(23.7, 3.1, 15.9);
+            a *= 0.50;
+            v += a * lsCloudOct(p);
+            return v;
+          }
+          `
+        )
+        .replace(
+          'void main() {',
+          /* glsl */`
+          void main() {
+            vec3 lsFlowCoord = vec3(vLsWorldPos.x, vLsWorldPos.y * uGasYFlowScale, vLsWorldPos.z);
+            vec3 lsGasFlow = lsFlowCoord * uGasSwirlScale + vec3(uGasSeed * 9.7, -uTime * 1.10, uGasSeed * 5.3);
+            lsGasFlow.xz -= uWindDir * (uWindTime * 0.44);
+            float lsSwirlA = vLsWorldPos.y * 0.95 - uTime * 0.85 + uGasSeed * 6.2831;
+            lsGasFlow.xz += vec2(cos(lsSwirlA), sin(lsSwirlA)) * 0.42;
+
+            vec3 lsGasWarp = vec3(
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(1.7, 0.0, 5.2)),
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(8.3, 4.1, 2.9)),
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(3.4, 9.7, 1.1))
+            ) - 0.5;
+            float lsCloudRaw = lsCloudFbm4(lsGasFlow + lsGasWarp * 1.65);
+            // Smooth 3D cloud density spanning [0..1] with generous airy gaps between wisps
+            float lsCloudShape = smoothstep(0.38, 0.72, lsCloudRaw);
+            // Multi-scale cloudy grain in 3D world space (soft cumulus vapor tufts, not screen-door sand dots)
+            float lsCloudGrainMed = lsGasNoise3(vLsWorldPos * (uGasSwirlScale * 4.2) - vec3(0.0, uTime * 1.6, 0.0) + lsGasWarp * 1.3);
+            float lsCloudGrainFine = lsGasNoise3(vLsWorldPos * (uGasSwirlScale * 11.5) - vec3(0.0, uTime * 2.5, 0.0) + lsGasWarp * 0.8);
+            float lsCloudGrain = mix(lsCloudGrainMed, lsCloudGrainFine, 0.42);
+
+            vec3 lsGasN = normalize(vLsWorldNorm);
+            vec3 lsGasV = normalize(cameraPosition - vLsWorldPos);
+            float lsGasNdotV = abs(dot(lsGasN, lsGasV));
+            float lsGasEdge = pow(clamp(lsGasNdotV, 0.0, 1.0), uGasEdgeSoftness);
+
+            float lsCamDist = length(cameraPosition - vLsWorldPos);
+            float lsDistBoost = mix(1.0, 1.38, clamp((lsCamDist - 45.0) / 150.0, 0.0, 1.0));
+            float lsTopFade = uGasTopFade.y > uGasTopFade.x
+              ? (1.0 - smoothstep(uGasTopFade.x, uGasTopFade.y, vLsGasLocalPos.y))
+              : 1.0;
+
+            // Continuous cloud optical density [0..1]
+            float lsCloudDensity = clamp(uGasDensity * lsDistBoost * lsTopFade * mix(0.18, 1.18, lsGasEdge) * mix(0.10, 1.25, lsCloudShape), 0.0, 0.94);
+
+            // Feathered cloud-grain sampling: fine 3D cloud-vapor tufts + subtle polynomial hash mist in wispy edges
+            float lsPixelMist = lsGasHash3(vec3(gl_FragCoord.xy, 1.0));
+            float lsCloudThresh = mix(smoothstep(0.16, 0.86, lsCloudGrain), lsPixelMist, 0.22);
+            if (lsCloudDensity < lsCloudThresh) discard;
+            float lsCloudExcess = clamp((lsCloudDensity - lsCloudThresh) / 0.52, 0.0, 1.0);
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */`
+          #include <emissivemap_fragment>
+          {
+            // Volumetric cloud lighting: soft misty outer vapor -> deep dark storm-smoke core + top sky scatter
+            float lsCloudEdgeMist = (1.0 - lsCloudExcess) * 0.88 + (1.0 - lsGasEdge) * 0.42;
+            float lsCloudTopLight = clamp(lsGasN.y * 0.5 + 0.5, 0.0, 1.0) * (1.0 - lsCloudExcess * 0.62);
+            vec3 lsShadowCloud = vec3(0.014, 0.022, 0.036) * (lsCloudEdgeMist * 0.90 + lsCloudTopLight * 0.55) * (0.70 + uGasAggro * 0.65);
+            vec3 lsShadowCore = vec3(0.002, 0.003, 0.005) * lsCloudExcess;
+            vec3 lsGoldRim = vec3(0.68, 0.40, 0.06) * (lsCloudEdgeMist * 0.72 + lsCloudTopLight * 0.42) * (0.65 + uGasAggro * 0.45);
+            vec3 lsGoldCore = vec3(0.07, 0.035, 0.004) * lsCloudExcess;
+            totalEmissiveRadiance += mix(lsShadowCloud + lsShadowCore, lsGoldRim + lsGoldCore, uGasGolden);
+            totalEmissiveRadiance += vec3(0.45, 1.45, 1.85) * uGasHit * (0.45 + (1.0 - lsCloudExcess) * 0.95);
+          }
+          `
+        );
+    };
+
+    m.userData.gasUniforms = gasUniforms;
     return m;
   }
 
-  // Opaque fog-integrated obsidian materials so distant/misty ghosts vanish naturally into fog (never draw over fog)
+  // Cloud-sampled gaseous materials (no alpha blending — transparent via smooth 3D cloud-noise discard)
   function createRigBodyMat() {
-    return makeAtmoGhostMat({
-      color: 0x050508,
-      roughness: 0.34,
-      metalness: 0.18,
-      emissive: 0x07060b,
-      emissiveIntensity: 0.28,
-      transparent: false,
-      depthWrite: true
-    }, 'ls_ghost_body_v2');
+    return makeAtmoGasGhostMat({
+      color: 0x050608,
+      roughness: 0.95,
+      metalness: 0.02,
+      emissive: 0x030406,
+      emissiveIntensity: 0.16
+    }, {
+      density: 0.86,
+      swirlScale: 1.95,
+      billowAmp: 0.034,
+      edgeSoftness: 0.80
+    });
   }
 
   function createRigShroudMat() {
-    return makeAtmoGhostMat({
-      color: 0x07080e,
-      roughness: 0.55,
-      metalness: 0.05,
-      emissive: 0x05060a,
-      emissiveIntensity: 0.2,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false
-    }, 'ls_ghost_shroud_v2');
+    return makeAtmoGasGhostMat({
+      color: 0x07090e,
+      roughness: 0.97,
+      metalness: 0.01,
+      emissive: 0x04060a,
+      emissiveIntensity: 0.14
+    }, {
+      density: 0.62,
+      swirlScale: 1.35,
+      billowAmp: 0.085,
+      edgeSoftness: 0.95
+    });
   }
 
   const cordMats = Array.from({ length: CORD_SEGS }, (_, k) => {
-    const isTopFade = k >= CORD_SEGS - 3;
-    const fade = isTopFade ? mix(0.68, 0.16, (k - (CORD_SEGS - 4)) / 3) : 1.0;
-    return makeAtmoGhostMat({
+    const tSeg = k / Math.max(1, CORD_SEGS - 1);
+    const density = k < 3 ? 0.78 : mix(0.78, 0.34, (k - 2) / Math.max(1, CORD_SEGS - 3));
+    const isLast = k === CORD_SEGS - 1;
+    return makeAtmoGasGhostMat({
       color: 0x050609,
-      roughness: 0.45,
-      metalness: 0.10,
-      emissive: 0x050509,
-      emissiveIntensity: 0.2,
-      transparent: isTopFade,
-      opacity: fade,
-      depthWrite: !isTopFade
-    }, isTopFade ? 'ls_ghost_cord_fade_v2' : 'ls_ghost_cord_solid_v2');
+      roughness: 0.95,
+      metalness: 0.02,
+      emissive: 0x030406,
+      emissiveIntensity: 0.14
+    }, {
+      density,
+      swirlScale: mix(1.85, 1.15, tSeg),
+      billowAmp: 0.024,
+      edgeSoftness: 0.24,
+      yFlowScale: 0.42,
+      topFadeStart: isLast ? -CORD_SEG_LEN * 0.45 : 1e6,
+      topFadeEnd: isLast ? CORD_SEG_LEN * 0.52 : 1e6
+    });
   });
 
-  const lodMat = makeAtmoGhostMat({
-    color: 0x050508,
-    roughness: 0.40,
-    metalness: 0.14,
-    emissive: 0x06060a,
-    emissiveIntensity: 0.24,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_lod_v2');
+  const lodMat = makeAtmoGasGhostMat({
+    color: 0x06070b,
+    roughness: 0.94,
+    metalness: 0.02,
+    emissive: 0x04060a,
+    emissiveIntensity: 0.18
+  }, {
+    density: 0.96,
+    swirlScale: 1.20,
+    billowAmp: 0.045,
+    edgeSoftness: 0.44
+  });
 
-  const goldenLodMat = makeAtmoGhostMat({
-    color: 0xd9a024,
-    roughness: 0.24,
-    metalness: 0.86,
-    emissive: 0x8a5406,
-    emissiveIntensity: 0.65,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_golden_lod_v1');
+  const lodCordMat = makeAtmoGasGhostMat({
+    color: 0x050609,
+    roughness: 0.95,
+    metalness: 0.02,
+    emissive: 0x040609,
+    emissiveIntensity: 0.16
+  }, {
+    density: 0.82,
+    swirlScale: 1.10,
+    billowAmp: 0.022,
+    edgeSoftness: 0.25,
+    yFlowScale: 0.42,
+    topFadeStart: 4.0,
+    topFadeEnd: 17.0
+  });
+
+  const goldenLodMat = makeAtmoGasGhostMat({
+    color: 0x3a2206,
+    roughness: 0.88,
+    metalness: 0.15,
+    emissive: 0x4d2a04,
+    emissiveIntensity: 0.34
+  }, {
+    density: 0.86,
+    swirlScale: 1.25,
+    billowAmp: 0.048,
+    edgeSoftness: 0.42,
+    golden: 1.0
+  });
 
   // Pooled Glossy Pitch-Black Tar Spray Projectiles (launched by Golden Ghosts)
   const sprayGeo = new THREE.SphereGeometry(0.13, 7, 6);
@@ -30276,15 +30891,22 @@ function createEnemySystem({
   // Degenerated ultra-far instanced LOD (single 3-sided dark spire per horizon ghost, 1 draw call to infinity)
   const degenGeo = new THREE.CylinderGeometry(0.16, 0.04, 34.0, 3);
   degenGeo.translate(0, 16.5, 0);
-  const degenMat = makeAtmoGhostMat({
-    color: 0x050508,
-    roughness: 0.48,
-    metalness: 0.08,
-    emissive: 0x050509,
-    emissiveIntensity: 0.20,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_degen_v1');
+  const degenMat = makeAtmoGasGhostMat({
+    color: 0x050609,
+    roughness: 0.94,
+    metalness: 0.02,
+    emissive: 0x030406,
+    emissiveIntensity: 0.14
+  }, {
+    density: 1.05,
+    swirlScale: 0.95,
+    billowAmp: 0.0,
+    edgeSoftness: 0.22,
+    yFlowScale: 0.35,
+    topFadeStart: 16.0,
+    topFadeEnd: 33.5,
+    isInstancedDegen: true
+  });
   const degenMesh = new THREE.InstancedMesh(degenGeo, degenMat, MAX_DEGEN_INSTANCES);
   degenMesh.frustumCulled = false;
   degenMesh.castShadow = false;
@@ -30308,33 +30930,46 @@ function createEnemySystem({
     const bodyGroup = new THREE.Group();
     grp.add(bodyGroup);
 
+    // Gaunt V-tapered hunched silhouette
     const torso = new THREE.Mesh(torsoGeo, bodyMat);
-    torso.position.y = 0.04;
-    torso.castShadow = true;
+    torso.position.set(0, 0.06, 0.02);
+    torso.scale.set(0.92, 1.05, 0.78);
+    torso.castShadow = false;
     bodyGroup.add(torso);
 
+    // Smooth dual-layer billowing cloud cloak (inner & outer mist veils)
     const shroud = new THREE.Mesh(shroudGeo, shroudMat);
-    shroud.position.y = -0.04;
+    shroud.position.set(0, 0.05, -0.02);
+    shroud.scale.set(1.02, 1.08, 0.92);
+    shroud.castShadow = false;
     bodyGroup.add(shroud);
 
+    const outerMist = new THREE.Mesh(outerMistGeo, shroudMat);
+    outerMist.position.set(0, 0.02, -0.04);
+    outerMist.scale.set(1.05, 1.12, 0.95);
+    outerMist.castShadow = false;
+    bodyGroup.add(outerMist);
+
+    // Rounded-gaunt bowed head (no pointed cone cap)
     const headPivot = new THREE.Group();
-    headPivot.position.set(0, 0.44, 0.04);
+    headPivot.position.set(0, 0.56, 0.07);
     bodyGroup.add(headPivot);
 
     const head = new THREE.Mesh(headGeo, bodyMat);
-    head.scale.set(0.92, 1.24, 0.98);
-    head.position.y = 0.12;
-    head.castShadow = true;
+    head.scale.set(0.84, 1.18, 0.94);
+    head.position.set(0, 0.12, 0.02);
+    head.castShadow = false;
     headPivot.add(head);
 
-    // Floating tar tendrils & withered hovering legs
+    // Long, tattered smoke tendrils & trailing spectral wisps (no stubby toy legs)
     const tendrils = [];
-    for (let t = 0; t < 6; t++) {
-      const ang = (t / 6) * Math.PI * 2;
+    for (let t = 0; t < 7; t++) {
+      const ang = (t / 7) * Math.PI * 2 + (t % 2) * 0.18;
       const piv = new THREE.Group();
-      piv.position.set(Math.cos(ang) * 0.14, -0.22, Math.sin(ang) * 0.12);
-      const strip = new THREE.Mesh(tendrilGeo, bodyMat);
-      strip.position.y = -0.29;
+      piv.position.set(Math.cos(ang) * 0.16, -0.24, Math.sin(ang) * 0.14 - 0.02);
+      const strip = new THREE.Mesh(tendrilGeo, shroudMat);
+      strip.position.y = -0.44;
+      strip.scale.set(1.1, 0.85 + (t % 3) * 0.16, 1.1);
       piv.add(strip);
       bodyGroup.add(piv);
       tendrils.push(piv);
@@ -30343,39 +30978,39 @@ function createEnemySystem({
     const legs = [];
     for (const side of [-1, 1]) {
       const legPiv = new THREE.Group();
-      legPiv.position.set(side * 0.10, -0.28, -0.02);
-      const legMesh = new THREE.Mesh(legWispGeo, bodyMat);
-      legMesh.position.y = -0.31;
+      legPiv.position.set(side * 0.075, -0.34, -0.04);
+      const legMesh = new THREE.Mesh(legWispGeo, shroudMat);
+      legMesh.position.y = -0.50;
       legPiv.add(legMesh);
       bodyGroup.add(legPiv);
       legs.push(legPiv);
     }
 
-    // Articulated arms with elongated claws
+    // Gaunt arms emerging smoothly from smoky shoulders into wispy claws
     const arms = [];
     for (const side of [-1, 1]) {
       const shoulder = new THREE.Group();
-      shoulder.position.set(side * 0.23, 0.30, 0.02);
+      shoulder.position.set(side * 0.165, 0.34, 0.02);
       bodyGroup.add(shoulder);
 
       const uArm = new THREE.Mesh(upperArmGeo, bodyMat);
-      uArm.position.y = -0.20;
-      uArm.castShadow = true;
+      uArm.position.y = -0.21;
+      uArm.castShadow = false;
       shoulder.add(uArm);
 
       const elbow = new THREE.Group();
-      elbow.position.y = -0.39;
+      elbow.position.y = -0.40;
       shoulder.add(elbow);
 
       const fArm = new THREE.Mesh(forearmGeo, bodyMat);
-      fArm.position.y = -0.19;
-      fArm.castShadow = true;
+      fArm.position.y = -0.23;
+      fArm.castShadow = false;
       elbow.add(fArm);
 
-      for (const cx of [-0.016, 0, 0.016]) {
+      for (const cx of [-0.018, -0.006, 0.006, 0.018]) {
         const claw = new THREE.Mesh(clawGeo, bodyMat);
-        claw.position.set(cx, -0.43, 0.01);
-        claw.rotation.x = Math.PI;
+        claw.position.set(cx, -0.57, 0.01);
+        claw.rotation.x = Math.PI - 0.18;
         elbow.add(claw);
       }
       arms.push({ side, shoulder, elbow });
@@ -30383,7 +31018,7 @@ function createEnemySystem({
 
     // Umbilical sky cord anchored at upper back & waving ~32m upward into the sky
     const cordMount = new THREE.Group();
-    cordMount.position.set(0, 0.24, -0.12);
+    cordMount.position.set(0, 0.36, -0.10);
     grp.add(cordMount);
 
     const cordSegs = [];
@@ -30425,7 +31060,7 @@ function createEnemySystem({
     body.position.y = -0.10;
     grp.add(body);
 
-    const cord = new THREE.Mesh(lodCordGeo, lodMat);
+    const cord = new THREE.Mesh(lodCordGeo, lodCordMat);
     cord.position.y = 17.2;
     grp.add(cord);
 
@@ -30831,89 +31466,120 @@ function createEnemySystem({
     const t = timeSec + g.phase;
     const dying = g.state === 'dying';
     const chasing = g.state === 'chase' || g.state === 'attack';
+    const bodyGas = rig.bodyMat.userData.gasUniforms;
+    const shroudGas = rig.shroudMat.userData.gasUniforms;
+    const gSeed = (g.phase || 0) * 0.37;
 
     if (dying) {
       const u = clamp(1.0 - g.deathTimer / 0.65, 0.0, 1.0);
-      rig.shroudMat.opacity = 0.36 * (1.0 - u);
+      if (bodyGas) {
+        bodyGas.uGasDensity.value = 0.92 * (1.0 - u);
+        bodyGas.uGasHit.value = 1.35 * (1.0 - u);
+        bodyGas.uGasBillowAmp.value = 0.035 + u * 0.11;
+        bodyGas.uGasSeed.value = gSeed;
+      }
+      if (shroudGas) {
+        shroudGas.uGasDensity.value = 0.68 * (1.0 - u);
+        shroudGas.uGasHit.value = 1.15 * (1.0 - u);
+        shroudGas.uGasBillowAmp.value = 0.075 + u * 0.16;
+        shroudGas.uGasSeed.value = gSeed + 0.5;
+      }
       rig.bodyMat.emissive.setHex(0x38e2ff);
       rig.bodyMat.emissiveIntensity = 1.8 * (1.0 - u);
-      rig.bodyGroup.scale.setScalar(Math.max(0.02, 1.0 - u * 0.96));
+      rig.bodyGroup.scale.setScalar(1.0 + u * 0.45);
       rig.bodyGroup.rotation.x = u * 0.45;
-      rig.cordMount.position.y = 0.24 + u * 8.0;
+      rig.cordMount.position.y = 0.36 + u * 8.0;
       rig.cordMount.visible = u < 0.72;
       return;
     }
 
     rig.cordMount.visible = true;
-    rig.cordMount.position.y = 0.24;
+    rig.cordMount.position.y = 0.36;
     rig.bodyGroup.scale.setScalar(1.0);
 
-    // Fade outer spectral shroud completely before fog range so opaque core blends cleanly into atmospheric fog
-    const shroudNear = 1.0 - clamp((distToPlayer - 35.0) / 30.0, 0.0, 1.0);
+    // Thin outer cloud veil gently with distance via cloud-noise density (no alpha blending)
+    const shroudNear = 1.0 - clamp((distToPlayer - 38.0) / 35.0, 0.0, 1.0);
+    const hitF = g.hitFlashTimer > 0 ? clamp(g.hitFlashTimer / 0.45, 0.0, 1.0) : 0.0;
+    const aggroF = chasing ? 1.0 : (g.hp < g.maxHp ? 0.55 : 0.0);
+    if (bodyGas) {
+      bodyGas.uGasDensity.value = g.isGolden ? 0.68 : (chasing ? 0.76 : 0.70);
+      bodyGas.uGasBillowAmp.value = chasing ? 0.045 : 0.034;
+      bodyGas.uGasGolden.value = g.isGolden ? 1.0 : 0.0;
+      bodyGas.uGasHit.value = hitF;
+      bodyGas.uGasAggro.value = aggroF;
+      bodyGas.uGasSeed.value = gSeed;
+    }
+    if (shroudGas) {
+      shroudGas.uGasDensity.value = (g.isGolden ? 0.38 : 0.40) * shroudNear;
+      shroudGas.uGasBillowAmp.value = chasing ? 0.105 : 0.085;
+      shroudGas.uGasGolden.value = g.isGolden ? 1.0 : 0.0;
+      shroudGas.uGasHit.value = hitF * 0.85;
+      shroudGas.uGasAggro.value = aggroF;
+      shroudGas.uGasSeed.value = gSeed + 0.5;
+    }
+
     if (g.isGolden) {
-      rig.bodyMat.color.setHex(0xe5ad2a);
-      rig.bodyMat.metalness = 0.86;
-      rig.bodyMat.roughness = 0.22;
-      rig.shroudMat.color.setHex(0xffc940);
-      rig.shroudMat.emissive.setHex(0x9a620a);
-      rig.shroudMat.opacity = 0.42 * shroudNear;
+      rig.bodyMat.color.setHex(0x3a2206);
+      rig.bodyMat.metalness = 0.15;
+      rig.bodyMat.roughness = 0.88;
+      rig.shroudMat.color.setHex(0x6b400a);
+      rig.shroudMat.emissive.setHex(0x331d03);
     } else {
-      rig.bodyMat.color.setHex(0x050508);
-      rig.bodyMat.metalness = 0.18;
-      rig.bodyMat.roughness = 0.34;
-      rig.shroudMat.color.setHex(0x07080e);
-      rig.shroudMat.emissive.setHex(0x05060a);
-      rig.shroudMat.opacity = 0.36 * shroudNear;
+      rig.bodyMat.color.setHex(0x040507);
+      rig.bodyMat.metalness = 0.02;
+      rig.bodyMat.roughness = 0.95;
+      rig.shroudMat.color.setHex(0x07090e);
+      rig.shroudMat.emissive.setHex(0x04060a);
     }
 
     if (g.hitFlashTimer > 0) {
-      const hf = g.hitFlashTimer / 0.45;
+      const hf = hitF;
       rig.bodyMat.emissive.setRGB(0.28 * hf, 0.85 * hf, 1.0 * hf);
       rig.bodyMat.emissiveIntensity = 0.4 + hf * 2.4;
     } else if (g.isGolden) {
-      rig.bodyMat.emissive.setHex(g.hp < g.maxHp ? 0xb56b0d : 0x7c4a06);
-      rig.bodyMat.emissiveIntensity = (chasing ? 1.15 : 0.72) + (g.sprayWindupTimer > 0 ? 0.95 : 0.0);
+      rig.bodyMat.emissive.setHex(g.hp < g.maxHp ? 0x8c4e08 : 0x4d2a04);
+      rig.bodyMat.emissiveIntensity = (chasing ? 0.52 : 0.34) + (g.sprayWindupTimer > 0 ? 0.75 : 0.0);
     } else if (g.hp < g.maxHp) {
-      rig.bodyMat.emissive.setHex(0x14283a);
-      rig.bodyMat.emissiveIntensity = 0.55 + Math.sin(t * 7.0) * 0.2;
+      rig.bodyMat.emissive.setHex(0x0c1a26);
+      rig.bodyMat.emissiveIntensity = 0.42 + Math.sin(t * 7.0) * 0.15;
     } else {
-      rig.bodyMat.emissive.setHex(0x07060b);
-      rig.bodyMat.emissiveIntensity = chasing ? 0.42 : 0.28;
+      rig.bodyMat.emissive.setHex(0x030406);
+      rig.bodyMat.emissiveIntensity = chasing ? 0.22 : 0.15;
     }
 
     const speed = Math.hypot(g.vx, g.vz);
     const leanTarget = dying ? 0 : (g.state === 'attack'
-      ? (g.windupTimer > 0.09 ? -0.22 : 0.48)
-      : clamp(speed * 0.08, 0, 0.36));
+      ? (g.windupTimer > 0.09 ? -0.18 : 0.52)
+      : (0.14 + clamp(speed * 0.08, 0, 0.34)));
     rig.bodyGroup.rotation.x = mix(rig.bodyGroup.rotation.x, leanTarget, clamp(dt * 9.0, 0, 1));
-    rig.bodyGroup.rotation.z = Math.sin(t * 1.9) * 0.055;
+    rig.bodyGroup.rotation.z = Math.sin(t * 1.45) * 0.065;
 
-    // Head scanning or locking onto player
-    const headPitch = chasing ? (-0.12 + Math.sin(t * 6.5) * 0.08) : (0.28 + Math.sin(t * 1.1) * 0.12);
-    const headYaw = chasing ? Math.sin(t * 5.2) * 0.08 : Math.sin(t * 0.85) * 0.42;
+    // Bowed haunted head scanning or locking onto player
+    const headPitch = chasing ? (-0.08 + Math.sin(t * 6.5) * 0.08) : (0.36 + Math.sin(t * 1.05) * 0.11);
+    const headYaw = chasing ? Math.sin(t * 5.2) * 0.08 : Math.sin(t * 0.78) * 0.38;
     rig.headPivot.rotation.x = mix(rig.headPivot.rotation.x, headPitch, clamp(dt * 8.0, 0, 1));
     rig.headPivot.rotation.y = mix(rig.headPivot.rotation.y, headYaw, clamp(dt * 6.0, 0, 1));
     g.lastHeadPitch = rig.headPivot.rotation.x;
 
-    // Articulated arms: limp in idle, outstretched & clawing in chase/attack
+    // Gaunt drooping arms in idle, outstretched & clawing in chase/attack
     const slashWave = g.state === 'attack'
       ? (g.windupTimer > 0.09 ? -0.95 : 1.15)
-      : (chasing ? 0.82 + Math.sin(t * 7.2) * 0.24 : Math.sin(t * 1.55) * 0.14);
+      : (chasing ? 0.86 + Math.sin(t * 7.2) * 0.22 : (-0.18 + Math.sin(t * 1.35) * 0.12));
     for (const a of rig.arms) {
-      const spread = chasing ? (0.34 + Math.sin(t * 5.5 + a.side) * 0.10) : (0.14 + Math.sin(t * 1.2 + a.side) * 0.05);
-      a.shoulder.rotation.x = mix(a.shoulder.rotation.x, -slashWave, clamp(dt * 10.0, 0, 1));
+      const spread = chasing ? (0.28 + Math.sin(t * 5.5 + a.side) * 0.09) : (0.07 + Math.sin(t * 1.1 + a.side) * 0.04);
+      a.shoulder.rotation.x = mix(a.shoulder.rotation.x, -slashWave - a.side * 0.04, clamp(dt * 10.0, 0, 1));
       a.shoulder.rotation.z = mix(a.shoulder.rotation.z, a.side * spread, clamp(dt * 8.0, 0, 1));
-      a.elbow.rotation.x = mix(a.elbow.rotation.x, chasing ? -0.45 : (-0.22 + Math.sin(t * 1.9 + a.side) * 0.08), clamp(dt * 9.0, 0, 1));
+      a.elbow.rotation.x = mix(a.elbow.rotation.x, chasing ? -0.42 : (-0.38 + Math.sin(t * 1.6 + a.side) * 0.10), clamp(dt * 9.0, 0, 1));
       if (a.side > 0) g.lastArmSpread = a.shoulder.rotation.x;
     }
 
-    // Floating tendrils & withered legs
+    // Flowing smoke tails & tendrils
     for (let i = 0; i < rig.tendrils.length; i++) {
-      rig.tendrils[i].rotation.x = Math.sin(t * 2.6 + i * 1.1) * (chasing ? 0.28 : 0.14) - speed * 0.06;
-      rig.tendrils[i].rotation.z = Math.cos(t * 2.1 + i * 0.9) * 0.12;
+      rig.tendrils[i].rotation.x = 0.12 + Math.sin(t * 2.2 + i * 1.1) * (chasing ? 0.28 : 0.15) - speed * 0.07;
+      rig.tendrils[i].rotation.z = Math.cos(t * 1.8 + i * 0.9) * 0.14;
     }
     for (let i = 0; i < rig.legs.length; i++) {
-      rig.legs[i].rotation.x = 0.16 + Math.sin(t * 1.8 + i * Math.PI) * 0.14 - speed * 0.05;
+      rig.legs[i].rotation.x = 0.20 + Math.sin(t * 1.6 + i * Math.PI) * 0.15 - speed * 0.06;
     }
 
     // 32m Umbilical Sky Cord continuous traveling wave + chase drag
@@ -31777,11 +32443,13 @@ const {getTerrainHeight,
   findSpawnPosition,
   getCellCaves} = __mod_world;
 const {ATMO_UNIFORMS, enhanceMaterialWithAtmo} = __mod_atmosphere;
+const {getSurvivalItemTextures, createTiedGrassSheafGeometry} = __mod_textures;
 const {createEnemySystem} = __mod_enemies;
 /**
  * Survival, Temperature, Wetness, Whole-Body Water Dripping, Stamina,
  * Wood/Grass Gathering & Placement, Mechanic Arm Plasma Shooting, and Campfire System.
  */
+
 
 
 
@@ -31797,7 +32465,12 @@ const DRIP_COUNT = 120;
 const SPARK_COUNT = 72;
 const PLASMA_SHOT_COST = 20.0;
 const MAX_INVENTORY_CAPACITY = 64;
-const MAX_CARRIED_DISHES = 2;
+const MAX_RAW_MEAT = 2;
+const MAX_COOKED_MEAT = 2;
+const MAX_STARTING_RAW_MEAT = 2;
+const COOK_DURATION_SEC = 20.0;
+const COOK_RADIUS = 2.85;
+const MAX_GROUND_FOOD_ITEMS = 24;
 
 function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landmarkSys, audioSys, waterSys = null) {
   const rootGroup = new THREE.Group();
@@ -31835,8 +32508,8 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     deathReason: '',
     survivalTime: 0.0,
     chiralEssence: 0,
-    inventory: { wood: 0, grass: 0, dish: MAX_CARRIED_DISHES },
-    heldItem: 'none', // 'none' | 'wood' | 'grass'
+    inventory: { wood: 0, grass: 0, rawMeat: MAX_STARTING_RAW_MEAT, cookedMeat: 0 },
+    heldItem: 'none', // 'none' | 'wood' | 'grass' | 'rawMeat' | 'cookedMeat'
     aimMode: false,
     aimWorldPos: new THREE.Vector3(),
     aimTargetPile: null,
@@ -31854,18 +32527,45 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
   }
 
   function getInventoryTotal() {
-    return (state.inventory.wood || 0) + (state.inventory.grass || 0) + (state.inventory.dish || 0);
+    return (state.inventory.wood || 0)
+      + (state.inventory.grass || 0)
+      + (state.inventory.rawMeat || 0)
+      + (state.inventory.cookedMeat || 0);
   }
 
   // ---------------------------------------------------------------------------
   // 1. Shared Materials & Geometries for Gatherable Wood/Grass & Fire Piles
   // ---------------------------------------------------------------------------
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6c4f38, roughness: 0.90, metalness: 0.02 });
-  const woodCharMat = new THREE.MeshStandardMaterial({ color: 0x261d18, roughness: 0.94, metalness: 0.04 });
-  const dryGrassMat = new THREE.MeshStandardMaterial({ color: 0xb6a158, roughness: 0.88, metalness: 0.0, side: THREE.DoubleSide });
+  const itemTex = getSurvivalItemTextures();
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xd8ccb8,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.90,
+    metalness: 0.02
+  });
+  const woodCharMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2c24,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 0.95,
+    metalness: 0.04
+  });
+  const dryGrassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: itemTex.grassWrapMap,
+    normalMap: itemTex.grassWrapNormalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
   const hearthStoneMat = new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.86, metalness: 0.08 });
-  enhanceMaterialWithAtmo(woodMat, { cacheKey: 'ls_surv_wood_v1', wetnessBoost: 0.65, snow: true });
-  enhanceMaterialWithAtmo(dryGrassMat, { cacheKey: 'ls_surv_grass_v1', windSway: 0.16, wetnessBoost: 0.45, snow: 'plant' });
+  enhanceMaterialWithAtmo(woodMat, { cacheKey: 'ls_surv_wood_v2', wetnessBoost: 0.65, snow: true });
+  enhanceMaterialWithAtmo(dryGrassMat, { cacheKey: 'ls_surv_grass_v3', windSway: 0.0, wetnessBoost: 0.45, snow: false });
   enhanceMaterialWithAtmo(hearthStoneMat, { cacheKey: 'ls_surv_stone_v1', wetnessBoost: 0.6, snow: false });
 
   function mergePickupGeos(items) {
@@ -31912,28 +32612,26 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
 
   // Shared merged templates eliminate ~550 separate pickup draw calls & hundreds of redundant geometries
   const woodPickupGeo = mergePickupGeos([
-    [0, 0.06, 0, 0.055, 0.82, 0.15, 0.25],
-    [0.09, 0.08, 0.05, 0.045, 0.72, -0.35, 0.72],
-    [-0.08, 0.05, -0.04, 0.042, 0.68, 0.42, -0.45]
-  ].map(([px, py, pz, r, len, rx, ry]) => ({
-    geo: new THREE.CylinderGeometry(r * 0.85, r, len, 7),
-    px, py, pz, rx: Math.PI * 0.5 + rx * 0.25, ry, rz: rx
-  })));
+    {
+      geo: new THREE.CylinderGeometry(0.105, 0.132, 0.88, 12),
+      px: 0,
+      py: 0.118,
+      pz: 0,
+      rx: Math.PI * 0.5,
+      ry: 0.22,
+      rz: 0.04
+    }
+  ]);
 
-  const grassPickupGeo = mergePickupGeos(Array.from({ length: 12 }, (_, i) => {
-    const ang = (i / 12) * Math.PI * 2 + (i % 2) * 0.2;
-    const rad = 0.05 + (i % 3) * 0.065;
-    const h = 0.34 + (i % 3) * 0.10;
-    return {
-      geo: new THREE.ConeGeometry(0.055, h, 4),
-      px: Math.cos(ang) * rad,
-      py: h * 0.42,
-      pz: Math.sin(ang) * rad,
-      rx: Math.sin(ang) * 0.36,
-      ry: 0,
-      rz: -Math.cos(ang) * 0.36
-    };
-  }));
+  const grassPickupGeo = createTiedGrassSheafGeometry({
+    height: 0.62,
+    bladeCount: 52,
+    waistRadius: 0.056,
+    baseRadius: 0.16,
+    topRadius: 0.255,
+    waistFrac: 0.30,
+    seed: 71
+  });
 
   function createWoodPickupMesh() {
     const m = new THREE.Mesh(woodPickupGeo, woodMat);
@@ -32991,6 +33689,7 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
       shelterKind: 'none',
       hasWood: false,
       hasGrass: false,
+      fuelItems: [hasWood ? 'wood' : 'grass'],
       mesh: grp,
       hearthRingGroup,
       fuelGroup,
@@ -33023,25 +33722,230 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     const idx = pile.visualPieces++;
     if (kind === 'wood') {
       pile.hasWood = true;
-      for (let k = 0; k < 2; k++) {
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.045, 0.56, 7), woodMat);
-        const a = idx * 0.95 + k * 1.35;
-        log.position.set(Math.cos(a) * 0.06, 0.07 + Math.min(idx, 6) * 0.024, Math.sin(a) * 0.06);
-        log.rotation.set(Math.PI * 0.5 - 0.34, a, 0.12);
-        log.castShadow = true;
-        pile.fuelGroup.add(log);
-      }
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.076, 0.62, 10), woodMat);
+      const a = idx * 1.12;
+      log.position.set(Math.cos(a) * 0.045, 0.075 + Math.min(idx, 6) * 0.026, Math.sin(a) * 0.045);
+      log.rotation.set(Math.PI * 0.5 - 0.18, a, 0.06);
+      log.castShadow = true;
+      pile.fuelGroup.add(log);
     } else {
       pile.hasGrass = true;
-      for (let k = 0; k < 5; k++) {
-        const a = (k / 5) * Math.PI * 2 + idx * 0.7;
-        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.24, 4), dryGrassMat);
-        blade.position.set(Math.cos(a) * 0.09, 0.08 + Math.min(idx, 4) * 0.015, Math.sin(a) * 0.09);
-        blade.rotation.z = -Math.cos(a) * 0.55;
-        blade.rotation.x = Math.sin(a) * 0.55;
-        pile.fuelGroup.add(blade);
-      }
+      const sheafGeo = createTiedGrassSheafGeometry({
+        height: 0.44,
+        bladeCount: 36,
+        waistRadius: 0.044,
+        baseRadius: 0.12,
+        topRadius: 0.19,
+        waistFrac: 0.30,
+        seed: 103 + idx * 17
+      });
+      const sheaf = new THREE.Mesh(sheafGeo, dryGrassMat);
+      const a = idx * 1.15;
+      sheaf.position.set(Math.cos(a) * 0.05, 0.02 + Math.min(idx, 4) * 0.02, Math.sin(a) * 0.05);
+      sheaf.rotation.set(0.24, a, -0.14);
+      sheaf.castShadow = true;
+      pile.fuelGroup.add(sheaf);
     }
+  }
+
+  function rebuildFirePileFuelVisuals(pile) {
+    while (pile.fuelGroup.children.length > 0) {
+      const ch = pile.fuelGroup.children[0];
+      pile.fuelGroup.remove(ch);
+      if (ch.geometry) ch.geometry.dispose();
+    }
+    pile.visualPieces = 0;
+    pile.hasWood = false;
+    pile.hasGrass = false;
+    const items = pile.fuelItems || [];
+    for (let i = 0; i < items.length; i++) {
+      addFuelVisuals(pile, items[i]);
+    }
+    pile.addCount = Math.max(1, items.length);
+    updatePileScale(pile);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4b. Placed Ground Food (Raw Meat -> 20s Cooking Gauge Near Fire -> Cooked Meat)
+  // ---------------------------------------------------------------------------
+  const groundFoodItems = [];
+  let nextGroundFoodId = 1;
+  const _gMeatSlabGeo = new THREE.BoxGeometry(0.22, 0.068, 0.16, 3, 2, 3);
+  const _gMeatLobeGeo = new THREE.CylinderGeometry(0.084, 0.092, 0.064, 10);
+  const _gMeatFatGeo = new THREE.BoxGeometry(0.21, 0.022, 0.034);
+  const _gMeatBoneGeo = new THREE.CylinderGeometry(0.022, 0.020, 0.072, 8);
+  const _gMeatSkewerStoneGeo = new THREE.CylinderGeometry(0.19, 0.21, 0.028, 10);
+  const _gMeatBoneMat = new THREE.MeshStandardMaterial({ color: 0xf1e8d6, roughness: 0.56, metalness: 0.02 });
+  const _rawFleshCol = new THREE.Color(0xc92c34);
+  const _cookedFleshCol = new THREE.Color(0x7c3e1e);
+  const _rawFatCol = new THREE.Color(0xebd7c7);
+  const _cookedFatCol = new THREE.Color(0xc99652);
+
+  function updateFoodCookingGauge(item) {
+    const progress = clamp(item.cookTime / COOK_DURATION_SEC, 0.0, 1.0);
+    const remSec = Math.max(0, Math.ceil(COOK_DURATION_SEC - item.cookTime));
+    const tickKey = `${Math.floor(item.cookTime * 8)}_${remSec}`;
+    if (item.lastGaugeKey === tickKey) return;
+    item.lastGaugeKey = tickKey;
+
+    const ctx = item.gaugeCtx;
+    const w = item.gaugeCanvas.width;
+    const h = item.gaugeCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Rounded dark pill background
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+    ctx.strokeStyle = 'rgba(255, 174, 68, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(3, 3, w - 6, h - 6, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Label + remaining seconds
+    ctx.font = 'bold 18px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#ffd699';
+    ctx.textAlign = 'left';
+    ctx.fillText('COOKING', 14, 9);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${remSec}s`, w - 14, 9);
+
+    // Progress bar track & fill
+    const bx = 14;
+    const by = 34;
+    const bw = w - 28;
+    const bh = 12;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 6);
+    ctx.fill();
+
+    const fillW = Math.max(progress > 0.01 ? 8 : 0, bw * progress);
+    if (fillW > 0) {
+      const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+      grad.addColorStop(0, '#ff8828');
+      grad.addColorStop(0.65, '#ffc43d');
+      grad.addColorStop(1, '#58e688');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, fillW, bh, 6);
+      ctx.fill();
+    }
+
+    item.gaugeTex.needsUpdate = true;
+  }
+
+  function applyFoodCookVisuals(item) {
+    const p = item.cooked ? 1.0 : clamp(item.cookTime / COOK_DURATION_SEC, 0.0, 1.0);
+    item.fleshMat.color.copy(_rawFleshCol).lerp(_cookedFleshCol, p);
+    item.fleshMat.roughness = mix(0.42, 0.68, p);
+    item.fatMat.color.copy(_rawFatCol).lerp(_cookedFatCol, p);
+    item.fatMat.roughness = mix(0.48, 0.56, p);
+  }
+
+  function createGroundFoodItem(x, y, z, yaw, isCooked = false) {
+    const grp = new THREE.Group();
+    grp.position.set(x, y, z);
+    grp.rotation.y = yaw;
+
+    // Flat slate cooking stone base so meat sits cleanly above grass/moss
+    const stone = new THREE.Mesh(_gMeatSkewerStoneGeo, hearthStoneMat);
+    stone.position.y = 0.016;
+    stone.receiveShadow = true;
+    grp.add(stone);
+
+    const fleshMat = new THREE.MeshStandardMaterial({
+      color: isCooked ? _cookedFleshCol.getHex() : _rawFleshCol.getHex(),
+      map: itemTex.meatMap,
+      normalMap: itemTex.meatNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: isCooked ? 0.68 : 0.42,
+      metalness: 0.04
+    });
+    const fatMat = new THREE.MeshStandardMaterial({
+      color: isCooked ? 0xc99652 : 0xebd7c7,
+      roughness: isCooked ? 0.56 : 0.48,
+      metalness: 0.02
+    });
+
+    const slab = new THREE.Mesh(_gMeatSlabGeo, fleshMat);
+    slab.position.set(-0.014, 0.064, 0.0);
+    slab.rotation.y = 0.14;
+    slab.castShadow = true;
+    grp.add(slab);
+
+    const lobe = new THREE.Mesh(_gMeatLobeGeo, fleshMat);
+    lobe.position.set(0.066, 0.062, 0.016);
+    lobe.scale.set(1.1, 1.0, 0.92);
+    lobe.castShadow = true;
+    grp.add(lobe);
+
+    const fatRim = new THREE.Mesh(_gMeatFatGeo, fatMat);
+    fatRim.position.set(-0.012, 0.072, -0.068);
+    fatRim.rotation.y = 0.12;
+    grp.add(fatRim);
+
+    const marbling = new THREE.Mesh(_gMeatFatGeo, fatMat);
+    marbling.position.set(-0.022, 0.094, 0.008);
+    marbling.scale.set(0.72, 0.5, 0.45);
+    marbling.rotation.y = -0.35;
+    grp.add(marbling);
+
+    const bone = new THREE.Mesh(_gMeatBoneGeo, _gMeatBoneMat);
+    bone.position.set(-0.076, 0.064, -0.024);
+    grp.add(bone);
+
+    const gaugeCanvas = document.createElement('canvas');
+    gaugeCanvas.width = 200;
+    gaugeCanvas.height = 56;
+    const gaugeCtx = gaugeCanvas.getContext('2d');
+    const gaugeTex = new THREE.CanvasTexture(gaugeCanvas);
+    gaugeTex.colorSpace = THREE.SRGBColorSpace;
+    const gaugeMat = new THREE.SpriteMaterial({
+      map: gaugeTex,
+      transparent: true,
+      depthWrite: false
+    });
+    const gaugeSprite = new THREE.Sprite(gaugeMat);
+    gaugeSprite.position.set(0, 0.44, 0);
+    gaugeSprite.scale.set(0.92, 0.26, 1.0);
+    gaugeSprite.visible = false;
+    gaugeSprite.renderOrder = 19;
+    grp.add(gaugeSprite);
+
+    rootGroup.add(grp);
+
+    const item = {
+      id: `food_${nextGroundFoodId++}`,
+      x,
+      y,
+      z,
+      cooked: !!isCooked,
+      cookTime: isCooked ? COOK_DURATION_SEC : 0.0,
+      isNearFire: false,
+      mesh: grp,
+      fleshMat,
+      fatMat,
+      gaugeCanvas,
+      gaugeCtx,
+      gaugeTex,
+      gaugeMat,
+      gaugeSprite,
+      lastGaugeKey: ''
+    };
+    applyFoodCookVisuals(item);
+    return item;
+  }
+
+  function disposeGroundFoodItem(item) {
+    if (!item) return;
+    if (item.mesh && item.mesh.parent) item.mesh.parent.remove(item.mesh);
+    if (item.fleshMat) item.fleshMat.dispose();
+    if (item.fatMat) item.fatMat.dispose();
+    if (item.gaugeTex) item.gaugeTex.dispose();
+    if (item.gaugeMat) item.gaugeMat.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -33498,7 +34402,7 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
       porter.setHeldItem('none');
       return true;
     }
-    if ((kind === 'wood' || kind === 'grass') && state.inventory[kind] > 0) {
+    if ((kind === 'wood' || kind === 'grass' || kind === 'rawMeat' || kind === 'cookedMeat') && (state.inventory[kind] || 0) > 0) {
       state.heldItem = kind;
       porter.setHeldItem(kind);
       return true;
@@ -33508,19 +34412,29 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     return false;
   }
 
+  function autoSelectFallbackHeldItem() {
+    if ((state.inventory.wood || 0) > 0) selectHeldItem('wood');
+    else if ((state.inventory.grass || 0) > 0) selectHeldItem('grass');
+    else if ((state.inventory.rawMeat || 0) > 0) selectHeldItem('rawMeat');
+    else if ((state.inventory.cookedMeat || 0) > 0) selectHeldItem('cookedMeat');
+    else selectHeldItem('none');
+  }
+
   function placeHeldItem() {
     if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
     const item = state.heldItem;
-    if (item !== 'wood' && item !== 'grass') {
-      if (state.inventory.wood > 0) selectHeldItem('wood');
-      else if (state.inventory.grass > 0) selectHeldItem('grass');
+    if (item !== 'wood' && item !== 'grass' && item !== 'rawMeat' && item !== 'cookedMeat') {
+      if ((state.inventory.wood || 0) > 0) selectHeldItem('wood');
+      else if ((state.inventory.grass || 0) > 0) selectHeldItem('grass');
+      else if ((state.inventory.rawMeat || 0) > 0) selectHeldItem('rawMeat');
+      else if ((state.inventory.cookedMeat || 0) > 0) selectHeldItem('cookedMeat');
       else {
-        showStatus('Gather Wood or Grass [E] first', 2.2);
+        showStatus('No items in inventory to place!', 2.2);
         return false;
       }
     }
     const activeKind = state.heldItem;
-    if (activeKind === 'none' || state.inventory[activeKind] <= 0) return false;
+    if (activeKind === 'none' || (state.inventory[activeKind] || 0) <= 0) return false;
 
     const fwdX = Math.sin(porter.state.yaw);
     const fwdZ = Math.cos(porter.state.yaw);
@@ -33529,8 +34443,52 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     const surf = getSurfaceHeightAt(px, porter.state.pos.y + 0.5, pz);
 
     if (surf.inWater) {
-      showStatus('Cannot place fuel in water!', 2.2);
+      showStatus(
+        (activeKind === 'rawMeat' || activeKind === 'cookedMeat')
+          ? 'Cannot place food in water!'
+          : 'Cannot place fuel in water!',
+        2.2
+      );
       return false;
+    }
+
+    if (activeKind === 'rawMeat' || activeKind === 'cookedMeat') {
+      if (groundFoodItems.length >= MAX_GROUND_FOOD_ITEMS) {
+        const old = groundFoodItems.shift();
+        disposeGroundFoodItem(old);
+      }
+      const isCooked = activeKind === 'cookedMeat';
+      const foodObj = createGroundFoodItem(px, surf.y, pz, porter.state.yaw, isCooked);
+      groundFoodItems.push(foodObj);
+
+      // Check immediately if placed near a lit fire
+      let nearLit = false;
+      for (const p of firePiles) {
+        if (!p.lit) continue;
+        const r = COOK_RADIUS + Math.max(0, ((p.sizeScale || 1.0) - 1.0) * 1.1);
+        if (Math.hypot(px - p.x, pz - p.z) <= r && Math.abs(surf.y - p.y) <= 1.5) {
+          nearLit = true;
+          break;
+        }
+      }
+      if (!isCooked && nearLit) {
+        foodObj.isNearFire = true;
+        updateFoodCookingGauge(foodObj);
+        foodObj.gaugeSprite.visible = true;
+        showStatus('Placed Raw Meat near fire — cooking (20s)!', 2.6);
+      } else {
+        showStatus(
+          isCooked
+            ? 'Placed Cooked Meat on ground — press [E] to take.'
+            : 'Placed Raw Meat on ground — place near a lit fire to cook (20s)!',
+          2.6
+        );
+      }
+
+      state.inventory[activeKind] -= 1;
+      if (state.inventory[activeKind] <= 0) autoSelectFallbackHeldItem();
+      if (audioSys && audioSys.playPlace) audioSys.playPlace();
+      return true;
     }
 
     const fuelAdd = activeKind === 'wood' ? WOOD_FUEL_SEC : GRASS_FUEL_SEC;
@@ -33550,6 +34508,8 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
       existing.fuel = Math.min(MAX_FIRE_FUEL, existing.fuel + fuelAdd);
       existing.maxFuelSeen = Math.max(existing.maxFuelSeen, existing.fuel);
       existing.addCount = (existing.addCount || 1) + 1;
+      if (!existing.fuelItems) existing.fuelItems = [];
+      existing.fuelItems.push(activeKind);
       addFuelVisuals(existing, activeKind);
       updatePileScale(existing);
       showStatus(`Added ${activeKind === 'wood' ? 'Wood' : 'Grass'} fuel (${Math.round(existing.fuel)}s · x${existing.sizeScale.toFixed(2)} fire)`, 2.4);
@@ -33578,12 +34538,134 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
 
     state.inventory[activeKind] -= 1;
     if (state.inventory[activeKind] <= 0) {
-      if (state.inventory.wood > 0) selectHeldItem('wood');
-      else if (state.inventory.grass > 0) selectHeldItem('grass');
-      else selectHeldItem('none');
+      autoSelectFallbackHeldItem();
     }
     if (audioSys && audioSys.playPlace) audioSys.playPlace();
     return true;
+  }
+
+  function getNearbyPickupTargets(x, y, z, outList, maxDist = 3.4) {
+    outList.length = 0;
+    for (let i = 0; i < groundFoodItems.length; i++) {
+      const f = groundFoodItems[i];
+      if (Math.hypot(f.x - x, f.z - z) < maxDist && Math.abs(f.y - y) < 2.6) {
+        const rem = Math.max(0, Math.ceil(COOK_DURATION_SEC - f.cookTime));
+        outList.push({
+          kind: 'food',
+          item: f,
+          x: f.x,
+          y: f.y,
+          z: f.z,
+          label: f.cooked
+            ? ((state.inventory.cookedMeat || 0) >= MAX_COOKED_MEAT ? 'Eat Cooked Meat (2/2 Full)' : 'Take Cooked Meat')
+            : (f.isNearFire ? `Pick Up Raw Meat (${rem}s)` : 'Pick Up Raw Meat')
+        });
+      }
+    }
+    // Unlit fuel piles can be picked back up; burning fuel (pile.lit === true) CANNOT be picked up
+    for (let i = 0; i < firePiles.length; i++) {
+      const p = firePiles[i];
+      if (p.lit || p.fuel <= 0.01) continue;
+      if (Math.hypot(p.x - x, p.z - z) < maxDist && Math.abs(p.y - y) < 2.6) {
+        const items = p.fuelItems && p.fuelItems.length > 0
+          ? p.fuelItems
+          : [p.hasWood ? 'wood' : 'grass'];
+        const nextFuel = items[items.length - 1];
+        outList.push({
+          kind: 'fuel',
+          pile: p,
+          fuelKind: nextFuel,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          label: `Pick Up ${nextFuel === 'wood' ? 'Wood' : 'Grass'}`
+        });
+      }
+    }
+    return outList;
+  }
+
+  function pickupGroundItem(target) {
+    if (!target || state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+
+    if (target.kind === 'food') {
+      const idx = groundFoodItems.indexOf(target.item);
+      if (idx < 0) return false;
+      const f = groundFoodItems[idx];
+      if (f.cooked) {
+        const cookedCount = state.inventory.cookedMeat || 0;
+        if (cookedCount >= MAX_COOKED_MEAT || getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+          if (!startEatingCookedMeat(
+            { x: f.x, y: f.y, z: f.z },
+            `Cooked Meat full (${MAX_COOKED_MEAT}/${MAX_COOKED_MEAT}) — eating directly!`
+          )) {
+            return false;
+          }
+          groundFoodItems.splice(idx, 1);
+          disposeGroundFoodItem(f);
+          return true;
+        }
+        groundFoodItems.splice(idx, 1);
+        disposeGroundFoodItem(f);
+        state.inventory.cookedMeat = cookedCount + 1;
+        if (state.heldItem === 'none') selectHeldItem('cookedMeat');
+        if (audioSys && audioSys.playGather) audioSys.playGather();
+        showStatus(`Took Cooked Meat (${state.inventory.cookedMeat}/${MAX_COOKED_MEAT})`, 2.2);
+        return true;
+      }
+
+      if ((state.inventory.rawMeat || 0) >= MAX_RAW_MEAT) {
+        showStatus(`Raw Meat full (${MAX_RAW_MEAT}/${MAX_RAW_MEAT}) — place or cook raw meat first!`, 2.4);
+        return false;
+      }
+      if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+        showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot pick up!`, 2.4);
+        return false;
+      }
+      groundFoodItems.splice(idx, 1);
+      disposeGroundFoodItem(f);
+      state.inventory.rawMeat = (state.inventory.rawMeat || 0) + 1;
+      if (state.heldItem === 'none') selectHeldItem('rawMeat');
+      if (audioSys && audioSys.playGather) audioSys.playGather();
+      showStatus(`Picked up Raw Meat (${state.inventory.rawMeat}/${MAX_RAW_MEAT})`, 2.2);
+      return true;
+    }
+
+    if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot pick up!`, 2.4);
+      return false;
+    }
+
+    if (target.kind === 'fuel') {
+      const p = target.pile;
+      if (!p || p.lit) {
+        showStatus('Cannot pick up burning fuel!', 2.2);
+        return false;
+      }
+      const pIdx = firePiles.indexOf(p);
+      if (pIdx < 0) return false;
+      const items = p.fuelItems && p.fuelItems.length > 0
+        ? p.fuelItems
+        : [p.hasWood ? 'wood' : 'grass'];
+      const fuelKind = items.pop() || 'wood';
+      const fuelVal = fuelKind === 'wood' ? WOOD_FUEL_SEC : GRASS_FUEL_SEC;
+      p.fuel = Math.max(0, p.fuel - fuelVal);
+
+      if (items.length === 0 || p.fuel <= 0.05) {
+        if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
+        firePiles.splice(pIdx, 1);
+      } else {
+        rebuildFirePileFuelVisuals(p);
+      }
+
+      state.inventory[fuelKind] = (state.inventory[fuelKind] || 0) + 1;
+      if (state.heldItem === 'none') selectHeldItem(fuelKind);
+      if (audioSys && audioSys.playGather) audioSys.playGather();
+      showStatus(`Picked up ${fuelKind === 'wood' ? 'Wood' : 'Grass'}`, 2.0);
+      return true;
+    }
+
+    return false;
   }
 
   function resolvePlasmaImpact(hitPos, directPile = null, directGhost = null, projVel = null) {
@@ -33707,30 +34789,17 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     const label = table && table.label ? table.label : 'Table';
     if (table && (table.availableDishes !== undefined && table.availableDishes <= 0 || !table.dishId)) {
       if (table.noRegen) {
-        showStatus(`No food left on ${label} — does not regenerate`, 2.8);
+        showStatus(`No Raw Meat left on ${label} — does not regenerate`, 2.8);
         return false;
       }
       const rem = Math.max(0.02, table.regenRemainingHours || 0);
       const rh = Math.floor(rem);
       const rm = Math.max(1, Math.round((rem - rh) * 60));
       const remTxt = rh > 0 ? `${rh}h ${rm}m` : `${rm}m`;
-      showStatus(`No food left on ${label} — regenerates in ${remTxt}`, 2.8);
+      showStatus(`No Raw Meat left on ${label} — regenerates in ${remTxt}`, 2.8);
       return false;
     }
-    const pPos = porter.state.pos;
-    const targetPos = table
-      ? { x: table.worldX, y: table.worldY, z: table.worldZ }
-      : { x: pPos.x, y: pPos.y, z: pPos.z };
-    if (!porter.startEating(targetPos)) return false;
-    state.isEating = true;
-    if (table && table.dishId) {
-      if (landmarkSys && landmarkSys.consumeDish) {
-        landmarkSys.consumeDish(table.dishId, 4.0);
-      }
-    }
-    if (audioSys && audioSys.playEat) audioSys.playEat();
-    showStatus(`Eating hot dish at ${label} — restoring stamina...`, 2.6);
-    return true;
+    return takeDishFromTable(table);
   }
 
   function takeDishFromTable(table) {
@@ -33738,37 +34807,61 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     if (!table || (table.availableDishes !== undefined && table.availableDishes <= 0) || !table.dishId) {
       return eatAtTable(table);
     }
-    if ((state.inventory.dish || 0) >= MAX_CARRIED_DISHES || getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
-      return eatAtTable(table);
+    if ((state.inventory.rawMeat || 0) >= MAX_RAW_MEAT) {
+      showStatus(`Raw Meat full (${MAX_RAW_MEAT}/${MAX_RAW_MEAT}) — place or cook raw meat first!`, 2.6);
+      return false;
+    }
+    if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot take Raw Meat!`, 2.4);
+      return false;
     }
     if (landmarkSys && landmarkSys.consumeDish) {
       landmarkSys.consumeDish(table.dishId, 4.0);
     }
-    state.inventory.dish = (state.inventory.dish || 0) + 1;
+    state.inventory.rawMeat = (state.inventory.rawMeat || 0) + 1;
+    if (state.heldItem === 'none') selectHeldItem('rawMeat');
     if (audioSys && audioSys.playGather) audioSys.playGather();
-    showStatus(`Took dish into inventory (${state.inventory.dish}/${MAX_CARRIED_DISHES})`, 2.4);
+    showStatus(`Took Raw Meat (${state.inventory.rawMeat}/${MAX_RAW_MEAT} Raw) — place [F] near fire (20s) to cook!`, 2.8);
+    return true;
+  }
+
+  function startEatingCookedMeat(foodWorldPos, statusMsg) {
+    const pPos = porter.state.pos;
+    const targetPos = foodWorldPos || {
+      x: pPos.x + Math.sin(porter.state.yaw),
+      y: pPos.y,
+      z: pPos.z + Math.cos(porter.state.yaw)
+    };
+    if (!porter.startEating(targetPos)) return false;
+    state.isEating = true;
+    if (audioSys && audioSys.playEat) audioSys.playEat();
+    if (statusMsg) showStatus(statusMsg, 2.6);
+    return true;
+  }
+
+  function consumeCookedMeat() {
+    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+    if ((state.inventory.cookedMeat || 0) <= 0) {
+      if ((state.inventory.rawMeat || 0) > 0) {
+        showStatus('Cook Raw Meat near a fire first! Hold [3], press [F] near fire (20s).', 2.8);
+      } else {
+        showStatus('No Cooked Meat in inventory — take Raw Meat from a house table & cook it!', 2.6);
+      }
+      return false;
+    }
+    if (!startEatingCookedMeat(null, null)) {
+      return false;
+    }
+    state.inventory.cookedMeat -= 1;
+    if (state.heldItem === 'cookedMeat' && state.inventory.cookedMeat <= 0) {
+      state.heldItem = 'none';
+    }
+    showStatus(`Eating Cooked Meat (${state.inventory.cookedMeat}/${MAX_COOKED_MEAT} left) — restoring stamina...`, 2.6);
     return true;
   }
 
   function consumeInventoryDish() {
-    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
-    if ((state.inventory.dish || 0) <= 0) {
-      showStatus('No dishes in inventory — take from a building table!', 2.4);
-      return false;
-    }
-    const pPos = porter.state.pos;
-    if (!porter.startEating({
-      x: pPos.x + Math.sin(porter.state.yaw),
-      y: pPos.y,
-      z: pPos.z + Math.cos(porter.state.yaw)
-    })) {
-      return false;
-    }
-    state.inventory.dish -= 1;
-    state.isEating = true;
-    if (audioSys && audioSys.playEat) audioSys.playEat();
-    showStatus(`Eating carried dish (${state.inventory.dish}/${MAX_CARRIED_DISHES} left) — restoring stamina...`, 2.6);
-    return true;
+    return consumeCookedMeat();
   }
 
   const TENT_CHIRAL_COST = 5;
@@ -33895,10 +34988,11 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     state.isDead = false;
     state.isEating = false;
     state.isSitting = false;
-    state.inventory.dish = Math.min(
-      MAX_CARRIED_DISHES,
-      Math.max(state.inventory.dish || 0, MAX_CARRIED_DISHES),
-      Math.max(0, MAX_INVENTORY_CAPACITY - ((state.inventory.wood || 0) + (state.inventory.grass || 0)))
+    const usedNonFood = (state.inventory.wood || 0) + (state.inventory.grass || 0) + (state.inventory.cookedMeat || 0);
+    state.inventory.rawMeat = Math.min(
+      Math.max(state.inventory.rawMeat || 0, MAX_STARTING_RAW_MEAT),
+      MAX_RAW_MEAT,
+      Math.max(0, MAX_INVENTORY_CAPACITY - usedNonFood)
     );
     state.tentCharges = 0;
     state.tentPrinting = false;
@@ -34164,6 +35258,75 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     state.nearShelterFire = inShelter && nearestShelterFireDist <= 9.5;
     state.nearFireEfficiency = nearestFirePile ? (nearestFirePile.isSheltered ? 1.0 : 0.5) : 0.0;
 
+    // Update ground food items (20s cooking near any lit fire + floating cooking gauge)
+    for (let fi = 0; fi < groundFoodItems.length; fi++) {
+      const f = groundFoodItems[fi];
+      if (!f.cooked) {
+        let nearLitFire = false;
+        for (let pi = 0; pi < firePiles.length; pi++) {
+          const p = firePiles[pi];
+          if (!p.lit) continue;
+          const cookRad = COOK_RADIUS + Math.max(0, ((p.sizeScale || 1.0) - 1.0) * 1.1);
+          if (Math.hypot(f.x - p.x, f.z - p.z) <= cookRad && Math.abs(f.y - p.y) <= 1.5) {
+            nearLitFire = true;
+            break;
+          }
+        }
+        f.isNearFire = nearLitFire;
+        if (nearLitFire && isPlaying && !state.isDead) {
+          f.cookTime = Math.min(COOK_DURATION_SEC, f.cookTime + safeDt);
+          applyFoodCookVisuals(f);
+          updateFoodCookingGauge(f);
+          f.gaugeSprite.visible = true;
+          if (Math.random() < safeDt * 4.5) {
+            emitParticle(
+              f.x + (Math.random() - 0.5) * 0.14,
+              f.y + 0.12,
+              f.z + (Math.random() - 0.5) * 0.14,
+              (Math.random() - 0.5) * 0.25,
+              0.45 + Math.random() * 0.45,
+              (Math.random() - 0.5) * 0.25,
+              0.55,
+              2,
+              1.1
+            );
+          }
+          if (f.cookTime >= COOK_DURATION_SEC) {
+            f.cooked = true;
+            f.isNearFire = false;
+            f.gaugeSprite.visible = false;
+            applyFoodCookVisuals(f);
+            if (audioSys && audioSys.playPrintCompleteChime) audioSys.playPrintCompleteChime();
+            else if (audioSys && audioSys.playGather) audioSys.playGather();
+            if (Math.hypot(f.x - pPos.x, f.z - pPos.z) < 14.0) {
+              showStatus('Meat cooked! Press [E] to take Cooked Meat.', 2.8);
+            }
+          }
+        } else if (nearLitFire) {
+          updateFoodCookingGauge(f);
+          f.gaugeSprite.visible = true;
+        } else {
+          f.gaugeSprite.visible = false;
+        }
+      } else {
+        f.isNearFire = false;
+        f.gaugeSprite.visible = false;
+        if (Math.random() < safeDt * 2.5) {
+          emitParticle(
+            f.x + (Math.random() - 0.5) * 0.10,
+            f.y + 0.12,
+            f.z + (Math.random() - 0.5) * 0.10,
+            (Math.random() - 0.5) * 0.18,
+            0.35 + Math.random() * 0.35,
+            (Math.random() - 0.5) * 0.18,
+            0.50,
+            2,
+            0.85
+          );
+        }
+      }
+    }
+
     // -------------------------------------------------------------------------
     // Environment Temperature (Height + Weather + Night + Wind Chill + Shelter + Fire)
     // Outdoor fire only gives 50% heat efficiency; larger fire boosts reach
@@ -34219,11 +35382,11 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
       }
 
       if (state.nearShelterFire && state.wetness > 0.0) {
-        const drySpeed = state.isSitting ? 0.36 : 0.22;
+        const drySpeed = state.isSitting ? 0.18 : 0.11;
         state.wetness = Math.max(0.0, state.wetness - drySpeed * safeDt);
       } else if (!inWater && !inRain && !inSnow && (inShelter || isDaytime) && state.wetness > 0.0) {
         // Non-raining daytime or indoor shelter dries wetness very slowly
-        state.wetness = Math.max(0.0, state.wetness - 0.012 * safeDt);
+        state.wetness = Math.max(0.0, state.wetness - 0.006 * safeDt);
       }
 
       state.isWet = state.wetness > 0.12;
@@ -34324,7 +35487,7 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     }
 
     // -------------------------------------------------------------------------
-    // Solar Plasma Energy Recharge (full speed outdoors in daylight; 1/10 indoors or night)
+    // Solar Plasma Energy Recharge (full speed outdoors in daylight; 1/10 indoors or night; 2x faster at night near fire)
     // -------------------------------------------------------------------------
     const inDaylight = ATMO_UNIFORMS.uNightFactor.value < 0.45;
     const solarFull = !inShelter && inDaylight;
@@ -34332,9 +35495,10 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     state.plasmaRecharging = chargeAllowed && state.plasmaEnergy < state.maxPlasmaEnergy - 0.05;
     if (chargeAllowed && state.plasmaEnergy < state.maxPlasmaEnergy) {
       const sunStrength = clamp((1.0 - ATMO_UNIFORMS.uNightFactor.value * 1.4) * mix(1.0, 0.45, wx.cloudCoverage), 0.30, 1.0);
+      const nightRate = state.nearAnyFire ? 2.4 : 1.2;
       const rechargeRate = solarFull
         ? (12.0 * sunStrength)
-        : (inDaylight ? 12.0 * sunStrength * 0.1 : 1.2);
+        : (inDaylight ? (12.0 * sunStrength * 0.1) : nightRate);
       state.plasmaEnergy = Math.min(state.maxPlasmaEnergy, state.plasmaEnergy + rechargeRate * safeDt);
     }
 
@@ -34512,6 +35676,10 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
       if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
     }
     firePiles.length = 0;
+    for (const f of groundFoodItems) {
+      disposeGroundFoodItem(f);
+    }
+    groundFoodItems.length = 0;
     for (const pl of fireLights) pl.intensity = 0.0;
     for (const proj of plasmaProjectiles) {
       proj.active = false;
@@ -34527,7 +35695,8 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     state.chiralEssence = 0;
     state.inventory.wood = 0;
     state.inventory.grass = 0;
-    state.inventory.dish = MAX_CARRIED_DISHES;
+    state.inventory.rawMeat = MAX_STARTING_RAW_MEAT;
+    state.inventory.cookedMeat = 0;
     selectHeldItem('none');
     if (enemySys) enemySys.clear(true);
     state.enemiesNeutralized = 0;
@@ -34567,9 +35736,12 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     setSelectedGatherNode,
     selectHeldItem,
     placeHeldItem,
+    getNearbyPickupTargets,
+    pickupGroundItem,
     shootPlasma,
     eatAtTable,
     takeDishFromTable,
+    consumeCookedMeat,
     consumeInventoryDish,
     getInventoryTotal,
     printTent,
@@ -34594,7 +35766,11 @@ function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landm
     plasmaSpeed: PLASMA_SPEED,
     plasmaShotCost: PLASMA_SHOT_COST,
     maxInventoryCapacity: MAX_INVENTORY_CAPACITY,
-    maxCarriedDishes: MAX_CARRIED_DISHES,
+    maxRawMeat: MAX_RAW_MEAT,
+    maxCookedMeat: MAX_COOKED_MEAT,
+    cookDurationSec: COOK_DURATION_SEC,
+    cookRadius: COOK_RADIUS,
+    getGroundFoodItems: () => groundFoodItems,
     setMobileMode: (v) => getOrInitEnemySys().setMobileMode(v),
     getEnemies: () => getOrInitEnemySys().getEnemiesSummary(porter.state.pos.x, porter.state.pos.z),
     spawnGhostAt: (x, z, variant = null) => getOrInitEnemySys().spawnGhostAt(x, z, variant),
@@ -35408,6 +36584,7 @@ const _candDoors = [];
 const _candTables = [];
 const _candTentTables = [];
 const _candGather = [];
+const _candPickups = [];
 const _candProj = new THREE.Vector3();
 const _candCamDir = new THREE.Vector3();
 const _candToTarget = new THREE.Vector3();
@@ -35508,19 +36685,21 @@ function getContextAction() {
     const addTableCand = (t) => {
       if (t.availableDishes > 0) {
         const sv = survivalSys.state;
-        const canTake = (sv.inventory.dish || 0) < survivalSys.maxCarriedDishes && survivalSys.getInventoryTotal() < survivalSys.maxInventoryCapacity;
+        const rawMax = survivalSys.maxRawMeat || 2;
+        const rawFull = (sv.inventory.rawMeat || 0) >= rawMax;
+        const canTake = !rawFull && survivalSys.getInventoryTotal() < survivalSys.maxInventoryCapacity;
         consider(t.worldX, t.worldY + 0.12, t.worldZ, {
           type: canTake ? 'table_take' : 'table',
           table: t,
           label: canTake
-            ? `Take Dish (${sv.inventory.dish || 0}/${survivalSys.maxCarriedDishes})`
-            : `Eat Dish (${t.availableDishes}/${t.totalDishes})`
+            ? `Take Raw Meat (${sv.inventory.rawMeat || 0}/${rawMax})`
+            : (rawFull ? `Raw Meat Full (${rawMax}/${rawMax})` : 'Inventory Full (Raw Meat)')
         });
       } else if (t.noRegen) {
         consider(t.worldX, t.worldY + 0.85, t.worldZ, {
           type: 'table_empty',
           table: t,
-          label: 'Dishes Empty (No Regen)'
+          label: 'Raw Meat Empty (No Regen)'
         });
       } else {
         const rem = Math.max(0.02, t.regenRemainingHours || 0);
@@ -35530,7 +36709,7 @@ function getContextAction() {
         consider(t.worldX, t.worldY + 0.85, t.worldZ, {
           type: 'table_empty',
           table: t,
-          label: `Dishes Empty (${remTxt})`
+          label: `Raw Meat Empty (${remTxt})`
         });
       }
     };
@@ -35547,6 +36726,17 @@ function getContextAction() {
         node: n,
         label: n.kind === 'chiral' ? 'Collect Chiral Essence' : `Gather ${n.kind === 'wood' ? 'Wood' : 'Grass'}`
       });
+    }
+    if (survivalSys.getNearbyPickupTargets) {
+      survivalSys.getNearbyPickupTargets(px, py, pz, _candPickups);
+      for (let i = 0; i < _candPickups.length; i++) {
+        const pt = _candPickups[i];
+        consider(pt.x, pt.y + 0.22, pt.z, {
+          type: 'pickup_ground',
+          pickupTarget: pt,
+          label: pt.label
+        });
+      }
     }
   }
 
@@ -35596,6 +36786,8 @@ function performContextAction() {
       return survivalSys.eatAtTable(act.table);
     case 'gather':
       return survivalSys.gatherNearby(act.node);
+    case 'pickup_ground':
+      return survivalSys.pickupGroundItem(act.pickupTarget);
     default:
       return false;
   }
@@ -36033,6 +37225,18 @@ function ensureAudioStarted() {
   audioSys.init();
 }
 
+function activateInventorySlot(kind) {
+  if (kind === 'cookedMeat') {
+    if (survivalSys.state.heldItem === 'cookedMeat') {
+      survivalSys.consumeCookedMeat();
+    } else {
+      survivalSys.selectHeldItem('cookedMeat');
+    }
+    return;
+  }
+  survivalSys.selectHeldItem(survivalSys.state.heldItem === kind ? 'none' : kind);
+}
+
 window.addEventListener('keydown', (e) => {
   if (gameState === 'title') {
     if (e.key === 'Enter' || e.code === 'Space') {
@@ -36066,13 +37270,16 @@ window.addEventListener('keydown', (e) => {
     survivalSys.placeHeldItem();
   }
   if (k === '1' && !e.repeat) {
-    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
+    activateInventorySlot('wood');
   }
   if (k === '2' && !e.repeat) {
-    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
+    activateInventorySlot('grass');
   }
   if (k === '3' && !e.repeat) {
-    survivalSys.consumeInventoryDish();
+    activateInventorySlot('rawMeat');
+  }
+  if (k === '4' && !e.repeat) {
+    activateInventorySlot('cookedMeat');
   }
   if (e.key === 'Tab' && !e.repeat) {
     e.preventDefault();
@@ -36475,10 +37682,12 @@ const elColdVignette = document.getElementById('cold-vignette');
 const elSurvivalToast = document.getElementById('survival-toast');
 const elSlotWood = document.getElementById('slot-wood');
 const elSlotGrass = document.getElementById('slot-grass');
-const elSlotDish = document.getElementById('slot-dish');
+const elSlotRawMeat = document.getElementById('slot-raw-meat');
+const elSlotCookedMeat = document.getElementById('slot-cooked-meat');
 const elCountWood = document.getElementById('count-wood');
 const elCountGrass = document.getElementById('count-grass');
-const elCountDish = document.getElementById('count-dish');
+const elCountRawMeat = document.getElementById('count-raw-meat');
+const elCountCookedMeat = document.getElementById('count-cooked-meat');
 const elCountChiral = document.getElementById('count-chiral');
 const elConsoleHoloBar = document.getElementById('console-holo-bar');
 const elBtnHoloTent = document.getElementById('btn-holo-tent');
@@ -36503,15 +37712,10 @@ function stopButtonBubble(el, fn) {
   });
 }
 
-stopButtonBubble(elSlotWood, () => {
-  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
-});
-stopButtonBubble(elSlotGrass, () => {
-  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
-});
-stopButtonBubble(elSlotDish, () => {
-  survivalSys.consumeInventoryDish();
-});
+stopButtonBubble(elSlotWood, () => activateInventorySlot('wood'));
+stopButtonBubble(elSlotGrass, () => activateInventorySlot('grass'));
+stopButtonBubble(elSlotRawMeat, () => activateInventorySlot('rawMeat'));
+stopButtonBubble(elSlotCookedMeat, () => activateInventorySlot('cookedMeat'));
 stopButtonBubble(elBtnPlace, () => survivalSys.placeHeldItem());
 stopButtonBubble(elBtnTent, () => survivalSys.printTent());
 let hoveredHoloBtn = null;
@@ -36656,12 +37860,16 @@ function refreshSurvivalHud() {
       elColdVignette.style.opacity = opStr;
     }
   }
-  const dishCount = sv.inventory.dish || 0;
-  const invTotal = (sv.inventory.wood || 0) + (sv.inventory.grass || 0) + dishCount;
+  const rawCount = sv.inventory.rawMeat || 0;
+  const cookedCount = sv.inventory.cookedMeat || 0;
+  const rawMax = survivalSys.maxRawMeat || 2;
+  const cookedMax = survivalSys.maxCookedMeat || 2;
+  const invTotal = (sv.inventory.wood || 0) + (sv.inventory.grass || 0) + rawCount + cookedCount;
   const invCap = survivalSys.maxInventoryCapacity || 64;
   hudText(elCountWood, String(sv.inventory.wood));
   hudText(elCountGrass, String(sv.inventory.grass));
-  hudText(elCountDish, String(dishCount));
+  hudText(elCountRawMeat, `${rawCount}/${rawMax}`);
+  hudText(elCountCookedMeat, `${cookedCount}/${cookedMax}`);
   hudText(elCountChiral, String(sv.chiralEssence || 0));
   if (elInvCapacity) {
     hudText(elInvCapacity, `${invTotal}/${invCap}`);
@@ -36676,14 +37884,18 @@ function refreshSurvivalHud() {
     hudClass(elSlotGrass, 'active', sv.heldItem === 'grass');
     hudDisabled(elSlotGrass, sv.inventory.grass <= 0);
   }
-  if (elSlotDish) {
-    hudClass(elSlotDish, 'active', sv.isEating && dishCount > 0);
-    hudDisabled(elSlotDish, dishCount <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating);
+  if (elSlotRawMeat) {
+    hudClass(elSlotRawMeat, 'active', sv.heldItem === 'rawMeat');
+    hudDisabled(elSlotRawMeat, rawCount <= 0);
+  }
+  if (elSlotCookedMeat) {
+    hudClass(elSlotCookedMeat, 'active', sv.heldItem === 'cookedMeat' || (sv.isEating && cookedCount > 0));
+    hudDisabled(elSlotCookedMeat, cookedCount <= 0);
   }
   if (elBtnPlace) {
-    const hasFuel = (sv.inventory.wood + sv.inventory.grass) > 0;
-    hudClass(elBtnPlace, 'hidden', !hasFuel);
-    hudDisabled(elBtnPlace, !hasFuel || bikeSys.state.riding || sv.isDead || sv.isEating);
+    const hasPlaceable = invTotal > 0;
+    hudClass(elBtnPlace, 'hidden', !hasPlaceable);
+    hudDisabled(elBtnPlace, !hasPlaceable || bikeSys.state.riding || sv.isDead || sv.isEating);
   }
   if (elBtnTent) {
     if (sv.tentRefilling) {
@@ -36714,7 +37926,10 @@ function refreshSurvivalHud() {
   }
   const ctxAct = getContextAction();
   if (survivalSys.setSelectedGatherNode) {
-    survivalSys.setSelectedGatherNode(ctxAct && ctxAct.type === 'gather' ? ctxAct.node : null);
+    const ringTarget = ctxAct && ctxAct.type === 'gather'
+      ? ctxAct.node
+      : (ctxAct && ctxAct.type === 'pickup_ground' ? ctxAct.pickupTarget : null);
+    survivalSys.setSelectedGatherNode(ringTarget);
   }
   const nearHoloCon = (!sv.isDead && !bikeSys.state.riding && !bikeSys.state.printing && landmarkSys.getNearestOutpostConsole)
     ? landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
@@ -38159,8 +39374,18 @@ window.__LANDSTRANDING__ = {
       inventory: { ...sv.inventory },
       inventoryTotal: survivalSys.getInventoryTotal(),
       inventoryCapacity: survivalSys.maxInventoryCapacity,
-      maxCarriedDishes: survivalSys.maxCarriedDishes,
       heldItem: sv.heldItem,
+      groundFood: (survivalSys.getGroundFoodItems ? survivalSys.getGroundFoodItems() : []).map((f) => ({
+        id: f.id,
+        x: Number(f.x.toFixed(2)),
+        y: Number(f.y.toFixed(2)),
+        z: Number(f.z.toFixed(2)),
+        cooked: !!f.cooked,
+        cookTime: Number(f.cookTime.toFixed(2)),
+        cookProgress: Number((f.cookTime / (survivalSys.cookDurationSec || 20.0)).toFixed(3)),
+        isNearFire: !!f.isNearFire,
+        gaugeVisible: !!(f.gaugeSprite && f.gaugeSprite.visible)
+      })),
       aimMode: sv.aimMode,
       armAimActive: porter.state.armAimActive,
       armAimInfo: porter.getArmAimInfo ? porter.getArmAimInfo() : null,
@@ -38193,6 +39418,11 @@ window.__LANDSTRANDING__ = {
   },
   gatherNearby() {
     return survivalSys.gatherNearby();
+  },
+  consumeCookedMeat() {
+    const ok = survivalSys.consumeCookedMeat();
+    refreshSurvivalHud();
+    return ok;
   },
   consumeInventoryDish() {
     const ok = survivalSys.consumeInventoryDish();

@@ -84,89 +84,350 @@ export function createEnemySystem({
   };
   const _pushTmp = { x: 0, z: 0 };
 
-  // Shared geometries so all pooled ghost rigs batch with minimal GPU memory
-  const headGeo = new THREE.SphereGeometry(0.16, 10, 8);
-  const torsoGeo = new THREE.CylinderGeometry(0.21, 0.10, 0.72, 10);
-  const shroudGeo = new THREE.CylinderGeometry(0.28, 0.15, 0.86, 10);
-  const upperArmGeo = new THREE.CylinderGeometry(0.048, 0.034, 0.40, 7);
-  const forearmGeo = new THREE.CylinderGeometry(0.032, 0.022, 0.38, 7);
-  const clawGeo = new THREE.ConeGeometry(0.012, 0.14, 5);
-  const tendrilGeo = new THREE.BoxGeometry(0.065, 0.58, 0.032);
-  const legWispGeo = new THREE.CylinderGeometry(0.045, 0.014, 0.62, 6);
+  // Cohesive floating wraith + billowing cloud-shroud geometries (tapered organic forms, no stiff toy joints)
+  const headGeo = new THREE.SphereGeometry(0.115, 16, 14);
+  const torsoGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.012, -0.62),
+    new THREE.Vector2(0.048, -0.38),
+    new THREE.Vector2(0.072, -0.14),
+    new THREE.Vector2(0.105, 0.08),
+    new THREE.Vector2(0.175, 0.28),
+    new THREE.Vector2(0.155, 0.42),
+    new THREE.Vector2(0.062, 0.50),
+    new THREE.Vector2(0.042, 0.56),
+    new THREE.Vector2(0.010, 0.59)
+  ], 16);
+  // Flowing cloud veils enveloping upper body & dissolving smoothly downward
+  const shroudGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.22, -0.96),
+    new THREE.Vector2(0.27, -0.54),
+    new THREE.Vector2(0.24, -0.15),
+    new THREE.Vector2(0.28, 0.18),
+    new THREE.Vector2(0.24, 0.44),
+    new THREE.Vector2(0.14, 0.64),
+    new THREE.Vector2(0.02, 0.78)
+  ], 18);
+  const outerMistGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.30, -1.08),
+    new THREE.Vector2(0.36, -0.56),
+    new THREE.Vector2(0.33, -0.06),
+    new THREE.Vector2(0.36, 0.30),
+    new THREE.Vector2(0.26, 0.60),
+    new THREE.Vector2(0.05, 0.86)
+  ], 18);
+  const upperArmGeo = new THREE.CylinderGeometry(0.034, 0.020, 0.44, 8, 5);
+  const forearmGeo = new THREE.CylinderGeometry(0.020, 0.005, 0.48, 8, 5);
+  const clawGeo = new THREE.ConeGeometry(0.007, 0.15, 5);
+  const tendrilGeo = new THREE.CylinderGeometry(0.042, 0.002, 1.05, 6, 6);
+  const legWispGeo = new THREE.CylinderGeometry(0.048, 0.002, 1.15, 7, 6);
   const cordGeos = Array.from({ length: CORD_SEGS }, (_, k) => {
-    const rBot = mix(0.036, 0.012, k / CORD_SEGS);
-    const rTop = mix(0.036, 0.012, (k + 1) / CORD_SEGS);
-    return new THREE.CylinderGeometry(rTop, rBot, CORD_SEG_LEN + 0.08, 6);
+    const rBot = mix(0.058, 0.018, k / CORD_SEGS);
+    const rTop = mix(0.058, 0.018, (k + 1) / CORD_SEGS);
+    return new THREE.CylinderGeometry(rTop, rBot, CORD_SEG_LEN + 0.08, 7, 4);
   });
-  const lodBodyGeo = new THREE.CylinderGeometry(0.24, 0.09, 1.48, 5);
-  const lodCordGeo = new THREE.CylinderGeometry(0.034, 0.014, 34.0, 4);
+  const lodBodyGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.04, -0.95),
+    new THREE.Vector2(0.18, -0.45),
+    new THREE.Vector2(0.26, 0.15),
+    new THREE.Vector2(0.21, 0.55),
+    new THREE.Vector2(0.06, 0.85)
+  ], 10);
+  const lodCordGeo = new THREE.CylinderGeometry(0.048, 0.016, 34.0, 5, 6);
 
-  function makeAtmoGhostMat(opts, cacheKey) {
-    const m = new THREE.MeshStandardMaterial(opts);
-    enhanceMaterialWithAtmo(m, { cacheKey, wetnessBoost: 0.35, snow: false });
+  function makeAtmoGasGhostMat(opts, gasOpts = {}) {
+    const {
+      density = 0.86,
+      swirlScale = 1.65,
+      billowAmp = 0.045,
+      edgeSoftness = 0.72,
+      golden = 0.0,
+      seed = 0.0,
+      yFlowScale = 1.0,
+      topFadeStart = 1e6,
+      topFadeEnd = 1e6,
+      isInstancedDegen = false
+    } = gasOpts;
+
+    const gasUniforms = {
+      uGasDensity: { value: density },
+      uGasSwirlScale: { value: swirlScale },
+      uGasBillowAmp: { value: billowAmp },
+      uGasEdgeSoftness: { value: edgeSoftness },
+      uGasGolden: { value: golden },
+      uGasHit: { value: 0.0 },
+      uGasAggro: { value: 0.0 },
+      uGasSeed: { value: seed },
+      uGasYFlowScale: { value: yFlowScale },
+      uGasTopFade: { value: new THREE.Vector2(topFadeStart, topFadeEnd) }
+    };
+
+    const m = new THREE.MeshStandardMaterial({
+      ...opts,
+      transparent: false,
+      depthWrite: true,
+      side: THREE.DoubleSide
+    });
+    enhanceMaterialWithAtmo(m, {
+      cacheKey: isInstancedDegen ? 'ls_ghost_gas_degen' : 'ls_ghost_gas_shared',
+      wetnessBoost: 0.10,
+      snow: false
+    });
+    const atmoCompile = m.onBeforeCompile;
+    m.customProgramCacheKey = () => (isInstancedDegen ? 'ls_atmo_cloud_degen_v2' : 'ls_atmo_cloud_v2');
+
+    m.onBeforeCompile = (shader, renderer) => {
+      if (atmoCompile) atmoCompile(shader, renderer);
+      Object.assign(shader.uniforms, gasUniforms);
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */`
+          #include <common>
+          uniform float uGasBillowAmp;
+          uniform float uGasSeed;
+          varying vec3 vLsGasLocalPos;
+          `
+        )
+        .replace(
+          '#include <begin_vertex>',
+          /* glsl */`
+          #include <begin_vertex>
+          vLsGasLocalPos = position;
+          if (uGasBillowAmp > 0.0001) {
+            float gP1 = position.y * 4.4 - uTime * 2.4 + uGasSeed * 6.2831;
+            float gP2 = position.x * 6.8 + position.z * 5.9 + uTime * 1.7 + uGasSeed * 3.14;
+            float gBillow = sin(gP1 + cos(gP2) * 0.9) * 0.62 + cos(gP1 * 0.65 - gP2 * 0.8) * 0.38;
+            transformed += objectNormal * (gBillow * uGasBillowAmp);
+          }
+          `
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */`
+          #include <common>
+          uniform float uGasDensity;
+          uniform float uGasSwirlScale;
+          uniform float uGasEdgeSoftness;
+          uniform float uGasGolden;
+          uniform float uGasHit;
+          uniform float uGasAggro;
+          uniform float uGasSeed;
+          uniform float uGasYFlowScale;
+          uniform vec2 uGasTopFade;
+          varying vec3 vLsGasLocalPos;
+
+          float lsGasHash3(vec3 p) {
+            p = fract(p * 0.1031);
+            p += dot(p, p.zyx + 31.32);
+            return fract((p.x + p.y) * p.z);
+          }
+
+          float lsGasNoise3(vec3 p) {
+            vec3 i = floor(p);
+            vec3 f = fract(p);
+            vec3 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(
+                mix(lsGasHash3(i + vec3(0.0, 0.0, 0.0)), lsGasHash3(i + vec3(1.0, 0.0, 0.0)), u.x),
+                mix(lsGasHash3(i + vec3(0.0, 1.0, 0.0)), lsGasHash3(i + vec3(1.0, 1.0, 0.0)), u.x),
+                u.y
+              ),
+              mix(
+                mix(lsGasHash3(i + vec3(0.0, 0.0, 1.0)), lsGasHash3(i + vec3(1.0, 0.0, 1.0)), u.x),
+                mix(lsGasHash3(i + vec3(0.0, 1.0, 1.0)), lsGasHash3(i + vec3(1.0, 1.0, 1.0)), u.x),
+                u.y
+              ),
+              u.z
+            );
+          }
+
+          float lsCloudOct(vec3 p) {
+            float n = lsGasNoise3(p);
+            // Smooth cumulus-style billow shaping (rounded cloud puffs, zero harsh spikes)
+            return mix(n, 1.0 - abs(n * 2.0 - 1.0), 0.36);
+          }
+
+          float lsCloudFbm4(vec3 p) {
+            float v = 0.0;
+            float a = 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.03 + vec3(13.1, 7.7, 19.3);
+            a *= 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.07 + vec3(5.3, 17.9, 11.7);
+            a *= 0.52;
+            v += a * lsCloudOct(p);
+            p = p * 2.11 + vec3(23.7, 3.1, 15.9);
+            a *= 0.50;
+            v += a * lsCloudOct(p);
+            return v;
+          }
+          `
+        )
+        .replace(
+          'void main() {',
+          /* glsl */`
+          void main() {
+            vec3 lsFlowCoord = vec3(vLsWorldPos.x, vLsWorldPos.y * uGasYFlowScale, vLsWorldPos.z);
+            vec3 lsGasFlow = lsFlowCoord * uGasSwirlScale + vec3(uGasSeed * 9.7, -uTime * 1.10, uGasSeed * 5.3);
+            lsGasFlow.xz -= uWindDir * (uWindTime * 0.44);
+            float lsSwirlA = vLsWorldPos.y * 0.95 - uTime * 0.85 + uGasSeed * 6.2831;
+            lsGasFlow.xz += vec2(cos(lsSwirlA), sin(lsSwirlA)) * 0.42;
+
+            vec3 lsGasWarp = vec3(
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(1.7, 0.0, 5.2)),
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(8.3, 4.1, 2.9)),
+              lsGasNoise3(lsGasFlow * 0.58 + vec3(3.4, 9.7, 1.1))
+            ) - 0.5;
+            float lsCloudRaw = lsCloudFbm4(lsGasFlow + lsGasWarp * 1.65);
+            // Smooth 3D cloud density spanning [0..1] with generous airy gaps between wisps
+            float lsCloudShape = smoothstep(0.38, 0.72, lsCloudRaw);
+            // Multi-scale cloudy grain in 3D world space (soft cumulus vapor tufts, not screen-door sand dots)
+            float lsCloudGrainMed = lsGasNoise3(vLsWorldPos * (uGasSwirlScale * 4.2) - vec3(0.0, uTime * 1.6, 0.0) + lsGasWarp * 1.3);
+            float lsCloudGrainFine = lsGasNoise3(vLsWorldPos * (uGasSwirlScale * 11.5) - vec3(0.0, uTime * 2.5, 0.0) + lsGasWarp * 0.8);
+            float lsCloudGrain = mix(lsCloudGrainMed, lsCloudGrainFine, 0.42);
+
+            vec3 lsGasN = normalize(vLsWorldNorm);
+            vec3 lsGasV = normalize(cameraPosition - vLsWorldPos);
+            float lsGasNdotV = abs(dot(lsGasN, lsGasV));
+            float lsGasEdge = pow(clamp(lsGasNdotV, 0.0, 1.0), uGasEdgeSoftness);
+
+            float lsCamDist = length(cameraPosition - vLsWorldPos);
+            float lsDistBoost = mix(1.0, 1.38, clamp((lsCamDist - 45.0) / 150.0, 0.0, 1.0));
+            float lsTopFade = uGasTopFade.y > uGasTopFade.x
+              ? (1.0 - smoothstep(uGasTopFade.x, uGasTopFade.y, vLsGasLocalPos.y))
+              : 1.0;
+
+            // Continuous cloud optical density [0..1]
+            float lsCloudDensity = clamp(uGasDensity * lsDistBoost * lsTopFade * mix(0.18, 1.18, lsGasEdge) * mix(0.10, 1.25, lsCloudShape), 0.0, 0.94);
+
+            // Feathered cloud-grain sampling: fine 3D cloud-vapor tufts + subtle polynomial hash mist in wispy edges
+            float lsPixelMist = lsGasHash3(vec3(gl_FragCoord.xy, 1.0));
+            float lsCloudThresh = mix(smoothstep(0.16, 0.86, lsCloudGrain), lsPixelMist, 0.22);
+            if (lsCloudDensity < lsCloudThresh) discard;
+            float lsCloudExcess = clamp((lsCloudDensity - lsCloudThresh) / 0.52, 0.0, 1.0);
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */`
+          #include <emissivemap_fragment>
+          {
+            // Volumetric cloud lighting: soft misty outer vapor -> deep dark storm-smoke core + top sky scatter
+            float lsCloudEdgeMist = (1.0 - lsCloudExcess) * 0.88 + (1.0 - lsGasEdge) * 0.42;
+            float lsCloudTopLight = clamp(lsGasN.y * 0.5 + 0.5, 0.0, 1.0) * (1.0 - lsCloudExcess * 0.62);
+            vec3 lsShadowCloud = vec3(0.014, 0.022, 0.036) * (lsCloudEdgeMist * 0.90 + lsCloudTopLight * 0.55) * (0.70 + uGasAggro * 0.65);
+            vec3 lsShadowCore = vec3(0.002, 0.003, 0.005) * lsCloudExcess;
+            vec3 lsGoldRim = vec3(0.68, 0.40, 0.06) * (lsCloudEdgeMist * 0.72 + lsCloudTopLight * 0.42) * (0.65 + uGasAggro * 0.45);
+            vec3 lsGoldCore = vec3(0.07, 0.035, 0.004) * lsCloudExcess;
+            totalEmissiveRadiance += mix(lsShadowCloud + lsShadowCore, lsGoldRim + lsGoldCore, uGasGolden);
+            totalEmissiveRadiance += vec3(0.45, 1.45, 1.85) * uGasHit * (0.45 + (1.0 - lsCloudExcess) * 0.95);
+          }
+          `
+        );
+    };
+
+    m.userData.gasUniforms = gasUniforms;
     return m;
   }
 
-  // Opaque fog-integrated obsidian materials so distant/misty ghosts vanish naturally into fog (never draw over fog)
+  // Cloud-sampled gaseous materials (no alpha blending — transparent via smooth 3D cloud-noise discard)
   function createRigBodyMat() {
-    return makeAtmoGhostMat({
-      color: 0x050508,
-      roughness: 0.34,
-      metalness: 0.18,
-      emissive: 0x07060b,
-      emissiveIntensity: 0.28,
-      transparent: false,
-      depthWrite: true
-    }, 'ls_ghost_body_v2');
+    return makeAtmoGasGhostMat({
+      color: 0x050608,
+      roughness: 0.95,
+      metalness: 0.02,
+      emissive: 0x030406,
+      emissiveIntensity: 0.16
+    }, {
+      density: 0.86,
+      swirlScale: 1.95,
+      billowAmp: 0.034,
+      edgeSoftness: 0.80
+    });
   }
 
   function createRigShroudMat() {
-    return makeAtmoGhostMat({
-      color: 0x07080e,
-      roughness: 0.55,
-      metalness: 0.05,
-      emissive: 0x05060a,
-      emissiveIntensity: 0.2,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false
-    }, 'ls_ghost_shroud_v2');
+    return makeAtmoGasGhostMat({
+      color: 0x07090e,
+      roughness: 0.97,
+      metalness: 0.01,
+      emissive: 0x04060a,
+      emissiveIntensity: 0.14
+    }, {
+      density: 0.62,
+      swirlScale: 1.35,
+      billowAmp: 0.085,
+      edgeSoftness: 0.95
+    });
   }
 
   const cordMats = Array.from({ length: CORD_SEGS }, (_, k) => {
-    const isTopFade = k >= CORD_SEGS - 3;
-    const fade = isTopFade ? mix(0.68, 0.16, (k - (CORD_SEGS - 4)) / 3) : 1.0;
-    return makeAtmoGhostMat({
+    const tSeg = k / Math.max(1, CORD_SEGS - 1);
+    const density = k < 3 ? 0.78 : mix(0.78, 0.34, (k - 2) / Math.max(1, CORD_SEGS - 3));
+    const isLast = k === CORD_SEGS - 1;
+    return makeAtmoGasGhostMat({
       color: 0x050609,
-      roughness: 0.45,
-      metalness: 0.10,
-      emissive: 0x050509,
-      emissiveIntensity: 0.2,
-      transparent: isTopFade,
-      opacity: fade,
-      depthWrite: !isTopFade
-    }, isTopFade ? 'ls_ghost_cord_fade_v2' : 'ls_ghost_cord_solid_v2');
+      roughness: 0.95,
+      metalness: 0.02,
+      emissive: 0x030406,
+      emissiveIntensity: 0.14
+    }, {
+      density,
+      swirlScale: mix(1.85, 1.15, tSeg),
+      billowAmp: 0.024,
+      edgeSoftness: 0.24,
+      yFlowScale: 0.42,
+      topFadeStart: isLast ? -CORD_SEG_LEN * 0.45 : 1e6,
+      topFadeEnd: isLast ? CORD_SEG_LEN * 0.52 : 1e6
+    });
   });
 
-  const lodMat = makeAtmoGhostMat({
-    color: 0x050508,
-    roughness: 0.40,
-    metalness: 0.14,
-    emissive: 0x06060a,
-    emissiveIntensity: 0.24,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_lod_v2');
+  const lodMat = makeAtmoGasGhostMat({
+    color: 0x06070b,
+    roughness: 0.94,
+    metalness: 0.02,
+    emissive: 0x04060a,
+    emissiveIntensity: 0.18
+  }, {
+    density: 0.96,
+    swirlScale: 1.20,
+    billowAmp: 0.045,
+    edgeSoftness: 0.44
+  });
 
-  const goldenLodMat = makeAtmoGhostMat({
-    color: 0xd9a024,
-    roughness: 0.24,
-    metalness: 0.86,
-    emissive: 0x8a5406,
-    emissiveIntensity: 0.65,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_golden_lod_v1');
+  const lodCordMat = makeAtmoGasGhostMat({
+    color: 0x050609,
+    roughness: 0.95,
+    metalness: 0.02,
+    emissive: 0x040609,
+    emissiveIntensity: 0.16
+  }, {
+    density: 0.82,
+    swirlScale: 1.10,
+    billowAmp: 0.022,
+    edgeSoftness: 0.25,
+    yFlowScale: 0.42,
+    topFadeStart: 4.0,
+    topFadeEnd: 17.0
+  });
+
+  const goldenLodMat = makeAtmoGasGhostMat({
+    color: 0x3a2206,
+    roughness: 0.88,
+    metalness: 0.15,
+    emissive: 0x4d2a04,
+    emissiveIntensity: 0.34
+  }, {
+    density: 0.86,
+    swirlScale: 1.25,
+    billowAmp: 0.048,
+    edgeSoftness: 0.42,
+    golden: 1.0
+  });
 
   // Pooled Glossy Pitch-Black Tar Spray Projectiles (launched by Golden Ghosts)
   const sprayGeo = new THREE.SphereGeometry(0.13, 7, 6);
@@ -204,15 +465,22 @@ export function createEnemySystem({
   // Degenerated ultra-far instanced LOD (single 3-sided dark spire per horizon ghost, 1 draw call to infinity)
   const degenGeo = new THREE.CylinderGeometry(0.16, 0.04, 34.0, 3);
   degenGeo.translate(0, 16.5, 0);
-  const degenMat = makeAtmoGhostMat({
-    color: 0x050508,
-    roughness: 0.48,
-    metalness: 0.08,
-    emissive: 0x050509,
-    emissiveIntensity: 0.20,
-    transparent: false,
-    depthWrite: true
-  }, 'ls_ghost_degen_v1');
+  const degenMat = makeAtmoGasGhostMat({
+    color: 0x050609,
+    roughness: 0.94,
+    metalness: 0.02,
+    emissive: 0x030406,
+    emissiveIntensity: 0.14
+  }, {
+    density: 1.05,
+    swirlScale: 0.95,
+    billowAmp: 0.0,
+    edgeSoftness: 0.22,
+    yFlowScale: 0.35,
+    topFadeStart: 16.0,
+    topFadeEnd: 33.5,
+    isInstancedDegen: true
+  });
   const degenMesh = new THREE.InstancedMesh(degenGeo, degenMat, MAX_DEGEN_INSTANCES);
   degenMesh.frustumCulled = false;
   degenMesh.castShadow = false;
@@ -236,33 +504,46 @@ export function createEnemySystem({
     const bodyGroup = new THREE.Group();
     grp.add(bodyGroup);
 
+    // Gaunt V-tapered hunched silhouette
     const torso = new THREE.Mesh(torsoGeo, bodyMat);
-    torso.position.y = 0.04;
-    torso.castShadow = true;
+    torso.position.set(0, 0.06, 0.02);
+    torso.scale.set(0.92, 1.05, 0.78);
+    torso.castShadow = false;
     bodyGroup.add(torso);
 
+    // Smooth dual-layer billowing cloud cloak (inner & outer mist veils)
     const shroud = new THREE.Mesh(shroudGeo, shroudMat);
-    shroud.position.y = -0.04;
+    shroud.position.set(0, 0.05, -0.02);
+    shroud.scale.set(1.02, 1.08, 0.92);
+    shroud.castShadow = false;
     bodyGroup.add(shroud);
 
+    const outerMist = new THREE.Mesh(outerMistGeo, shroudMat);
+    outerMist.position.set(0, 0.02, -0.04);
+    outerMist.scale.set(1.05, 1.12, 0.95);
+    outerMist.castShadow = false;
+    bodyGroup.add(outerMist);
+
+    // Rounded-gaunt bowed head (no pointed cone cap)
     const headPivot = new THREE.Group();
-    headPivot.position.set(0, 0.44, 0.04);
+    headPivot.position.set(0, 0.56, 0.07);
     bodyGroup.add(headPivot);
 
     const head = new THREE.Mesh(headGeo, bodyMat);
-    head.scale.set(0.92, 1.24, 0.98);
-    head.position.y = 0.12;
-    head.castShadow = true;
+    head.scale.set(0.84, 1.18, 0.94);
+    head.position.set(0, 0.12, 0.02);
+    head.castShadow = false;
     headPivot.add(head);
 
-    // Floating tar tendrils & withered hovering legs
+    // Long, tattered smoke tendrils & trailing spectral wisps (no stubby toy legs)
     const tendrils = [];
-    for (let t = 0; t < 6; t++) {
-      const ang = (t / 6) * Math.PI * 2;
+    for (let t = 0; t < 7; t++) {
+      const ang = (t / 7) * Math.PI * 2 + (t % 2) * 0.18;
       const piv = new THREE.Group();
-      piv.position.set(Math.cos(ang) * 0.14, -0.22, Math.sin(ang) * 0.12);
-      const strip = new THREE.Mesh(tendrilGeo, bodyMat);
-      strip.position.y = -0.29;
+      piv.position.set(Math.cos(ang) * 0.16, -0.24, Math.sin(ang) * 0.14 - 0.02);
+      const strip = new THREE.Mesh(tendrilGeo, shroudMat);
+      strip.position.y = -0.44;
+      strip.scale.set(1.1, 0.85 + (t % 3) * 0.16, 1.1);
       piv.add(strip);
       bodyGroup.add(piv);
       tendrils.push(piv);
@@ -271,39 +552,39 @@ export function createEnemySystem({
     const legs = [];
     for (const side of [-1, 1]) {
       const legPiv = new THREE.Group();
-      legPiv.position.set(side * 0.10, -0.28, -0.02);
-      const legMesh = new THREE.Mesh(legWispGeo, bodyMat);
-      legMesh.position.y = -0.31;
+      legPiv.position.set(side * 0.075, -0.34, -0.04);
+      const legMesh = new THREE.Mesh(legWispGeo, shroudMat);
+      legMesh.position.y = -0.50;
       legPiv.add(legMesh);
       bodyGroup.add(legPiv);
       legs.push(legPiv);
     }
 
-    // Articulated arms with elongated claws
+    // Gaunt arms emerging smoothly from smoky shoulders into wispy claws
     const arms = [];
     for (const side of [-1, 1]) {
       const shoulder = new THREE.Group();
-      shoulder.position.set(side * 0.23, 0.30, 0.02);
+      shoulder.position.set(side * 0.165, 0.34, 0.02);
       bodyGroup.add(shoulder);
 
       const uArm = new THREE.Mesh(upperArmGeo, bodyMat);
-      uArm.position.y = -0.20;
-      uArm.castShadow = true;
+      uArm.position.y = -0.21;
+      uArm.castShadow = false;
       shoulder.add(uArm);
 
       const elbow = new THREE.Group();
-      elbow.position.y = -0.39;
+      elbow.position.y = -0.40;
       shoulder.add(elbow);
 
       const fArm = new THREE.Mesh(forearmGeo, bodyMat);
-      fArm.position.y = -0.19;
-      fArm.castShadow = true;
+      fArm.position.y = -0.23;
+      fArm.castShadow = false;
       elbow.add(fArm);
 
-      for (const cx of [-0.016, 0, 0.016]) {
+      for (const cx of [-0.018, -0.006, 0.006, 0.018]) {
         const claw = new THREE.Mesh(clawGeo, bodyMat);
-        claw.position.set(cx, -0.43, 0.01);
-        claw.rotation.x = Math.PI;
+        claw.position.set(cx, -0.57, 0.01);
+        claw.rotation.x = Math.PI - 0.18;
         elbow.add(claw);
       }
       arms.push({ side, shoulder, elbow });
@@ -311,7 +592,7 @@ export function createEnemySystem({
 
     // Umbilical sky cord anchored at upper back & waving ~32m upward into the sky
     const cordMount = new THREE.Group();
-    cordMount.position.set(0, 0.24, -0.12);
+    cordMount.position.set(0, 0.36, -0.10);
     grp.add(cordMount);
 
     const cordSegs = [];
@@ -353,7 +634,7 @@ export function createEnemySystem({
     body.position.y = -0.10;
     grp.add(body);
 
-    const cord = new THREE.Mesh(lodCordGeo, lodMat);
+    const cord = new THREE.Mesh(lodCordGeo, lodCordMat);
     cord.position.y = 17.2;
     grp.add(cord);
 
@@ -759,89 +1040,120 @@ export function createEnemySystem({
     const t = timeSec + g.phase;
     const dying = g.state === 'dying';
     const chasing = g.state === 'chase' || g.state === 'attack';
+    const bodyGas = rig.bodyMat.userData.gasUniforms;
+    const shroudGas = rig.shroudMat.userData.gasUniforms;
+    const gSeed = (g.phase || 0) * 0.37;
 
     if (dying) {
       const u = clamp(1.0 - g.deathTimer / 0.65, 0.0, 1.0);
-      rig.shroudMat.opacity = 0.36 * (1.0 - u);
+      if (bodyGas) {
+        bodyGas.uGasDensity.value = 0.92 * (1.0 - u);
+        bodyGas.uGasHit.value = 1.35 * (1.0 - u);
+        bodyGas.uGasBillowAmp.value = 0.035 + u * 0.11;
+        bodyGas.uGasSeed.value = gSeed;
+      }
+      if (shroudGas) {
+        shroudGas.uGasDensity.value = 0.68 * (1.0 - u);
+        shroudGas.uGasHit.value = 1.15 * (1.0 - u);
+        shroudGas.uGasBillowAmp.value = 0.075 + u * 0.16;
+        shroudGas.uGasSeed.value = gSeed + 0.5;
+      }
       rig.bodyMat.emissive.setHex(0x38e2ff);
       rig.bodyMat.emissiveIntensity = 1.8 * (1.0 - u);
-      rig.bodyGroup.scale.setScalar(Math.max(0.02, 1.0 - u * 0.96));
+      rig.bodyGroup.scale.setScalar(1.0 + u * 0.45);
       rig.bodyGroup.rotation.x = u * 0.45;
-      rig.cordMount.position.y = 0.24 + u * 8.0;
+      rig.cordMount.position.y = 0.36 + u * 8.0;
       rig.cordMount.visible = u < 0.72;
       return;
     }
 
     rig.cordMount.visible = true;
-    rig.cordMount.position.y = 0.24;
+    rig.cordMount.position.y = 0.36;
     rig.bodyGroup.scale.setScalar(1.0);
 
-    // Fade outer spectral shroud completely before fog range so opaque core blends cleanly into atmospheric fog
-    const shroudNear = 1.0 - clamp((distToPlayer - 35.0) / 30.0, 0.0, 1.0);
+    // Thin outer cloud veil gently with distance via cloud-noise density (no alpha blending)
+    const shroudNear = 1.0 - clamp((distToPlayer - 38.0) / 35.0, 0.0, 1.0);
+    const hitF = g.hitFlashTimer > 0 ? clamp(g.hitFlashTimer / 0.45, 0.0, 1.0) : 0.0;
+    const aggroF = chasing ? 1.0 : (g.hp < g.maxHp ? 0.55 : 0.0);
+    if (bodyGas) {
+      bodyGas.uGasDensity.value = g.isGolden ? 0.68 : (chasing ? 0.76 : 0.70);
+      bodyGas.uGasBillowAmp.value = chasing ? 0.045 : 0.034;
+      bodyGas.uGasGolden.value = g.isGolden ? 1.0 : 0.0;
+      bodyGas.uGasHit.value = hitF;
+      bodyGas.uGasAggro.value = aggroF;
+      bodyGas.uGasSeed.value = gSeed;
+    }
+    if (shroudGas) {
+      shroudGas.uGasDensity.value = (g.isGolden ? 0.38 : 0.40) * shroudNear;
+      shroudGas.uGasBillowAmp.value = chasing ? 0.105 : 0.085;
+      shroudGas.uGasGolden.value = g.isGolden ? 1.0 : 0.0;
+      shroudGas.uGasHit.value = hitF * 0.85;
+      shroudGas.uGasAggro.value = aggroF;
+      shroudGas.uGasSeed.value = gSeed + 0.5;
+    }
+
     if (g.isGolden) {
-      rig.bodyMat.color.setHex(0xe5ad2a);
-      rig.bodyMat.metalness = 0.86;
-      rig.bodyMat.roughness = 0.22;
-      rig.shroudMat.color.setHex(0xffc940);
-      rig.shroudMat.emissive.setHex(0x9a620a);
-      rig.shroudMat.opacity = 0.42 * shroudNear;
+      rig.bodyMat.color.setHex(0x3a2206);
+      rig.bodyMat.metalness = 0.15;
+      rig.bodyMat.roughness = 0.88;
+      rig.shroudMat.color.setHex(0x6b400a);
+      rig.shroudMat.emissive.setHex(0x331d03);
     } else {
-      rig.bodyMat.color.setHex(0x050508);
-      rig.bodyMat.metalness = 0.18;
-      rig.bodyMat.roughness = 0.34;
-      rig.shroudMat.color.setHex(0x07080e);
-      rig.shroudMat.emissive.setHex(0x05060a);
-      rig.shroudMat.opacity = 0.36 * shroudNear;
+      rig.bodyMat.color.setHex(0x040507);
+      rig.bodyMat.metalness = 0.02;
+      rig.bodyMat.roughness = 0.95;
+      rig.shroudMat.color.setHex(0x07090e);
+      rig.shroudMat.emissive.setHex(0x04060a);
     }
 
     if (g.hitFlashTimer > 0) {
-      const hf = g.hitFlashTimer / 0.45;
+      const hf = hitF;
       rig.bodyMat.emissive.setRGB(0.28 * hf, 0.85 * hf, 1.0 * hf);
       rig.bodyMat.emissiveIntensity = 0.4 + hf * 2.4;
     } else if (g.isGolden) {
-      rig.bodyMat.emissive.setHex(g.hp < g.maxHp ? 0xb56b0d : 0x7c4a06);
-      rig.bodyMat.emissiveIntensity = (chasing ? 1.15 : 0.72) + (g.sprayWindupTimer > 0 ? 0.95 : 0.0);
+      rig.bodyMat.emissive.setHex(g.hp < g.maxHp ? 0x8c4e08 : 0x4d2a04);
+      rig.bodyMat.emissiveIntensity = (chasing ? 0.52 : 0.34) + (g.sprayWindupTimer > 0 ? 0.75 : 0.0);
     } else if (g.hp < g.maxHp) {
-      rig.bodyMat.emissive.setHex(0x14283a);
-      rig.bodyMat.emissiveIntensity = 0.55 + Math.sin(t * 7.0) * 0.2;
+      rig.bodyMat.emissive.setHex(0x0c1a26);
+      rig.bodyMat.emissiveIntensity = 0.42 + Math.sin(t * 7.0) * 0.15;
     } else {
-      rig.bodyMat.emissive.setHex(0x07060b);
-      rig.bodyMat.emissiveIntensity = chasing ? 0.42 : 0.28;
+      rig.bodyMat.emissive.setHex(0x030406);
+      rig.bodyMat.emissiveIntensity = chasing ? 0.22 : 0.15;
     }
 
     const speed = Math.hypot(g.vx, g.vz);
     const leanTarget = dying ? 0 : (g.state === 'attack'
-      ? (g.windupTimer > 0.09 ? -0.22 : 0.48)
-      : clamp(speed * 0.08, 0, 0.36));
+      ? (g.windupTimer > 0.09 ? -0.18 : 0.52)
+      : (0.14 + clamp(speed * 0.08, 0, 0.34)));
     rig.bodyGroup.rotation.x = mix(rig.bodyGroup.rotation.x, leanTarget, clamp(dt * 9.0, 0, 1));
-    rig.bodyGroup.rotation.z = Math.sin(t * 1.9) * 0.055;
+    rig.bodyGroup.rotation.z = Math.sin(t * 1.45) * 0.065;
 
-    // Head scanning or locking onto player
-    const headPitch = chasing ? (-0.12 + Math.sin(t * 6.5) * 0.08) : (0.28 + Math.sin(t * 1.1) * 0.12);
-    const headYaw = chasing ? Math.sin(t * 5.2) * 0.08 : Math.sin(t * 0.85) * 0.42;
+    // Bowed haunted head scanning or locking onto player
+    const headPitch = chasing ? (-0.08 + Math.sin(t * 6.5) * 0.08) : (0.36 + Math.sin(t * 1.05) * 0.11);
+    const headYaw = chasing ? Math.sin(t * 5.2) * 0.08 : Math.sin(t * 0.78) * 0.38;
     rig.headPivot.rotation.x = mix(rig.headPivot.rotation.x, headPitch, clamp(dt * 8.0, 0, 1));
     rig.headPivot.rotation.y = mix(rig.headPivot.rotation.y, headYaw, clamp(dt * 6.0, 0, 1));
     g.lastHeadPitch = rig.headPivot.rotation.x;
 
-    // Articulated arms: limp in idle, outstretched & clawing in chase/attack
+    // Gaunt drooping arms in idle, outstretched & clawing in chase/attack
     const slashWave = g.state === 'attack'
       ? (g.windupTimer > 0.09 ? -0.95 : 1.15)
-      : (chasing ? 0.82 + Math.sin(t * 7.2) * 0.24 : Math.sin(t * 1.55) * 0.14);
+      : (chasing ? 0.86 + Math.sin(t * 7.2) * 0.22 : (-0.18 + Math.sin(t * 1.35) * 0.12));
     for (const a of rig.arms) {
-      const spread = chasing ? (0.34 + Math.sin(t * 5.5 + a.side) * 0.10) : (0.14 + Math.sin(t * 1.2 + a.side) * 0.05);
-      a.shoulder.rotation.x = mix(a.shoulder.rotation.x, -slashWave, clamp(dt * 10.0, 0, 1));
+      const spread = chasing ? (0.28 + Math.sin(t * 5.5 + a.side) * 0.09) : (0.07 + Math.sin(t * 1.1 + a.side) * 0.04);
+      a.shoulder.rotation.x = mix(a.shoulder.rotation.x, -slashWave - a.side * 0.04, clamp(dt * 10.0, 0, 1));
       a.shoulder.rotation.z = mix(a.shoulder.rotation.z, a.side * spread, clamp(dt * 8.0, 0, 1));
-      a.elbow.rotation.x = mix(a.elbow.rotation.x, chasing ? -0.45 : (-0.22 + Math.sin(t * 1.9 + a.side) * 0.08), clamp(dt * 9.0, 0, 1));
+      a.elbow.rotation.x = mix(a.elbow.rotation.x, chasing ? -0.42 : (-0.38 + Math.sin(t * 1.6 + a.side) * 0.10), clamp(dt * 9.0, 0, 1));
       if (a.side > 0) g.lastArmSpread = a.shoulder.rotation.x;
     }
 
-    // Floating tendrils & withered legs
+    // Flowing smoke tails & tendrils
     for (let i = 0; i < rig.tendrils.length; i++) {
-      rig.tendrils[i].rotation.x = Math.sin(t * 2.6 + i * 1.1) * (chasing ? 0.28 : 0.14) - speed * 0.06;
-      rig.tendrils[i].rotation.z = Math.cos(t * 2.1 + i * 0.9) * 0.12;
+      rig.tendrils[i].rotation.x = 0.12 + Math.sin(t * 2.2 + i * 1.1) * (chasing ? 0.28 : 0.15) - speed * 0.07;
+      rig.tendrils[i].rotation.z = Math.cos(t * 1.8 + i * 0.9) * 0.14;
     }
     for (let i = 0; i < rig.legs.length; i++) {
-      rig.legs[i].rotation.x = 0.16 + Math.sin(t * 1.8 + i * Math.PI) * 0.14 - speed * 0.05;
+      rig.legs[i].rotation.x = 0.20 + Math.sin(t * 1.6 + i * Math.PI) * 0.15 - speed * 0.06;
     }
 
     // 32m Umbilical Sky Cord continuous traveling wave + chase drag

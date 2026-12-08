@@ -314,11 +314,17 @@ def build():
           <span class="cell-name">Grass</span>
           <b class="cell-count" id="count-grass">0</b>
         </button>
-        <button id="slot-dish" class="inv-cell surv-slot" type="button" title="Eat Carried Dish (3)">
+        <button id="slot-raw-meat" class="inv-cell surv-slot" type="button" title="Hold Raw Meat (3) · Max 2 · Press [F] near fire to cook">
           <span class="slot-key">3</span>
-          <span class="cell-icon cell-icon-dish" aria-hidden="true"></span>
-          <span class="cell-name">Dish</span>
-          <b class="cell-count" id="count-dish">2</b>
+          <span class="cell-icon cell-icon-raw-meat" aria-hidden="true"></span>
+          <span class="cell-name">Raw</span>
+          <b class="cell-count" id="count-raw-meat">2/2</b>
+        </button>
+        <button id="slot-cooked-meat" class="inv-cell surv-slot" type="button" title="Select Cooked Meat (4) · Max 2 · Click or Press Again to Eat · [F] Place">
+          <span class="slot-key">4</span>
+          <span class="cell-icon cell-icon-cooked-meat" aria-hidden="true"></span>
+          <span class="cell-name">Cooked</span>
+          <b class="cell-count" id="count-cooked-meat">0/2</b>
         </button>
         <div class="inv-cell chiral-cell" id="slot-chiral" title="Chiral Essence Currency (Collected from Enemies)">
           <span class="cell-icon cell-icon-chiral" aria-hidden="true"></span>
@@ -328,7 +334,7 @@ def build():
         <div class="inv-cap" id="inv-capacity" title="Inventory Capacity (Max 64)">2/64</div>
       </div>
       <div class="surv-actions">
-        <button id="btn-place" class="surv-btn hidden" type="button" title="Place Held Item (F)">[F] Place</button>
+        <button id="btn-place" class="surv-btn hidden" type="button" title="Place Held Item on Ground (F)">[F] Place</button>
         <button id="btn-tent" class="surv-btn" type="button" title="Print Outdoor Expedition Tent (T)">[T] Tent <b id="count-tent">0</b></button>
         <button id="btn-sit" class="surv-btn" type="button" title="Sit on Ground for +50% Fire Warmth (X)">[X] Sit</button>
         <button id="btn-shoot" class="surv-btn surv-btn-plasma" type="button" title="Shoot Mechanic Arm Plasma (LMB / V)">[V] Plasma</button>

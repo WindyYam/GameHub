@@ -1596,3 +1596,331 @@ export function createTextureLibrary() {
     dryStone: landmarks.dryStone
   };
 }
+
+let _cachedSurvivalItemTextures = null;
+
+/**
+ * Shared procedural PBR texture set (diffuse + height-derived normal maps) for
+ * survival pickups & held items: marbled meat, tree trunk bark, and wrapped dry-grass patches.
+ */
+export function getSurvivalItemTextures() {
+  if (_cachedSurvivalItemTextures) return _cachedSurvivalItemTextures;
+
+  const size = 256;
+  const count = size * size;
+
+  // --- 1. Meat Texture (Muscle fibers + fat marbling on neutral bright base so color tinting works raw -> cooked) ---
+  const meatRgba = new Uint8Array(count * 4);
+  const meatH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const warpU = u + (tileFbm(u, v, 4, 3, 4101) - 0.5) * 0.14;
+      const warpV = v + (tileFbm(u, v, 4, 3, 4219) - 0.5) * 0.14;
+
+      // Directional striated muscle grain
+      const diag = warpU * 0.85 + warpV * 0.52;
+      const fiberWave = Math.sin(diag * Math.PI * 36 + tileNoise(warpU, warpV, 12, 4307) * 3.8) * 0.5 + 0.5;
+      const microGrain = tileFbm(warpU * 1.4, warpV * 1.4, 16, 2, 4409);
+
+      // Intersecting pale fat marbling veins
+      const veinRaw = tileRidged(warpU, warpV, 4, 4, 4513);
+      const fatMask = clamp((veinRaw - 0.54) / 0.24, 0, 1);
+      const fatFine = clamp((tileRidged(warpU, warpV, 8, 2, 4603) - 0.68) / 0.20, 0, 1);
+      const marbling = clamp(Math.max(fatMask, fatFine * 0.68), 0, 1);
+
+      // Base crimson-friendly light tone + subtle darker myofibril crevices + bright cream fat seams
+      const fleshShade = 0.72 + fiberWave * 0.20 + microGrain * 0.08;
+      let r = mix(fleshShade * 242, 255, marbling);
+      let g = mix(fleshShade * 208, 246, marbling);
+      let b = mix(fleshShade * 204, 238, marbling);
+
+      meatH[idx] = clamp(0.32 + fiberWave * 0.28 + marbling * 0.34 + microGrain * 0.06, 0, 1);
+      const o = idx * 4;
+      meatRgba[o] = clamp(Math.round(r), 0, 255);
+      meatRgba[o + 1] = clamp(Math.round(g), 0, 255);
+      meatRgba[o + 2] = clamp(Math.round(b), 0, 255);
+      meatRgba[o + 3] = 255;
+    }
+  }
+  const meatMap = makeDataTexture(meatRgba, size, { srgb: true });
+  meatMap.repeat.set(1.4, 1.4);
+  const meatNormalMap = heightToNormalDataTexture(meatH, size, 2.8, 0.45);
+  meatNormalMap.repeat.set(1.4, 1.4);
+
+  // --- 2. Tree Trunk Bark Texture (Deep vertical bark plates + rough weathered fissures) ---
+  const barkRgba = new Uint8Array(count * 4);
+  const barkH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const grooveWarp = u + (tileFbm(u, v * 0.5, 4, 3, 5107) - 0.5) * 0.08;
+      // Vertically elongated ridges for trunk bark
+      const ridgeMajor = tileRidged(grooveWarp * 2.6, v * 0.45, 8, 4, 5209);
+      const fissure = clamp((0.62 - ridgeMajor) / 0.42, 0, 1);
+      const plateDetail = tileFbm(grooveWarp * 3.0, v * 0.85, 10, 3, 5303);
+      const knot = tileWorley(u, v, 3, 5413);
+      const knotRing = clamp(1.0 - Math.abs(knot.f1 - 0.22) * 14.0, 0, 1) * 0.35;
+
+      // Subtle darker horizontal ring bands near cut ends
+      const endFade = clamp(Math.min(v, 1.0 - v) * 8.0, 0, 1);
+      const hVal = clamp((1.0 - fissure * 0.78) * (0.55 + plateDetail * 0.45) - knotRing * 0.25, 0, 1);
+      barkH[idx] = hVal;
+
+      let r = mix(118, 42, fissure) * (0.85 + plateDetail * 0.30);
+      let g = mix(88, 30, fissure) * (0.85 + plateDetail * 0.30);
+      let b = mix(64, 21, fissure) * (0.85 + plateDetail * 0.30);
+      // Warm moss/lichen flecks on outer bark plates
+      const lichen = clamp((plateDetail - 0.66) * (1.0 - fissure) * 3.0, 0, 1);
+      r = mix(r, 128, lichen * 0.42) * mix(0.84, 1.0, endFade);
+      g = mix(g, 118, lichen * 0.42) * mix(0.84, 1.0, endFade);
+      b = mix(b, 86, lichen * 0.42) * mix(0.84, 1.0, endFade);
+
+      const o = idx * 4;
+      barkRgba[o] = clamp(Math.round(r), 0, 255);
+      barkRgba[o + 1] = clamp(Math.round(g), 0, 255);
+      barkRgba[o + 2] = clamp(Math.round(b), 0, 255);
+      barkRgba[o + 3] = 255;
+    }
+  }
+  const trunkBarkMap = makeDataTexture(barkRgba, size, { srgb: true });
+  trunkBarkMap.repeat.set(1.5, 1.0);
+  const trunkBarkNormalMap = heightToNormalDataTexture(barkH, size, 4.2, 0.32);
+  trunkBarkNormalMap.repeat.set(1.5, 1.0);
+
+  // --- 3. Dry Grass Blade Texture (Longitudinal fibrous leaf veins on light base for crisp vertexColor tinting) ---
+  const grassRgba = new Uint8Array(count * 4);
+  const grassH = new Float32Array(count);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const veinWarp = (tileFbm(u * 2.0, v * 0.35, 6, 2, 6101) - 0.5) * 0.04;
+      // Fine vertical parallel leaf veins + midrib ridge
+      const midrib = clamp(1.0 - Math.abs(u - 0.5) * 9.0, 0, 1);
+      const fineVeins = Math.sin((u + veinWarp) * 14.0 * Math.PI * 2) * 0.5 + 0.5;
+      const drySpeckle = tileFbm(u * 2.5, v * 1.5, 10, 3, 6217);
+      const fiberShade = clamp(0.76 + fineVeins * 0.14 + midrib * 0.08 + (drySpeckle - 0.5) * 0.12, 0.58, 1.0);
+
+      grassH[idx] = clamp(0.28 + fineVeins * 0.38 + midrib * 0.28 + drySpeckle * 0.06, 0, 1);
+      const o = idx * 4;
+      grassRgba[o] = clamp(Math.round(252 * fiberShade), 0, 255);
+      grassRgba[o + 1] = clamp(Math.round(244 * fiberShade), 0, 255);
+      grassRgba[o + 2] = clamp(Math.round(218 * fiberShade), 0, 255);
+      grassRgba[o + 3] = 255;
+    }
+  }
+  const grassWrapMap = makeDataTexture(grassRgba, size, { srgb: true });
+  const grassWrapNormalMap = heightToNormalDataTexture(grassH, size, 3.2, 0.42);
+
+  _cachedSurvivalItemTextures = {
+    meatMap,
+    meatNormalMap,
+    trunkBarkMap,
+    trunkBarkNormalMap,
+    grassWrapMap,
+    grassWrapNormalMap
+  };
+  return _cachedSurvivalItemTextures;
+}
+
+/**
+ * Build a merged, vertex-colored hourglass sheaf of dry yellow grass blades pinched & tied
+ * with coiled brown twine cord ~30% up from the base (matches real tied grass bundles).
+ */
+export function createTiedGrassSheafGeometry({
+  height = 0.62,
+  bladeCount = 50,
+  waistRadius = 0.056,
+  baseRadius = 0.155,
+  topRadius = 0.255,
+  waistFrac = 0.30,
+  centerOffsetY = 0.0,
+  seed = 71
+} = {}) {
+  const SEGS = 6;
+  const baseCol = new THREE.Color();
+  const tipCol = new THREE.Color();
+  const cordCol = new THREE.Color(0x946b3b);
+  const tmpCol = new THREE.Color();
+
+  // Palette of dry yellow / golden-straw grass tones (sRGB -> linear via setHex)
+  const palette = [0xe8cc64, 0xd8b84e, 0xf2da7e, 0xc7a33d, 0xdec05b];
+
+  let totalVerts = 0;
+  const posChunks = [];
+  const normChunks = [];
+  const uvChunks = [];
+  const colChunks = [];
+
+  for (let i = 0; i < bladeCount; i++) {
+    const h0 = hash2i(i, seed);
+    const h1 = hash2i(i + 137, seed + 19);
+    const h2 = hash2i(i + 293, seed + 43);
+    const h3 = hash2i(i + 419, seed + 89);
+
+    // Distribute blades across inner core, mid ring, and outer flaring skirt
+    const ringRoll = (i % 5) / 4; // 0..1 radial ring
+    const ringFactor = 0.22 + ringRoll * 0.78;
+    const ang = (i / bladeCount) * Math.PI * 2 + (h0 - 0.5) * 0.28;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+
+    const bladeH = height * (0.86 + (1.0 - ringFactor) * 0.20 + h1 * 0.12);
+    const rWaist = waistRadius * (0.28 + ringFactor * 0.72);
+    const rBot = baseRadius * (0.30 + ringFactor * 0.78) * (0.88 + h2 * 0.24);
+    const rTop = topRadius * (0.24 + ringFactor * 0.92) * (0.86 + h3 * 0.30);
+    const droop = height * (0.04 + ringFactor * 0.14) * (0.6 + h1 * 0.7);
+    const wMax = (0.022 + h2 * 0.014) * (height / 0.62);
+
+    // Twist leaf face angle so blades catch light from all viewing directions
+    const faceAng = ang + (h3 - 0.5) * 1.45;
+    const tanX = -Math.sin(faceAng);
+    const tanZ = Math.cos(faceAng);
+
+    baseCol.setHex(palette[i % palette.length]);
+    tipCol.setHex(palette[(i + 2) % palette.length]).offsetHSL(0.0, -0.05, 0.09);
+
+    // Build strip points for SEGS+1 rings -> SEGS quads (2 tris each)
+    const ringPtsL = [];
+    const ringPtsR = [];
+    const ringCols = [];
+    const ringNorms = [];
+    const nVec = new THREE.Vector3();
+
+    for (let s = 0; s <= SEGS; s++) {
+      const t = s / SEGS;
+      let rad;
+      if (t < waistFrac) {
+        const u = 1.0 - t / waistFrac;
+        rad = mix(rWaist, rBot, Math.pow(u, 1.32));
+      } else {
+        const u = (t - waistFrac) / (1.0 - waistFrac);
+        rad = mix(rWaist, rTop, Math.pow(u, 1.15));
+      }
+      const py = t * bladeH - droop * Math.pow(Math.max(0, (t - 0.45) / 0.55), 2.1) + centerOffsetY;
+      const cx = cosA * rad;
+      const cz = sinA * rad;
+
+      // Narrow slightly at pinched waist, full mid-blade, sharp tip at t=1
+      let halfW;
+      if (t < waistFrac) {
+        halfW = wMax * mix(0.50, 0.36, t / waistFrac);
+      } else {
+        const u = (t - waistFrac) / (1.0 - waistFrac);
+        halfW = wMax * (0.36 + Math.sin(u * Math.PI * 0.72) * 0.22) * (1.0 - Math.pow(u, 2.2) * 0.90);
+      }
+      halfW = Math.max(0.0018, halfW);
+
+      ringPtsL.push([cx - tanX * halfW, py, cz - tanZ * halfW]);
+      ringPtsR.push([cx + tanX * halfW, py, cz + tanZ * halfW]);
+
+      tmpCol.copy(baseCol).lerp(tipCol, t);
+      ringCols.push([tmpCol.r, tmpCol.g, tmpCol.b]);
+
+      nVec.set(cosA * 0.78 + Math.cos(faceAng) * 0.45, 0.35, sinA * 0.78 + Math.sin(faceAng) * 0.45).normalize();
+      ringNorms.push([nVec.x, nVec.y, nVec.z]);
+    }
+
+    const pArr = new Float32Array(SEGS * 6 * 3);
+    const nArr = new Float32Array(SEGS * 6 * 3);
+    const uArr = new Float32Array(SEGS * 6 * 2);
+    const cArr = new Float32Array(SEGS * 6 * 3);
+
+    for (let s = 0; s < SEGS; s++) {
+      const t0 = s / SEGS;
+      const t1 = (s + 1) / SEGS;
+      const L0 = ringPtsL[s], R0 = ringPtsR[s];
+      const L1 = ringPtsL[s + 1], R1 = ringPtsR[s + 1];
+      const C0 = ringCols[s], C1 = ringCols[s + 1];
+      const N0 = ringNorms[s], N1 = ringNorms[s + 1];
+
+      const verts = [L0, R0, R1, L0, R1, L1];
+      const cols = [C0, C0, C1, C0, C1, C1];
+      const norms = [N0, N0, N1, N0, N1, N1];
+      const uvs = [[0, t0], [1, t0], [1, t1], [0, t0], [1, t1], [0, t1]];
+
+      for (let v = 0; v < 6; v++) {
+        const vi = s * 6 + v;
+        pArr[vi * 3] = verts[v][0];
+        pArr[vi * 3 + 1] = verts[v][1];
+        pArr[vi * 3 + 2] = verts[v][2];
+        nArr[vi * 3] = norms[v][0];
+        nArr[vi * 3 + 1] = norms[v][1];
+        nArr[vi * 3 + 2] = norms[v][2];
+        cArr[vi * 3] = cols[v][0];
+        cArr[vi * 3 + 1] = cols[v][1];
+        cArr[vi * 3 + 2] = cols[v][2];
+        uArr[vi * 2] = uvs[v][0];
+        uArr[vi * 2 + 1] = uvs[v][1];
+      }
+    }
+    posChunks.push(pArr);
+    normChunks.push(nArr);
+    uvChunks.push(uArr);
+    colChunks.push(cArr);
+    totalVerts += SEGS * 6;
+  }
+
+  // Add 3 coiled hemp/twine wrap rings tightly outside the pinched waist
+  const waistY = height * waistFrac + centerOffsetY;
+  const cordRadius = waistRadius * 1.16;
+  const cordTube = Math.max(0.0055, waistRadius * 0.14);
+  const cordOffsets = [-cordTube * 1.7, 0.0, cordTube * 1.7];
+  const cordObj = new THREE.Object3D();
+
+  for (let c = 0; c < cordOffsets.length; c++) {
+    const rawTorus = new THREE.TorusGeometry(cordRadius, cordTube, 6, 16);
+    const nonIdx = rawTorus.toNonIndexed();
+    rawTorus.dispose();
+    cordObj.position.set(0, waistY + cordOffsets[c], 0);
+    cordObj.rotation.set(Math.PI * 0.5 + (c - 1) * 0.03, 0, (c - 1) * 0.02);
+    cordObj.scale.set(1, 1, 1);
+    cordObj.updateMatrix();
+    nonIdx.applyMatrix4(cordObj.matrix);
+
+    const pa = nonIdx.attributes.position;
+    const na = nonIdx.attributes.normal;
+    const ua = nonIdx.attributes.uv;
+    const vc = pa.count;
+    const cArr = new Float32Array(vc * 3);
+    for (let vi = 0; vi < vc; vi++) {
+      cArr[vi * 3] = cordCol.r;
+      cArr[vi * 3 + 1] = cordCol.g;
+      cArr[vi * 3 + 2] = cordCol.b;
+    }
+    posChunks.push(pa.array.slice());
+    normChunks.push(na.array.slice());
+    uvChunks.push(ua.array.slice());
+    colChunks.push(cArr);
+    totalVerts += vc;
+    nonIdx.dispose();
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  const outNorm = new Float32Array(totalVerts * 3);
+  const outUv = new Float32Array(totalVerts * 2);
+  const outCol = new Float32Array(totalVerts * 3);
+  let off = 0;
+  for (let i = 0; i < posChunks.length; i++) {
+    const vc = posChunks[i].length / 3;
+    outPos.set(posChunks[i], off * 3);
+    outNorm.set(normChunks[i], off * 3);
+    outUv.set(uvChunks[i], off * 2);
+    outCol.set(colChunks[i], off * 3);
+    off += vc;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}

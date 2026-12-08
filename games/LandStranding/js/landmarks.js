@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import { hash2i } from './noise.js';
 import { CELL_SIZE, getCellFeatures, getTerrainHeight, getTerrainNormal, getVolcanoSpec } from './world.js';
 import { ATMO_UNIFORMS, ATMO_GLSL_PARS, enhanceMaterialWithAtmo } from './atmosphere.js';
+import { getSurvivalItemTextures } from './textures.js';
 
 /** Build a thick pitched gable roof shell (sloped eaves + ridge cap beam). */
 function createThickPitchedRoof(width, length, height, mat, ridgeMat, overhang = 0.38, thickness = 0.22) {
@@ -423,79 +424,30 @@ export function createLandmarkSystem(texLib, scene) {
   const emberGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.92, 0.22) });
   const candleGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.65, 0.62) });
 
-  // Tableware & Hot Meal Steam Materials (shared across indoor tables)
+  // Provision Table Raw Meat & Butcher Board Materials (shared across indoor tables)
   const dishPlateMat = new THREE.MeshStandardMaterial({
-    color: 0xf0ece2,
-    roughness: 0.28,
-    metalness: 0.06
+    color: 0x704d31,
+    roughness: 0.84,
+    metalness: 0.03
   });
-  const dishBowlMat = new THREE.MeshStandardMaterial({
-    color: 0xb65e3b,
+  const survivalItemTex = getSurvivalItemTextures();
+  const rawMeatFleshMat = new THREE.MeshStandardMaterial({
+    color: 0xc92c34,
+    map: survivalItemTex.meatMap,
+    normalMap: survivalItemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughness: 0.42,
-    metalness: 0.05
+    metalness: 0.04
   });
-  const dishStewMat = new THREE.MeshStandardMaterial({
-    color: 0x9c4d1e,
-    roughness: 0.22,
-    metalness: 0.08
-  });
-  const dishRoastMat = new THREE.MeshStandardMaterial({
-    color: 0x6e3116,
-    roughness: 0.65,
+  const rawMeatFatMat = new THREE.MeshStandardMaterial({
+    color: 0xebd7c7,
+    roughness: 0.48,
     metalness: 0.02
   });
-  const dishBreadMat = new THREE.MeshStandardMaterial({
-    color: 0xd99e52,
-    roughness: 0.85,
-    metalness: 0.0
-  });
-  const dishHerbMat = new THREE.MeshStandardMaterial({
-    color: 0x4c7e34,
-    roughness: 0.78,
-    metalness: 0.0
-  });
-  const dishSteamMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: ATMO_UNIFORMS.uTime
-    },
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        vUv = uv;
-        vec4 worldBase = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        vSeed = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.28318;
-        vec3 pos = position;
-        float sway = sin(uTime * 1.45 + vSeed + pos.y * 5.5) * 0.026 * uv.y;
-        float swirl = cos(uTime * 1.05 + vSeed * 1.7 + pos.y * 4.2) * 0.018 * uv.y;
-        pos.x += sway;
-        pos.z += swirl;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying float vSeed;
-      void main() {
-        float rise = vUv.y * 2.2 - uTime * 0.85 + vSeed;
-        float xCurl = vUv.x + 0.12 * sin(rise * 2.4 + vSeed) * vUv.y;
-        float dx = (xCurl - 0.5) * 2.0;
-        float horiz = exp(-dx * dx * 5.2) * smoothstep(1.0, 0.72, abs(dx));
-        float wispA = 0.5 + 0.5 * sin(rise * 5.2 + xCurl * 11.0);
-        float wispB = 0.5 + 0.5 * sin(rise * 8.4 - xCurl * 15.0 + vSeed);
-        float wispy = mix(wispA, wispB, 0.45);
-        float vertEnv = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
-        float alpha = horiz * vertEnv * (0.24 + 0.44 * wispy);
-        if (alpha < 0.015) discard;
-        vec3 col = mix(vec3(0.90, 0.92, 0.96), vec3(0.99, 0.97, 0.93), wispy);
-        gl_FragColor = vec4(col, alpha * 0.68);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide
+  const rawMeatBoneMat = new THREE.MeshStandardMaterial({
+    color: 0xf1e8d6,
+    roughness: 0.58,
+    metalness: 0.02
   });
 
   for (const pm of [
@@ -4512,66 +4464,53 @@ export function createLandmarkSystem(texLib, scene) {
   let latestGameHours = 13.4;
   let _curBuildBuilding = null;
 
-  const _dishStewGeo = new THREE.CylinderGeometry(0.095, 0.092, 0.012, 12);
-  const _dishRoastGeo = new THREE.SphereGeometry(0.026, 7, 5);
-  const _dishBreadGeo = new THREE.SphereGeometry(0.032, 8, 6);
-  const _dishHerbGeo = new THREE.BoxGeometry(0.024, 0.012, 0.016);
-  const _dishSteamGeo = new THREE.PlaneGeometry(0.24, 0.46, 4, 8);
-  _dishSteamGeo.translate(0, 0.23, 0);
+  const _rawMeatSlabGeo = new THREE.BoxGeometry(0.15, 0.042, 0.105, 3, 2, 3);
+  const _rawMeatLobeGeo = new THREE.CylinderGeometry(0.056, 0.062, 0.040, 10);
+  const _rawMeatFatGeo = new THREE.BoxGeometry(0.145, 0.014, 0.022);
+  const _rawMeatBoneGeo = new THREE.CylinderGeometry(0.015, 0.014, 0.046, 8);
 
   function addSteamingDish(rawInt, x, y, z, scale = 1.0, yaw = 0.0) {
     const grp = new THREE.Group();
-    grp.name = 'steamingDish';
+    grp.name = 'rawMeatBoard';
     grp.position.set(x, y, z);
     grp.scale.setScalar(scale);
     grp.rotation.y = yaw;
 
-    // Static dishware uses per-call geometries so batchStaticCellGroup merges & disposes them safely
-    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.115, 0.018, 12), dishPlateMat);
-    plate.position.y = 0.009;
-    plate.receiveShadow = true;
-    grp.add(plate);
+    // Static cutting board uses per-call geometry so batchStaticCellGroup merges & disposes safely
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.018, 0.20), dishPlateMat);
+    board.position.y = 0.009;
+    board.receiveShadow = true;
+    grp.add(board);
 
-    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.068, 0.056, 12), dishBowlMat);
-    bowl.position.y = 0.044;
-    bowl.castShadow = true;
-    grp.add(bowl);
-
-    // Consumable food + steam live inside one dynamic subgroup toggled per-dish on a 4h regen timer
+    // Consumable Raw Meat cut inside dynamic subgroup toggled on a 4h regen timer
     const foodGroup = new THREE.Group();
     foodGroup.name = 'dishFood';
     foodGroup.userData.keepDynamic = true;
 
-    const stew = new THREE.Mesh(_dishStewGeo, dishStewMat);
-    stew.position.y = 0.068;
-    foodGroup.add(stew);
+    const slab = new THREE.Mesh(_rawMeatSlabGeo, rawMeatFleshMat);
+    slab.position.set(-0.012, 0.039, 0.0);
+    slab.rotation.y = 0.14;
+    foodGroup.add(slab);
 
-    for (let k = 0; k < 3; k++) {
-      const a = k * 2.1 + 0.4;
-      const chunk = new THREE.Mesh(_dishRoastGeo, dishRoastMat);
-      chunk.position.set(Math.cos(a) * 0.036, 0.074, Math.sin(a) * 0.036);
-      chunk.scale.set(1.25, 0.72, 1.0);
-      foodGroup.add(chunk);
-    }
+    const lobe = new THREE.Mesh(_rawMeatLobeGeo, rawMeatFleshMat);
+    lobe.position.set(0.048, 0.038, 0.012);
+    lobe.scale.set(1.1, 1.0, 0.92);
+    foodGroup.add(lobe);
 
-    const herb = new THREE.Mesh(_dishHerbGeo, dishHerbMat);
-    herb.position.set(0.012, 0.078, -0.010);
-    herb.rotation.y = 0.55;
-    foodGroup.add(herb);
+    const fatRim = new THREE.Mesh(_rawMeatFatGeo, rawMeatFatMat);
+    fatRim.position.set(-0.01, 0.044, -0.046);
+    fatRim.rotation.y = 0.12;
+    foodGroup.add(fatRim);
 
-    const roll = new THREE.Mesh(_dishBreadGeo, dishBreadMat);
-    roll.position.set(0.118, 0.028, 0.032);
-    roll.scale.set(1.15, 0.72, 0.88);
-    foodGroup.add(roll);
+    const marbling = new THREE.Mesh(_rawMeatFatGeo, rawMeatFatMat);
+    marbling.position.set(-0.018, 0.059, 0.005);
+    marbling.scale.set(0.72, 0.5, 0.45);
+    marbling.rotation.y = -0.35;
+    foodGroup.add(marbling);
 
-    for (let k = 0; k < 3; k++) {
-      const steam = new THREE.Mesh(_dishSteamGeo, dishSteamMat);
-      steam.name = 'dishSteam';
-      steam.position.set(0, 0.066, 0);
-      steam.rotation.y = k * (Math.PI / 3);
-      steam.renderOrder = 2;
-      foodGroup.add(steam);
-    }
+    const bone = new THREE.Mesh(_rawMeatBoneGeo, rawMeatBoneMat);
+    bone.position.set(-0.052, 0.039, -0.018);
+    foodGroup.add(bone);
 
     grp.add(foodGroup);
 

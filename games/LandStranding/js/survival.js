@@ -12,6 +12,7 @@ import {
   getCellCaves
 } from './world.js';
 import { ATMO_UNIFORMS, enhanceMaterialWithAtmo } from './atmosphere.js';
+import { getSurvivalItemTextures, createTiedGrassSheafGeometry } from './textures.js';
 import { createEnemySystem } from './enemies.js';
 
 const WOOD_FUEL_SEC = 45.0;
@@ -24,7 +25,12 @@ const DRIP_COUNT = 120;
 const SPARK_COUNT = 72;
 const PLASMA_SHOT_COST = 20.0;
 const MAX_INVENTORY_CAPACITY = 64;
-const MAX_CARRIED_DISHES = 2;
+const MAX_RAW_MEAT = 2;
+const MAX_COOKED_MEAT = 2;
+const MAX_STARTING_RAW_MEAT = 2;
+const COOK_DURATION_SEC = 20.0;
+const COOK_RADIUS = 2.85;
+const MAX_GROUND_FOOD_ITEMS = 24;
 
 export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys, landmarkSys, audioSys, waterSys = null) {
   const rootGroup = new THREE.Group();
@@ -62,8 +68,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     deathReason: '',
     survivalTime: 0.0,
     chiralEssence: 0,
-    inventory: { wood: 0, grass: 0, dish: MAX_CARRIED_DISHES },
-    heldItem: 'none', // 'none' | 'wood' | 'grass'
+    inventory: { wood: 0, grass: 0, rawMeat: MAX_STARTING_RAW_MEAT, cookedMeat: 0 },
+    heldItem: 'none', // 'none' | 'wood' | 'grass' | 'rawMeat' | 'cookedMeat'
     aimMode: false,
     aimWorldPos: new THREE.Vector3(),
     aimTargetPile: null,
@@ -81,18 +87,45 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
   }
 
   function getInventoryTotal() {
-    return (state.inventory.wood || 0) + (state.inventory.grass || 0) + (state.inventory.dish || 0);
+    return (state.inventory.wood || 0)
+      + (state.inventory.grass || 0)
+      + (state.inventory.rawMeat || 0)
+      + (state.inventory.cookedMeat || 0);
   }
 
   // ---------------------------------------------------------------------------
   // 1. Shared Materials & Geometries for Gatherable Wood/Grass & Fire Piles
   // ---------------------------------------------------------------------------
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6c4f38, roughness: 0.90, metalness: 0.02 });
-  const woodCharMat = new THREE.MeshStandardMaterial({ color: 0x261d18, roughness: 0.94, metalness: 0.04 });
-  const dryGrassMat = new THREE.MeshStandardMaterial({ color: 0xb6a158, roughness: 0.88, metalness: 0.0, side: THREE.DoubleSide });
+  const itemTex = getSurvivalItemTextures();
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xd8ccb8,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.90,
+    metalness: 0.02
+  });
+  const woodCharMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2c24,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 0.95,
+    metalness: 0.04
+  });
+  const dryGrassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: itemTex.grassWrapMap,
+    normalMap: itemTex.grassWrapNormalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
   const hearthStoneMat = new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.86, metalness: 0.08 });
-  enhanceMaterialWithAtmo(woodMat, { cacheKey: 'ls_surv_wood_v1', wetnessBoost: 0.65, snow: true });
-  enhanceMaterialWithAtmo(dryGrassMat, { cacheKey: 'ls_surv_grass_v1', windSway: 0.16, wetnessBoost: 0.45, snow: 'plant' });
+  enhanceMaterialWithAtmo(woodMat, { cacheKey: 'ls_surv_wood_v2', wetnessBoost: 0.65, snow: true });
+  enhanceMaterialWithAtmo(dryGrassMat, { cacheKey: 'ls_surv_grass_v3', windSway: 0.0, wetnessBoost: 0.45, snow: false });
   enhanceMaterialWithAtmo(hearthStoneMat, { cacheKey: 'ls_surv_stone_v1', wetnessBoost: 0.6, snow: false });
 
   function mergePickupGeos(items) {
@@ -139,28 +172,26 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
 
   // Shared merged templates eliminate ~550 separate pickup draw calls & hundreds of redundant geometries
   const woodPickupGeo = mergePickupGeos([
-    [0, 0.06, 0, 0.055, 0.82, 0.15, 0.25],
-    [0.09, 0.08, 0.05, 0.045, 0.72, -0.35, 0.72],
-    [-0.08, 0.05, -0.04, 0.042, 0.68, 0.42, -0.45]
-  ].map(([px, py, pz, r, len, rx, ry]) => ({
-    geo: new THREE.CylinderGeometry(r * 0.85, r, len, 7),
-    px, py, pz, rx: Math.PI * 0.5 + rx * 0.25, ry, rz: rx
-  })));
+    {
+      geo: new THREE.CylinderGeometry(0.105, 0.132, 0.88, 12),
+      px: 0,
+      py: 0.118,
+      pz: 0,
+      rx: Math.PI * 0.5,
+      ry: 0.22,
+      rz: 0.04
+    }
+  ]);
 
-  const grassPickupGeo = mergePickupGeos(Array.from({ length: 12 }, (_, i) => {
-    const ang = (i / 12) * Math.PI * 2 + (i % 2) * 0.2;
-    const rad = 0.05 + (i % 3) * 0.065;
-    const h = 0.34 + (i % 3) * 0.10;
-    return {
-      geo: new THREE.ConeGeometry(0.055, h, 4),
-      px: Math.cos(ang) * rad,
-      py: h * 0.42,
-      pz: Math.sin(ang) * rad,
-      rx: Math.sin(ang) * 0.36,
-      ry: 0,
-      rz: -Math.cos(ang) * 0.36
-    };
-  }));
+  const grassPickupGeo = createTiedGrassSheafGeometry({
+    height: 0.62,
+    bladeCount: 52,
+    waistRadius: 0.056,
+    baseRadius: 0.16,
+    topRadius: 0.255,
+    waistFrac: 0.30,
+    seed: 71
+  });
 
   function createWoodPickupMesh() {
     const m = new THREE.Mesh(woodPickupGeo, woodMat);
@@ -1218,6 +1249,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       shelterKind: 'none',
       hasWood: false,
       hasGrass: false,
+      fuelItems: [hasWood ? 'wood' : 'grass'],
       mesh: grp,
       hearthRingGroup,
       fuelGroup,
@@ -1250,25 +1282,230 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     const idx = pile.visualPieces++;
     if (kind === 'wood') {
       pile.hasWood = true;
-      for (let k = 0; k < 2; k++) {
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.045, 0.56, 7), woodMat);
-        const a = idx * 0.95 + k * 1.35;
-        log.position.set(Math.cos(a) * 0.06, 0.07 + Math.min(idx, 6) * 0.024, Math.sin(a) * 0.06);
-        log.rotation.set(Math.PI * 0.5 - 0.34, a, 0.12);
-        log.castShadow = true;
-        pile.fuelGroup.add(log);
-      }
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.076, 0.62, 10), woodMat);
+      const a = idx * 1.12;
+      log.position.set(Math.cos(a) * 0.045, 0.075 + Math.min(idx, 6) * 0.026, Math.sin(a) * 0.045);
+      log.rotation.set(Math.PI * 0.5 - 0.18, a, 0.06);
+      log.castShadow = true;
+      pile.fuelGroup.add(log);
     } else {
       pile.hasGrass = true;
-      for (let k = 0; k < 5; k++) {
-        const a = (k / 5) * Math.PI * 2 + idx * 0.7;
-        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.24, 4), dryGrassMat);
-        blade.position.set(Math.cos(a) * 0.09, 0.08 + Math.min(idx, 4) * 0.015, Math.sin(a) * 0.09);
-        blade.rotation.z = -Math.cos(a) * 0.55;
-        blade.rotation.x = Math.sin(a) * 0.55;
-        pile.fuelGroup.add(blade);
-      }
+      const sheafGeo = createTiedGrassSheafGeometry({
+        height: 0.44,
+        bladeCount: 36,
+        waistRadius: 0.044,
+        baseRadius: 0.12,
+        topRadius: 0.19,
+        waistFrac: 0.30,
+        seed: 103 + idx * 17
+      });
+      const sheaf = new THREE.Mesh(sheafGeo, dryGrassMat);
+      const a = idx * 1.15;
+      sheaf.position.set(Math.cos(a) * 0.05, 0.02 + Math.min(idx, 4) * 0.02, Math.sin(a) * 0.05);
+      sheaf.rotation.set(0.24, a, -0.14);
+      sheaf.castShadow = true;
+      pile.fuelGroup.add(sheaf);
     }
+  }
+
+  function rebuildFirePileFuelVisuals(pile) {
+    while (pile.fuelGroup.children.length > 0) {
+      const ch = pile.fuelGroup.children[0];
+      pile.fuelGroup.remove(ch);
+      if (ch.geometry) ch.geometry.dispose();
+    }
+    pile.visualPieces = 0;
+    pile.hasWood = false;
+    pile.hasGrass = false;
+    const items = pile.fuelItems || [];
+    for (let i = 0; i < items.length; i++) {
+      addFuelVisuals(pile, items[i]);
+    }
+    pile.addCount = Math.max(1, items.length);
+    updatePileScale(pile);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4b. Placed Ground Food (Raw Meat -> 20s Cooking Gauge Near Fire -> Cooked Meat)
+  // ---------------------------------------------------------------------------
+  const groundFoodItems = [];
+  let nextGroundFoodId = 1;
+  const _gMeatSlabGeo = new THREE.BoxGeometry(0.22, 0.068, 0.16, 3, 2, 3);
+  const _gMeatLobeGeo = new THREE.CylinderGeometry(0.084, 0.092, 0.064, 10);
+  const _gMeatFatGeo = new THREE.BoxGeometry(0.21, 0.022, 0.034);
+  const _gMeatBoneGeo = new THREE.CylinderGeometry(0.022, 0.020, 0.072, 8);
+  const _gMeatSkewerStoneGeo = new THREE.CylinderGeometry(0.19, 0.21, 0.028, 10);
+  const _gMeatBoneMat = new THREE.MeshStandardMaterial({ color: 0xf1e8d6, roughness: 0.56, metalness: 0.02 });
+  const _rawFleshCol = new THREE.Color(0xc92c34);
+  const _cookedFleshCol = new THREE.Color(0x7c3e1e);
+  const _rawFatCol = new THREE.Color(0xebd7c7);
+  const _cookedFatCol = new THREE.Color(0xc99652);
+
+  function updateFoodCookingGauge(item) {
+    const progress = clamp(item.cookTime / COOK_DURATION_SEC, 0.0, 1.0);
+    const remSec = Math.max(0, Math.ceil(COOK_DURATION_SEC - item.cookTime));
+    const tickKey = `${Math.floor(item.cookTime * 8)}_${remSec}`;
+    if (item.lastGaugeKey === tickKey) return;
+    item.lastGaugeKey = tickKey;
+
+    const ctx = item.gaugeCtx;
+    const w = item.gaugeCanvas.width;
+    const h = item.gaugeCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Rounded dark pill background
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+    ctx.strokeStyle = 'rgba(255, 174, 68, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(3, 3, w - 6, h - 6, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Label + remaining seconds
+    ctx.font = 'bold 18px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#ffd699';
+    ctx.textAlign = 'left';
+    ctx.fillText('COOKING', 14, 9);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${remSec}s`, w - 14, 9);
+
+    // Progress bar track & fill
+    const bx = 14;
+    const by = 34;
+    const bw = w - 28;
+    const bh = 12;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 6);
+    ctx.fill();
+
+    const fillW = Math.max(progress > 0.01 ? 8 : 0, bw * progress);
+    if (fillW > 0) {
+      const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+      grad.addColorStop(0, '#ff8828');
+      grad.addColorStop(0.65, '#ffc43d');
+      grad.addColorStop(1, '#58e688');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, fillW, bh, 6);
+      ctx.fill();
+    }
+
+    item.gaugeTex.needsUpdate = true;
+  }
+
+  function applyFoodCookVisuals(item) {
+    const p = item.cooked ? 1.0 : clamp(item.cookTime / COOK_DURATION_SEC, 0.0, 1.0);
+    item.fleshMat.color.copy(_rawFleshCol).lerp(_cookedFleshCol, p);
+    item.fleshMat.roughness = mix(0.42, 0.68, p);
+    item.fatMat.color.copy(_rawFatCol).lerp(_cookedFatCol, p);
+    item.fatMat.roughness = mix(0.48, 0.56, p);
+  }
+
+  function createGroundFoodItem(x, y, z, yaw, isCooked = false) {
+    const grp = new THREE.Group();
+    grp.position.set(x, y, z);
+    grp.rotation.y = yaw;
+
+    // Flat slate cooking stone base so meat sits cleanly above grass/moss
+    const stone = new THREE.Mesh(_gMeatSkewerStoneGeo, hearthStoneMat);
+    stone.position.y = 0.016;
+    stone.receiveShadow = true;
+    grp.add(stone);
+
+    const fleshMat = new THREE.MeshStandardMaterial({
+      color: isCooked ? _cookedFleshCol.getHex() : _rawFleshCol.getHex(),
+      map: itemTex.meatMap,
+      normalMap: itemTex.meatNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: isCooked ? 0.68 : 0.42,
+      metalness: 0.04
+    });
+    const fatMat = new THREE.MeshStandardMaterial({
+      color: isCooked ? 0xc99652 : 0xebd7c7,
+      roughness: isCooked ? 0.56 : 0.48,
+      metalness: 0.02
+    });
+
+    const slab = new THREE.Mesh(_gMeatSlabGeo, fleshMat);
+    slab.position.set(-0.014, 0.064, 0.0);
+    slab.rotation.y = 0.14;
+    slab.castShadow = true;
+    grp.add(slab);
+
+    const lobe = new THREE.Mesh(_gMeatLobeGeo, fleshMat);
+    lobe.position.set(0.066, 0.062, 0.016);
+    lobe.scale.set(1.1, 1.0, 0.92);
+    lobe.castShadow = true;
+    grp.add(lobe);
+
+    const fatRim = new THREE.Mesh(_gMeatFatGeo, fatMat);
+    fatRim.position.set(-0.012, 0.072, -0.068);
+    fatRim.rotation.y = 0.12;
+    grp.add(fatRim);
+
+    const marbling = new THREE.Mesh(_gMeatFatGeo, fatMat);
+    marbling.position.set(-0.022, 0.094, 0.008);
+    marbling.scale.set(0.72, 0.5, 0.45);
+    marbling.rotation.y = -0.35;
+    grp.add(marbling);
+
+    const bone = new THREE.Mesh(_gMeatBoneGeo, _gMeatBoneMat);
+    bone.position.set(-0.076, 0.064, -0.024);
+    grp.add(bone);
+
+    const gaugeCanvas = document.createElement('canvas');
+    gaugeCanvas.width = 200;
+    gaugeCanvas.height = 56;
+    const gaugeCtx = gaugeCanvas.getContext('2d');
+    const gaugeTex = new THREE.CanvasTexture(gaugeCanvas);
+    gaugeTex.colorSpace = THREE.SRGBColorSpace;
+    const gaugeMat = new THREE.SpriteMaterial({
+      map: gaugeTex,
+      transparent: true,
+      depthWrite: false
+    });
+    const gaugeSprite = new THREE.Sprite(gaugeMat);
+    gaugeSprite.position.set(0, 0.44, 0);
+    gaugeSprite.scale.set(0.92, 0.26, 1.0);
+    gaugeSprite.visible = false;
+    gaugeSprite.renderOrder = 19;
+    grp.add(gaugeSprite);
+
+    rootGroup.add(grp);
+
+    const item = {
+      id: `food_${nextGroundFoodId++}`,
+      x,
+      y,
+      z,
+      cooked: !!isCooked,
+      cookTime: isCooked ? COOK_DURATION_SEC : 0.0,
+      isNearFire: false,
+      mesh: grp,
+      fleshMat,
+      fatMat,
+      gaugeCanvas,
+      gaugeCtx,
+      gaugeTex,
+      gaugeMat,
+      gaugeSprite,
+      lastGaugeKey: ''
+    };
+    applyFoodCookVisuals(item);
+    return item;
+  }
+
+  function disposeGroundFoodItem(item) {
+    if (!item) return;
+    if (item.mesh && item.mesh.parent) item.mesh.parent.remove(item.mesh);
+    if (item.fleshMat) item.fleshMat.dispose();
+    if (item.fatMat) item.fatMat.dispose();
+    if (item.gaugeTex) item.gaugeTex.dispose();
+    if (item.gaugeMat) item.gaugeMat.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -1725,7 +1962,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       porter.setHeldItem('none');
       return true;
     }
-    if ((kind === 'wood' || kind === 'grass') && state.inventory[kind] > 0) {
+    if ((kind === 'wood' || kind === 'grass' || kind === 'rawMeat' || kind === 'cookedMeat') && (state.inventory[kind] || 0) > 0) {
       state.heldItem = kind;
       porter.setHeldItem(kind);
       return true;
@@ -1735,19 +1972,29 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     return false;
   }
 
+  function autoSelectFallbackHeldItem() {
+    if ((state.inventory.wood || 0) > 0) selectHeldItem('wood');
+    else if ((state.inventory.grass || 0) > 0) selectHeldItem('grass');
+    else if ((state.inventory.rawMeat || 0) > 0) selectHeldItem('rawMeat');
+    else if ((state.inventory.cookedMeat || 0) > 0) selectHeldItem('cookedMeat');
+    else selectHeldItem('none');
+  }
+
   function placeHeldItem() {
     if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
     const item = state.heldItem;
-    if (item !== 'wood' && item !== 'grass') {
-      if (state.inventory.wood > 0) selectHeldItem('wood');
-      else if (state.inventory.grass > 0) selectHeldItem('grass');
+    if (item !== 'wood' && item !== 'grass' && item !== 'rawMeat' && item !== 'cookedMeat') {
+      if ((state.inventory.wood || 0) > 0) selectHeldItem('wood');
+      else if ((state.inventory.grass || 0) > 0) selectHeldItem('grass');
+      else if ((state.inventory.rawMeat || 0) > 0) selectHeldItem('rawMeat');
+      else if ((state.inventory.cookedMeat || 0) > 0) selectHeldItem('cookedMeat');
       else {
-        showStatus('Gather Wood or Grass [E] first', 2.2);
+        showStatus('No items in inventory to place!', 2.2);
         return false;
       }
     }
     const activeKind = state.heldItem;
-    if (activeKind === 'none' || state.inventory[activeKind] <= 0) return false;
+    if (activeKind === 'none' || (state.inventory[activeKind] || 0) <= 0) return false;
 
     const fwdX = Math.sin(porter.state.yaw);
     const fwdZ = Math.cos(porter.state.yaw);
@@ -1756,8 +2003,52 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     const surf = getSurfaceHeightAt(px, porter.state.pos.y + 0.5, pz);
 
     if (surf.inWater) {
-      showStatus('Cannot place fuel in water!', 2.2);
+      showStatus(
+        (activeKind === 'rawMeat' || activeKind === 'cookedMeat')
+          ? 'Cannot place food in water!'
+          : 'Cannot place fuel in water!',
+        2.2
+      );
       return false;
+    }
+
+    if (activeKind === 'rawMeat' || activeKind === 'cookedMeat') {
+      if (groundFoodItems.length >= MAX_GROUND_FOOD_ITEMS) {
+        const old = groundFoodItems.shift();
+        disposeGroundFoodItem(old);
+      }
+      const isCooked = activeKind === 'cookedMeat';
+      const foodObj = createGroundFoodItem(px, surf.y, pz, porter.state.yaw, isCooked);
+      groundFoodItems.push(foodObj);
+
+      // Check immediately if placed near a lit fire
+      let nearLit = false;
+      for (const p of firePiles) {
+        if (!p.lit) continue;
+        const r = COOK_RADIUS + Math.max(0, ((p.sizeScale || 1.0) - 1.0) * 1.1);
+        if (Math.hypot(px - p.x, pz - p.z) <= r && Math.abs(surf.y - p.y) <= 1.5) {
+          nearLit = true;
+          break;
+        }
+      }
+      if (!isCooked && nearLit) {
+        foodObj.isNearFire = true;
+        updateFoodCookingGauge(foodObj);
+        foodObj.gaugeSprite.visible = true;
+        showStatus('Placed Raw Meat near fire — cooking (20s)!', 2.6);
+      } else {
+        showStatus(
+          isCooked
+            ? 'Placed Cooked Meat on ground — press [E] to take.'
+            : 'Placed Raw Meat on ground — place near a lit fire to cook (20s)!',
+          2.6
+        );
+      }
+
+      state.inventory[activeKind] -= 1;
+      if (state.inventory[activeKind] <= 0) autoSelectFallbackHeldItem();
+      if (audioSys && audioSys.playPlace) audioSys.playPlace();
+      return true;
     }
 
     const fuelAdd = activeKind === 'wood' ? WOOD_FUEL_SEC : GRASS_FUEL_SEC;
@@ -1777,6 +2068,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       existing.fuel = Math.min(MAX_FIRE_FUEL, existing.fuel + fuelAdd);
       existing.maxFuelSeen = Math.max(existing.maxFuelSeen, existing.fuel);
       existing.addCount = (existing.addCount || 1) + 1;
+      if (!existing.fuelItems) existing.fuelItems = [];
+      existing.fuelItems.push(activeKind);
       addFuelVisuals(existing, activeKind);
       updatePileScale(existing);
       showStatus(`Added ${activeKind === 'wood' ? 'Wood' : 'Grass'} fuel (${Math.round(existing.fuel)}s · x${existing.sizeScale.toFixed(2)} fire)`, 2.4);
@@ -1805,12 +2098,134 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
 
     state.inventory[activeKind] -= 1;
     if (state.inventory[activeKind] <= 0) {
-      if (state.inventory.wood > 0) selectHeldItem('wood');
-      else if (state.inventory.grass > 0) selectHeldItem('grass');
-      else selectHeldItem('none');
+      autoSelectFallbackHeldItem();
     }
     if (audioSys && audioSys.playPlace) audioSys.playPlace();
     return true;
+  }
+
+  function getNearbyPickupTargets(x, y, z, outList, maxDist = 3.4) {
+    outList.length = 0;
+    for (let i = 0; i < groundFoodItems.length; i++) {
+      const f = groundFoodItems[i];
+      if (Math.hypot(f.x - x, f.z - z) < maxDist && Math.abs(f.y - y) < 2.6) {
+        const rem = Math.max(0, Math.ceil(COOK_DURATION_SEC - f.cookTime));
+        outList.push({
+          kind: 'food',
+          item: f,
+          x: f.x,
+          y: f.y,
+          z: f.z,
+          label: f.cooked
+            ? ((state.inventory.cookedMeat || 0) >= MAX_COOKED_MEAT ? 'Eat Cooked Meat (2/2 Full)' : 'Take Cooked Meat')
+            : (f.isNearFire ? `Pick Up Raw Meat (${rem}s)` : 'Pick Up Raw Meat')
+        });
+      }
+    }
+    // Unlit fuel piles can be picked back up; burning fuel (pile.lit === true) CANNOT be picked up
+    for (let i = 0; i < firePiles.length; i++) {
+      const p = firePiles[i];
+      if (p.lit || p.fuel <= 0.01) continue;
+      if (Math.hypot(p.x - x, p.z - z) < maxDist && Math.abs(p.y - y) < 2.6) {
+        const items = p.fuelItems && p.fuelItems.length > 0
+          ? p.fuelItems
+          : [p.hasWood ? 'wood' : 'grass'];
+        const nextFuel = items[items.length - 1];
+        outList.push({
+          kind: 'fuel',
+          pile: p,
+          fuelKind: nextFuel,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          label: `Pick Up ${nextFuel === 'wood' ? 'Wood' : 'Grass'}`
+        });
+      }
+    }
+    return outList;
+  }
+
+  function pickupGroundItem(target) {
+    if (!target || state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+
+    if (target.kind === 'food') {
+      const idx = groundFoodItems.indexOf(target.item);
+      if (idx < 0) return false;
+      const f = groundFoodItems[idx];
+      if (f.cooked) {
+        const cookedCount = state.inventory.cookedMeat || 0;
+        if (cookedCount >= MAX_COOKED_MEAT || getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+          if (!startEatingCookedMeat(
+            { x: f.x, y: f.y, z: f.z },
+            `Cooked Meat full (${MAX_COOKED_MEAT}/${MAX_COOKED_MEAT}) — eating directly!`
+          )) {
+            return false;
+          }
+          groundFoodItems.splice(idx, 1);
+          disposeGroundFoodItem(f);
+          return true;
+        }
+        groundFoodItems.splice(idx, 1);
+        disposeGroundFoodItem(f);
+        state.inventory.cookedMeat = cookedCount + 1;
+        if (state.heldItem === 'none') selectHeldItem('cookedMeat');
+        if (audioSys && audioSys.playGather) audioSys.playGather();
+        showStatus(`Took Cooked Meat (${state.inventory.cookedMeat}/${MAX_COOKED_MEAT})`, 2.2);
+        return true;
+      }
+
+      if ((state.inventory.rawMeat || 0) >= MAX_RAW_MEAT) {
+        showStatus(`Raw Meat full (${MAX_RAW_MEAT}/${MAX_RAW_MEAT}) — place or cook raw meat first!`, 2.4);
+        return false;
+      }
+      if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+        showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot pick up!`, 2.4);
+        return false;
+      }
+      groundFoodItems.splice(idx, 1);
+      disposeGroundFoodItem(f);
+      state.inventory.rawMeat = (state.inventory.rawMeat || 0) + 1;
+      if (state.heldItem === 'none') selectHeldItem('rawMeat');
+      if (audioSys && audioSys.playGather) audioSys.playGather();
+      showStatus(`Picked up Raw Meat (${state.inventory.rawMeat}/${MAX_RAW_MEAT})`, 2.2);
+      return true;
+    }
+
+    if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot pick up!`, 2.4);
+      return false;
+    }
+
+    if (target.kind === 'fuel') {
+      const p = target.pile;
+      if (!p || p.lit) {
+        showStatus('Cannot pick up burning fuel!', 2.2);
+        return false;
+      }
+      const pIdx = firePiles.indexOf(p);
+      if (pIdx < 0) return false;
+      const items = p.fuelItems && p.fuelItems.length > 0
+        ? p.fuelItems
+        : [p.hasWood ? 'wood' : 'grass'];
+      const fuelKind = items.pop() || 'wood';
+      const fuelVal = fuelKind === 'wood' ? WOOD_FUEL_SEC : GRASS_FUEL_SEC;
+      p.fuel = Math.max(0, p.fuel - fuelVal);
+
+      if (items.length === 0 || p.fuel <= 0.05) {
+        if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
+        firePiles.splice(pIdx, 1);
+      } else {
+        rebuildFirePileFuelVisuals(p);
+      }
+
+      state.inventory[fuelKind] = (state.inventory[fuelKind] || 0) + 1;
+      if (state.heldItem === 'none') selectHeldItem(fuelKind);
+      if (audioSys && audioSys.playGather) audioSys.playGather();
+      showStatus(`Picked up ${fuelKind === 'wood' ? 'Wood' : 'Grass'}`, 2.0);
+      return true;
+    }
+
+    return false;
   }
 
   function resolvePlasmaImpact(hitPos, directPile = null, directGhost = null, projVel = null) {
@@ -1934,30 +2349,17 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     const label = table && table.label ? table.label : 'Table';
     if (table && (table.availableDishes !== undefined && table.availableDishes <= 0 || !table.dishId)) {
       if (table.noRegen) {
-        showStatus(`No food left on ${label} — does not regenerate`, 2.8);
+        showStatus(`No Raw Meat left on ${label} — does not regenerate`, 2.8);
         return false;
       }
       const rem = Math.max(0.02, table.regenRemainingHours || 0);
       const rh = Math.floor(rem);
       const rm = Math.max(1, Math.round((rem - rh) * 60));
       const remTxt = rh > 0 ? `${rh}h ${rm}m` : `${rm}m`;
-      showStatus(`No food left on ${label} — regenerates in ${remTxt}`, 2.8);
+      showStatus(`No Raw Meat left on ${label} — regenerates in ${remTxt}`, 2.8);
       return false;
     }
-    const pPos = porter.state.pos;
-    const targetPos = table
-      ? { x: table.worldX, y: table.worldY, z: table.worldZ }
-      : { x: pPos.x, y: pPos.y, z: pPos.z };
-    if (!porter.startEating(targetPos)) return false;
-    state.isEating = true;
-    if (table && table.dishId) {
-      if (landmarkSys && landmarkSys.consumeDish) {
-        landmarkSys.consumeDish(table.dishId, 4.0);
-      }
-    }
-    if (audioSys && audioSys.playEat) audioSys.playEat();
-    showStatus(`Eating hot dish at ${label} — restoring stamina...`, 2.6);
-    return true;
+    return takeDishFromTable(table);
   }
 
   function takeDishFromTable(table) {
@@ -1965,37 +2367,61 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     if (!table || (table.availableDishes !== undefined && table.availableDishes <= 0) || !table.dishId) {
       return eatAtTable(table);
     }
-    if ((state.inventory.dish || 0) >= MAX_CARRIED_DISHES || getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
-      return eatAtTable(table);
+    if ((state.inventory.rawMeat || 0) >= MAX_RAW_MEAT) {
+      showStatus(`Raw Meat full (${MAX_RAW_MEAT}/${MAX_RAW_MEAT}) — place or cook raw meat first!`, 2.6);
+      return false;
+    }
+    if (getInventoryTotal() >= MAX_INVENTORY_CAPACITY) {
+      showStatus(`Inventory full (${MAX_INVENTORY_CAPACITY}/${MAX_INVENTORY_CAPACITY}) — cannot take Raw Meat!`, 2.4);
+      return false;
     }
     if (landmarkSys && landmarkSys.consumeDish) {
       landmarkSys.consumeDish(table.dishId, 4.0);
     }
-    state.inventory.dish = (state.inventory.dish || 0) + 1;
+    state.inventory.rawMeat = (state.inventory.rawMeat || 0) + 1;
+    if (state.heldItem === 'none') selectHeldItem('rawMeat');
     if (audioSys && audioSys.playGather) audioSys.playGather();
-    showStatus(`Took dish into inventory (${state.inventory.dish}/${MAX_CARRIED_DISHES})`, 2.4);
+    showStatus(`Took Raw Meat (${state.inventory.rawMeat}/${MAX_RAW_MEAT} Raw) — place [F] near fire (20s) to cook!`, 2.8);
+    return true;
+  }
+
+  function startEatingCookedMeat(foodWorldPos, statusMsg) {
+    const pPos = porter.state.pos;
+    const targetPos = foodWorldPos || {
+      x: pPos.x + Math.sin(porter.state.yaw),
+      y: pPos.y,
+      z: pPos.z + Math.cos(porter.state.yaw)
+    };
+    if (!porter.startEating(targetPos)) return false;
+    state.isEating = true;
+    if (audioSys && audioSys.playEat) audioSys.playEat();
+    if (statusMsg) showStatus(statusMsg, 2.6);
+    return true;
+  }
+
+  function consumeCookedMeat() {
+    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
+    if ((state.inventory.cookedMeat || 0) <= 0) {
+      if ((state.inventory.rawMeat || 0) > 0) {
+        showStatus('Cook Raw Meat near a fire first! Hold [3], press [F] near fire (20s).', 2.8);
+      } else {
+        showStatus('No Cooked Meat in inventory — take Raw Meat from a house table & cook it!', 2.6);
+      }
+      return false;
+    }
+    if (!startEatingCookedMeat(null, null)) {
+      return false;
+    }
+    state.inventory.cookedMeat -= 1;
+    if (state.heldItem === 'cookedMeat' && state.inventory.cookedMeat <= 0) {
+      state.heldItem = 'none';
+    }
+    showStatus(`Eating Cooked Meat (${state.inventory.cookedMeat}/${MAX_COOKED_MEAT} left) — restoring stamina...`, 2.6);
     return true;
   }
 
   function consumeInventoryDish() {
-    if (state.isDead || bikeSys.state.riding || porter.state.isEating) return false;
-    if ((state.inventory.dish || 0) <= 0) {
-      showStatus('No dishes in inventory — take from a building table!', 2.4);
-      return false;
-    }
-    const pPos = porter.state.pos;
-    if (!porter.startEating({
-      x: pPos.x + Math.sin(porter.state.yaw),
-      y: pPos.y,
-      z: pPos.z + Math.cos(porter.state.yaw)
-    })) {
-      return false;
-    }
-    state.inventory.dish -= 1;
-    state.isEating = true;
-    if (audioSys && audioSys.playEat) audioSys.playEat();
-    showStatus(`Eating carried dish (${state.inventory.dish}/${MAX_CARRIED_DISHES} left) — restoring stamina...`, 2.6);
-    return true;
+    return consumeCookedMeat();
   }
 
   const TENT_CHIRAL_COST = 5;
@@ -2122,10 +2548,11 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.isDead = false;
     state.isEating = false;
     state.isSitting = false;
-    state.inventory.dish = Math.min(
-      MAX_CARRIED_DISHES,
-      Math.max(state.inventory.dish || 0, MAX_CARRIED_DISHES),
-      Math.max(0, MAX_INVENTORY_CAPACITY - ((state.inventory.wood || 0) + (state.inventory.grass || 0)))
+    const usedNonFood = (state.inventory.wood || 0) + (state.inventory.grass || 0) + (state.inventory.cookedMeat || 0);
+    state.inventory.rawMeat = Math.min(
+      Math.max(state.inventory.rawMeat || 0, MAX_STARTING_RAW_MEAT),
+      MAX_RAW_MEAT,
+      Math.max(0, MAX_INVENTORY_CAPACITY - usedNonFood)
     );
     state.tentCharges = 0;
     state.tentPrinting = false;
@@ -2391,6 +2818,75 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.nearShelterFire = inShelter && nearestShelterFireDist <= 9.5;
     state.nearFireEfficiency = nearestFirePile ? (nearestFirePile.isSheltered ? 1.0 : 0.5) : 0.0;
 
+    // Update ground food items (20s cooking near any lit fire + floating cooking gauge)
+    for (let fi = 0; fi < groundFoodItems.length; fi++) {
+      const f = groundFoodItems[fi];
+      if (!f.cooked) {
+        let nearLitFire = false;
+        for (let pi = 0; pi < firePiles.length; pi++) {
+          const p = firePiles[pi];
+          if (!p.lit) continue;
+          const cookRad = COOK_RADIUS + Math.max(0, ((p.sizeScale || 1.0) - 1.0) * 1.1);
+          if (Math.hypot(f.x - p.x, f.z - p.z) <= cookRad && Math.abs(f.y - p.y) <= 1.5) {
+            nearLitFire = true;
+            break;
+          }
+        }
+        f.isNearFire = nearLitFire;
+        if (nearLitFire && isPlaying && !state.isDead) {
+          f.cookTime = Math.min(COOK_DURATION_SEC, f.cookTime + safeDt);
+          applyFoodCookVisuals(f);
+          updateFoodCookingGauge(f);
+          f.gaugeSprite.visible = true;
+          if (Math.random() < safeDt * 4.5) {
+            emitParticle(
+              f.x + (Math.random() - 0.5) * 0.14,
+              f.y + 0.12,
+              f.z + (Math.random() - 0.5) * 0.14,
+              (Math.random() - 0.5) * 0.25,
+              0.45 + Math.random() * 0.45,
+              (Math.random() - 0.5) * 0.25,
+              0.55,
+              2,
+              1.1
+            );
+          }
+          if (f.cookTime >= COOK_DURATION_SEC) {
+            f.cooked = true;
+            f.isNearFire = false;
+            f.gaugeSprite.visible = false;
+            applyFoodCookVisuals(f);
+            if (audioSys && audioSys.playPrintCompleteChime) audioSys.playPrintCompleteChime();
+            else if (audioSys && audioSys.playGather) audioSys.playGather();
+            if (Math.hypot(f.x - pPos.x, f.z - pPos.z) < 14.0) {
+              showStatus('Meat cooked! Press [E] to take Cooked Meat.', 2.8);
+            }
+          }
+        } else if (nearLitFire) {
+          updateFoodCookingGauge(f);
+          f.gaugeSprite.visible = true;
+        } else {
+          f.gaugeSprite.visible = false;
+        }
+      } else {
+        f.isNearFire = false;
+        f.gaugeSprite.visible = false;
+        if (Math.random() < safeDt * 2.5) {
+          emitParticle(
+            f.x + (Math.random() - 0.5) * 0.10,
+            f.y + 0.12,
+            f.z + (Math.random() - 0.5) * 0.10,
+            (Math.random() - 0.5) * 0.18,
+            0.35 + Math.random() * 0.35,
+            (Math.random() - 0.5) * 0.18,
+            0.50,
+            2,
+            0.85
+          );
+        }
+      }
+    }
+
     // -------------------------------------------------------------------------
     // Environment Temperature (Height + Weather + Night + Wind Chill + Shelter + Fire)
     // Outdoor fire only gives 50% heat efficiency; larger fire boosts reach
@@ -2446,11 +2942,11 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       }
 
       if (state.nearShelterFire && state.wetness > 0.0) {
-        const drySpeed = state.isSitting ? 0.36 : 0.22;
+        const drySpeed = state.isSitting ? 0.18 : 0.11;
         state.wetness = Math.max(0.0, state.wetness - drySpeed * safeDt);
       } else if (!inWater && !inRain && !inSnow && (inShelter || isDaytime) && state.wetness > 0.0) {
         // Non-raining daytime or indoor shelter dries wetness very slowly
-        state.wetness = Math.max(0.0, state.wetness - 0.012 * safeDt);
+        state.wetness = Math.max(0.0, state.wetness - 0.006 * safeDt);
       }
 
       state.isWet = state.wetness > 0.12;
@@ -2551,7 +3047,7 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     }
 
     // -------------------------------------------------------------------------
-    // Solar Plasma Energy Recharge (full speed outdoors in daylight; 1/10 indoors or night)
+    // Solar Plasma Energy Recharge (full speed outdoors in daylight; 1/10 indoors or night; 2x faster at night near fire)
     // -------------------------------------------------------------------------
     const inDaylight = ATMO_UNIFORMS.uNightFactor.value < 0.45;
     const solarFull = !inShelter && inDaylight;
@@ -2559,9 +3055,10 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.plasmaRecharging = chargeAllowed && state.plasmaEnergy < state.maxPlasmaEnergy - 0.05;
     if (chargeAllowed && state.plasmaEnergy < state.maxPlasmaEnergy) {
       const sunStrength = clamp((1.0 - ATMO_UNIFORMS.uNightFactor.value * 1.4) * mix(1.0, 0.45, wx.cloudCoverage), 0.30, 1.0);
+      const nightRate = state.nearAnyFire ? 2.4 : 1.2;
       const rechargeRate = solarFull
         ? (12.0 * sunStrength)
-        : (inDaylight ? 12.0 * sunStrength * 0.1 : 1.2);
+        : (inDaylight ? (12.0 * sunStrength * 0.1) : nightRate);
       state.plasmaEnergy = Math.min(state.maxPlasmaEnergy, state.plasmaEnergy + rechargeRate * safeDt);
     }
 
@@ -2739,6 +3236,10 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
       if (p.mesh && p.mesh.parent) p.mesh.parent.remove(p.mesh);
     }
     firePiles.length = 0;
+    for (const f of groundFoodItems) {
+      disposeGroundFoodItem(f);
+    }
+    groundFoodItems.length = 0;
     for (const pl of fireLights) pl.intensity = 0.0;
     for (const proj of plasmaProjectiles) {
       proj.active = false;
@@ -2754,7 +3255,8 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     state.chiralEssence = 0;
     state.inventory.wood = 0;
     state.inventory.grass = 0;
-    state.inventory.dish = MAX_CARRIED_DISHES;
+    state.inventory.rawMeat = MAX_STARTING_RAW_MEAT;
+    state.inventory.cookedMeat = 0;
     selectHeldItem('none');
     if (enemySys) enemySys.clear(true);
     state.enemiesNeutralized = 0;
@@ -2794,9 +3296,12 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     setSelectedGatherNode,
     selectHeldItem,
     placeHeldItem,
+    getNearbyPickupTargets,
+    pickupGroundItem,
     shootPlasma,
     eatAtTable,
     takeDishFromTable,
+    consumeCookedMeat,
     consumeInventoryDish,
     getInventoryTotal,
     printTent,
@@ -2821,7 +3326,11 @@ export function createSurvivalSystem(scene, porter, envCtrl, bikeSys, terrainSys
     plasmaSpeed: PLASMA_SPEED,
     plasmaShotCost: PLASMA_SHOT_COST,
     maxInventoryCapacity: MAX_INVENTORY_CAPACITY,
-    maxCarriedDishes: MAX_CARRIED_DISHES,
+    maxRawMeat: MAX_RAW_MEAT,
+    maxCookedMeat: MAX_COOKED_MEAT,
+    cookDurationSec: COOK_DURATION_SEC,
+    cookRadius: COOK_RADIUS,
+    getGroundFoodItems: () => groundFoodItems,
     setMobileMode: (v) => getOrInitEnemySys().setMobileMode(v),
     getEnemies: () => getOrInitEnemySys().getEnemiesSummary(porter.state.pos.x, porter.state.pos.z),
     spawnGhostAt: (x, z, variant = null) => getOrInitEnemySys().spawnGhostAt(x, z, variant),

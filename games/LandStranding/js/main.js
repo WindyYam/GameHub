@@ -769,6 +769,7 @@ const _candDoors = [];
 const _candTables = [];
 const _candTentTables = [];
 const _candGather = [];
+const _candPickups = [];
 const _candProj = new THREE.Vector3();
 const _candCamDir = new THREE.Vector3();
 const _candToTarget = new THREE.Vector3();
@@ -869,19 +870,21 @@ function getContextAction() {
     const addTableCand = (t) => {
       if (t.availableDishes > 0) {
         const sv = survivalSys.state;
-        const canTake = (sv.inventory.dish || 0) < survivalSys.maxCarriedDishes && survivalSys.getInventoryTotal() < survivalSys.maxInventoryCapacity;
+        const rawMax = survivalSys.maxRawMeat || 2;
+        const rawFull = (sv.inventory.rawMeat || 0) >= rawMax;
+        const canTake = !rawFull && survivalSys.getInventoryTotal() < survivalSys.maxInventoryCapacity;
         consider(t.worldX, t.worldY + 0.12, t.worldZ, {
           type: canTake ? 'table_take' : 'table',
           table: t,
           label: canTake
-            ? `Take Dish (${sv.inventory.dish || 0}/${survivalSys.maxCarriedDishes})`
-            : `Eat Dish (${t.availableDishes}/${t.totalDishes})`
+            ? `Take Raw Meat (${sv.inventory.rawMeat || 0}/${rawMax})`
+            : (rawFull ? `Raw Meat Full (${rawMax}/${rawMax})` : 'Inventory Full (Raw Meat)')
         });
       } else if (t.noRegen) {
         consider(t.worldX, t.worldY + 0.85, t.worldZ, {
           type: 'table_empty',
           table: t,
-          label: 'Dishes Empty (No Regen)'
+          label: 'Raw Meat Empty (No Regen)'
         });
       } else {
         const rem = Math.max(0.02, t.regenRemainingHours || 0);
@@ -891,7 +894,7 @@ function getContextAction() {
         consider(t.worldX, t.worldY + 0.85, t.worldZ, {
           type: 'table_empty',
           table: t,
-          label: `Dishes Empty (${remTxt})`
+          label: `Raw Meat Empty (${remTxt})`
         });
       }
     };
@@ -908,6 +911,17 @@ function getContextAction() {
         node: n,
         label: n.kind === 'chiral' ? 'Collect Chiral Essence' : `Gather ${n.kind === 'wood' ? 'Wood' : 'Grass'}`
       });
+    }
+    if (survivalSys.getNearbyPickupTargets) {
+      survivalSys.getNearbyPickupTargets(px, py, pz, _candPickups);
+      for (let i = 0; i < _candPickups.length; i++) {
+        const pt = _candPickups[i];
+        consider(pt.x, pt.y + 0.22, pt.z, {
+          type: 'pickup_ground',
+          pickupTarget: pt,
+          label: pt.label
+        });
+      }
     }
   }
 
@@ -957,6 +971,8 @@ function performContextAction() {
       return survivalSys.eatAtTable(act.table);
     case 'gather':
       return survivalSys.gatherNearby(act.node);
+    case 'pickup_ground':
+      return survivalSys.pickupGroundItem(act.pickupTarget);
     default:
       return false;
   }
@@ -1394,6 +1410,18 @@ function ensureAudioStarted() {
   audioSys.init();
 }
 
+function activateInventorySlot(kind) {
+  if (kind === 'cookedMeat') {
+    if (survivalSys.state.heldItem === 'cookedMeat') {
+      survivalSys.consumeCookedMeat();
+    } else {
+      survivalSys.selectHeldItem('cookedMeat');
+    }
+    return;
+  }
+  survivalSys.selectHeldItem(survivalSys.state.heldItem === kind ? 'none' : kind);
+}
+
 window.addEventListener('keydown', (e) => {
   if (gameState === 'title') {
     if (e.key === 'Enter' || e.code === 'Space') {
@@ -1427,13 +1455,16 @@ window.addEventListener('keydown', (e) => {
     survivalSys.placeHeldItem();
   }
   if (k === '1' && !e.repeat) {
-    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
+    activateInventorySlot('wood');
   }
   if (k === '2' && !e.repeat) {
-    survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
+    activateInventorySlot('grass');
   }
   if (k === '3' && !e.repeat) {
-    survivalSys.consumeInventoryDish();
+    activateInventorySlot('rawMeat');
+  }
+  if (k === '4' && !e.repeat) {
+    activateInventorySlot('cookedMeat');
   }
   if (e.key === 'Tab' && !e.repeat) {
     e.preventDefault();
@@ -1836,10 +1867,12 @@ const elColdVignette = document.getElementById('cold-vignette');
 const elSurvivalToast = document.getElementById('survival-toast');
 const elSlotWood = document.getElementById('slot-wood');
 const elSlotGrass = document.getElementById('slot-grass');
-const elSlotDish = document.getElementById('slot-dish');
+const elSlotRawMeat = document.getElementById('slot-raw-meat');
+const elSlotCookedMeat = document.getElementById('slot-cooked-meat');
 const elCountWood = document.getElementById('count-wood');
 const elCountGrass = document.getElementById('count-grass');
-const elCountDish = document.getElementById('count-dish');
+const elCountRawMeat = document.getElementById('count-raw-meat');
+const elCountCookedMeat = document.getElementById('count-cooked-meat');
 const elCountChiral = document.getElementById('count-chiral');
 const elConsoleHoloBar = document.getElementById('console-holo-bar');
 const elBtnHoloTent = document.getElementById('btn-holo-tent');
@@ -1864,15 +1897,10 @@ function stopButtonBubble(el, fn) {
   });
 }
 
-stopButtonBubble(elSlotWood, () => {
-  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'wood' ? 'none' : 'wood');
-});
-stopButtonBubble(elSlotGrass, () => {
-  survivalSys.selectHeldItem(survivalSys.state.heldItem === 'grass' ? 'none' : 'grass');
-});
-stopButtonBubble(elSlotDish, () => {
-  survivalSys.consumeInventoryDish();
-});
+stopButtonBubble(elSlotWood, () => activateInventorySlot('wood'));
+stopButtonBubble(elSlotGrass, () => activateInventorySlot('grass'));
+stopButtonBubble(elSlotRawMeat, () => activateInventorySlot('rawMeat'));
+stopButtonBubble(elSlotCookedMeat, () => activateInventorySlot('cookedMeat'));
 stopButtonBubble(elBtnPlace, () => survivalSys.placeHeldItem());
 stopButtonBubble(elBtnTent, () => survivalSys.printTent());
 let hoveredHoloBtn = null;
@@ -2017,12 +2045,16 @@ function refreshSurvivalHud() {
       elColdVignette.style.opacity = opStr;
     }
   }
-  const dishCount = sv.inventory.dish || 0;
-  const invTotal = (sv.inventory.wood || 0) + (sv.inventory.grass || 0) + dishCount;
+  const rawCount = sv.inventory.rawMeat || 0;
+  const cookedCount = sv.inventory.cookedMeat || 0;
+  const rawMax = survivalSys.maxRawMeat || 2;
+  const cookedMax = survivalSys.maxCookedMeat || 2;
+  const invTotal = (sv.inventory.wood || 0) + (sv.inventory.grass || 0) + rawCount + cookedCount;
   const invCap = survivalSys.maxInventoryCapacity || 64;
   hudText(elCountWood, String(sv.inventory.wood));
   hudText(elCountGrass, String(sv.inventory.grass));
-  hudText(elCountDish, String(dishCount));
+  hudText(elCountRawMeat, `${rawCount}/${rawMax}`);
+  hudText(elCountCookedMeat, `${cookedCount}/${cookedMax}`);
   hudText(elCountChiral, String(sv.chiralEssence || 0));
   if (elInvCapacity) {
     hudText(elInvCapacity, `${invTotal}/${invCap}`);
@@ -2037,14 +2069,18 @@ function refreshSurvivalHud() {
     hudClass(elSlotGrass, 'active', sv.heldItem === 'grass');
     hudDisabled(elSlotGrass, sv.inventory.grass <= 0);
   }
-  if (elSlotDish) {
-    hudClass(elSlotDish, 'active', sv.isEating && dishCount > 0);
-    hudDisabled(elSlotDish, dishCount <= 0 || bikeSys.state.riding || sv.isDead || sv.isEating);
+  if (elSlotRawMeat) {
+    hudClass(elSlotRawMeat, 'active', sv.heldItem === 'rawMeat');
+    hudDisabled(elSlotRawMeat, rawCount <= 0);
+  }
+  if (elSlotCookedMeat) {
+    hudClass(elSlotCookedMeat, 'active', sv.heldItem === 'cookedMeat' || (sv.isEating && cookedCount > 0));
+    hudDisabled(elSlotCookedMeat, cookedCount <= 0);
   }
   if (elBtnPlace) {
-    const hasFuel = (sv.inventory.wood + sv.inventory.grass) > 0;
-    hudClass(elBtnPlace, 'hidden', !hasFuel);
-    hudDisabled(elBtnPlace, !hasFuel || bikeSys.state.riding || sv.isDead || sv.isEating);
+    const hasPlaceable = invTotal > 0;
+    hudClass(elBtnPlace, 'hidden', !hasPlaceable);
+    hudDisabled(elBtnPlace, !hasPlaceable || bikeSys.state.riding || sv.isDead || sv.isEating);
   }
   if (elBtnTent) {
     if (sv.tentRefilling) {
@@ -2075,7 +2111,10 @@ function refreshSurvivalHud() {
   }
   const ctxAct = getContextAction();
   if (survivalSys.setSelectedGatherNode) {
-    survivalSys.setSelectedGatherNode(ctxAct && ctxAct.type === 'gather' ? ctxAct.node : null);
+    const ringTarget = ctxAct && ctxAct.type === 'gather'
+      ? ctxAct.node
+      : (ctxAct && ctxAct.type === 'pickup_ground' ? ctxAct.pickupTarget : null);
+    survivalSys.setSelectedGatherNode(ringTarget);
   }
   const nearHoloCon = (!sv.isDead && !bikeSys.state.riding && !bikeSys.state.printing && landmarkSys.getNearestOutpostConsole)
     ? landmarkSys.getNearestOutpostConsole(porter.state.pos.x, porter.state.pos.y, porter.state.pos.z)
@@ -3520,8 +3559,18 @@ window.__LANDSTRANDING__ = {
       inventory: { ...sv.inventory },
       inventoryTotal: survivalSys.getInventoryTotal(),
       inventoryCapacity: survivalSys.maxInventoryCapacity,
-      maxCarriedDishes: survivalSys.maxCarriedDishes,
       heldItem: sv.heldItem,
+      groundFood: (survivalSys.getGroundFoodItems ? survivalSys.getGroundFoodItems() : []).map((f) => ({
+        id: f.id,
+        x: Number(f.x.toFixed(2)),
+        y: Number(f.y.toFixed(2)),
+        z: Number(f.z.toFixed(2)),
+        cooked: !!f.cooked,
+        cookTime: Number(f.cookTime.toFixed(2)),
+        cookProgress: Number((f.cookTime / (survivalSys.cookDurationSec || 20.0)).toFixed(3)),
+        isNearFire: !!f.isNearFire,
+        gaugeVisible: !!(f.gaugeSprite && f.gaugeSprite.visible)
+      })),
       aimMode: sv.aimMode,
       armAimActive: porter.state.armAimActive,
       armAimInfo: porter.getArmAimInfo ? porter.getArmAimInfo() : null,
@@ -3554,6 +3603,11 @@ window.__LANDSTRANDING__ = {
   },
   gatherNearby() {
     return survivalSys.gatherNearby();
+  },
+  consumeCookedMeat() {
+    const ok = survivalSys.consumeCookedMeat();
+    refreshSurvivalHud();
+    return ok;
   },
   consumeInventoryDish() {
     const ok = survivalSys.consumeInventoryDish();

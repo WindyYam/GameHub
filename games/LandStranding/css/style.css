@@ -1400,10 +1400,22 @@ body.touch-active .compass {
   clip-path: polygon(16% 95%, 8% 35%, 30% 72%, 50% 8%, 70% 72%, 92% 35%, 84% 95%);
 }
 
-.cell-icon-dish {
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 48%, #c86424 0%, #8e3d14 48%, #d8d3c6 54%, #9e9a90 100%);
-  border: 1px solid rgba(255, 228, 185, 0.45);
+.cell-icon-raw-meat {
+  border-radius: 6px 8px 5px 7px;
+  background:
+    radial-gradient(circle at 26% 34%, #f4ebd8 0%, #f4ebd8 16%, transparent 18%),
+    linear-gradient(135deg, #f0dfd2 0%, #f0dfd2 16%, #b3262d 19%, #9a1d24 62%, #d9696b 65%, #8f1a20 100%);
+  border: 1px solid rgba(255, 212, 204, 0.48);
+  transform: rotate(-10deg);
+}
+
+.cell-icon-cooked-meat {
+  border-radius: 6px 8px 5px 7px;
+  background:
+    radial-gradient(circle at 26% 34%, #e8d8bc 0%, #e8d8bc 15%, transparent 17%),
+    repeating-linear-gradient(125deg, #6b3317 0px, #6b3317 4px, #341609 4px, #341609 6px);
+  border: 1px solid rgba(255, 198, 128, 0.55);
+  transform: rotate(-10deg);
 }
 
 .cell-icon-chiral {

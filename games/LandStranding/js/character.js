@@ -21,6 +21,7 @@ import {
   getRiverCaveState
 } from './world.js';
 import { enhanceMaterialWithAtmo, ATMO_UNIFORMS } from './atmosphere.js';
+import { getSurvivalItemTextures, createTiedGrassSheafGeometry } from './textures.js';
 
 /** Build realistic matte technical Gore-Tex / expedition snow-suit fabric texture + subtle cloth weave bump map. */
 function createSuitFabricTextures(baseHex, accentHex, seamHex) {
@@ -1140,61 +1141,121 @@ export function createPorter(scene, onFootstep) {
   const leftArm = createArm(1);
   const rightArm = createArm(-1);
 
-  // --- HELD IN HAND ITEMS (Wood bundle & Dry Grass sheaf carried in right hand) ---
+  // --- HELD IN HAND ITEMS (Tree trunk log, Dry Grass wrap patch, Raw/Cooked Meat in right hand) ---
+  const itemTex = getSurvivalItemTextures();
   const heldItemGroup = new THREE.Group();
   heldItemGroup.position.set(0.02, -0.075, 0.055);
   rightArm.wrist.add(heldItemGroup);
 
   const heldWoodGroup = new THREE.Group();
-  const heldLogMat = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.9, metalness: 0.02 });
-  const heldTwineMat = new THREE.MeshStandardMaterial({ color: 0xa6895b, roughness: 0.92, metalness: 0.0 });
-  enhanceMaterialWithAtmo(heldLogMat, { cacheKey: 'ls_held_wood_v1', wetnessBoost: 0.6, snow: false });
-  const logOffsets = [
-    [0.0, 0.0, 0.0, 0.026, 0.42, 0.06],
-    [0.032, 0.024, 0.012, 0.022, 0.38, -0.08],
-    [-0.026, 0.026, -0.010, 0.021, 0.40, 0.11]
-  ];
-  for (const [lx, ly, lz, rad, len, tilt] of logOffsets) {
-    const logM = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.9, rad, len, 7), heldLogMat);
-    logM.rotation.x = Math.PI * 0.5 + tilt;
-    logM.rotation.z = tilt * 0.7;
-    logM.position.set(lx, ly, lz);
-    logM.castShadow = true;
-    heldWoodGroup.add(logM);
-  }
-  const heldTwine = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 5, 12), heldTwineMat);
-  heldWoodGroup.add(heldTwine);
+  const heldLogMat = new THREE.MeshStandardMaterial({
+    color: 0xd8ccb8,
+    map: itemTex.trunkBarkMap,
+    normalMap: itemTex.trunkBarkNormalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.9,
+    metalness: 0.02
+  });
+  enhanceMaterialWithAtmo(heldLogMat, { cacheKey: 'ls_held_wood_v2', wetnessBoost: 0.6, snow: false });
+  const heldTrunkMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.056, 0.44, 10), heldLogMat);
+  heldTrunkMesh.rotation.x = Math.PI * 0.5 + 0.06;
+  heldTrunkMesh.position.set(0.0, 0.01, 0.02);
+  heldTrunkMesh.castShadow = true;
+  heldWoodGroup.add(heldTrunkMesh);
   heldWoodGroup.visible = false;
   heldItemGroup.add(heldWoodGroup);
 
   const heldGrassGroup = new THREE.Group();
-  const heldGrassMat = new THREE.MeshStandardMaterial({ color: 0xa4944e, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide });
-  enhanceMaterialWithAtmo(heldGrassMat, { cacheKey: 'ls_held_grass_v1', wetnessBoost: 0.4, snow: false });
-  for (let gi = 0; gi < 9; gi++) {
-    const ang = (gi / 9) * Math.PI * 2;
-    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.34, 4), heldGrassMat);
-    blade.position.set(Math.cos(ang) * 0.024, 0.02, Math.sin(ang) * 0.024);
-    blade.rotation.z = -Math.cos(ang) * 0.36;
-    blade.rotation.x = Math.sin(ang) * 0.36 + 0.35;
-    blade.castShadow = true;
-    heldGrassGroup.add(blade);
-  }
-  const grassTie = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.007, 5, 10), heldTwineMat);
-  grassTie.rotation.x = Math.PI * 0.5;
-  heldGrassGroup.add(grassTie);
+  const heldGrassMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: itemTex.grassWrapMap,
+    normalMap: itemTex.grassWrapNormalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
+  enhanceMaterialWithAtmo(heldGrassMat, { cacheKey: 'ls_held_grass_v3', wetnessBoost: 0.4, snow: false });
+  const heldSheafGeo = createTiedGrassSheafGeometry({
+    height: 0.42,
+    bladeCount: 30,
+    waistRadius: 0.036,
+    baseRadius: 0.095,
+    topRadius: 0.155,
+    waistFrac: 0.30,
+    centerOffsetY: -0.126,
+    seed: 211
+  });
+  const heldSheafMesh = new THREE.Mesh(heldSheafGeo, heldGrassMat);
+  heldSheafMesh.rotation.set(Math.PI * 0.5 - 0.15, 0.1, 0.08);
+  heldSheafMesh.position.set(0.0, 0.005, 0.02);
+  heldSheafMesh.castShadow = true;
+  heldGrassGroup.add(heldSheafMesh);
   heldGrassGroup.visible = false;
   heldItemGroup.add(heldGrassGroup);
 
+  const heldRawMeatGroup = new THREE.Group();
+  const heldRawFleshMat = new THREE.MeshStandardMaterial({
+    color: 0xc92c34,
+    map: itemTex.meatMap,
+    normalMap: itemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.42,
+    metalness: 0.04
+  });
+  const heldRawFatMat = new THREE.MeshStandardMaterial({ color: 0xebd7c7, roughness: 0.48, metalness: 0.02 });
+  const heldBoneMat = new THREE.MeshStandardMaterial({ color: 0xf1e8d6, roughness: 0.58, metalness: 0.02 });
+  {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.082), heldRawFleshMat);
+    slab.position.set(0, 0.005, 0.015);
+    slab.castShadow = true;
+    heldRawMeatGroup.add(slab);
+    const lobe = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.030, 10), heldRawFleshMat);
+    lobe.position.set(0.035, 0.005, 0.022);
+    heldRawMeatGroup.add(lobe);
+    const fat = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.012, 0.018), heldRawFatMat);
+    fat.position.set(0, 0.010, -0.022);
+    heldRawMeatGroup.add(fat);
+    const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.011, 0.035, 8), heldBoneMat);
+    bone.position.set(-0.038, 0.005, -0.005);
+    heldRawMeatGroup.add(bone);
+  }
+  heldRawMeatGroup.visible = false;
+  heldItemGroup.add(heldRawMeatGroup);
+
   const heldFoodGroup = new THREE.Group();
-  const rationBarMat = new THREE.MeshStandardMaterial({ color: 0xc98c4e, roughness: 0.72, metalness: 0.05 });
-  const rationWrapMat = new THREE.MeshStandardMaterial({ color: 0x2f5362, roughness: 0.38, metalness: 0.35 });
-  const rationBar = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.028, 0.125), rationBarMat);
-  rationBar.position.set(0, 0.004, 0.018);
-  rationBar.castShadow = true;
-  heldFoodGroup.add(rationBar);
-  const rationSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.033, 0.068), rationWrapMat);
-  rationSleeve.position.set(0, 0.004, -0.016);
-  heldFoodGroup.add(rationSleeve);
+  const heldCookedFleshMat = new THREE.MeshStandardMaterial({
+    color: 0x7c3e1e,
+    map: itemTex.meatMap,
+    normalMap: itemTex.meatNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.68,
+    metalness: 0.03
+  });
+  const heldCookedFatMat = new THREE.MeshStandardMaterial({ color: 0xc99652, roughness: 0.55, metalness: 0.04 });
+  const heldCharMat = new THREE.MeshStandardMaterial({ color: 0x261209, roughness: 0.85, metalness: 0.0 });
+  {
+    const steak = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.030, 0.078), heldCookedFleshMat);
+    steak.position.set(0, 0.005, 0.015);
+    steak.castShadow = true;
+    heldFoodGroup.add(steak);
+    const lobe = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.044, 0.028, 10), heldCookedFleshMat);
+    lobe.position.set(0.032, 0.005, 0.020);
+    heldFoodGroup.add(lobe);
+    const fat = new THREE.Mesh(new THREE.BoxGeometry(0.100, 0.011, 0.016), heldCookedFatMat);
+    fat.position.set(0, 0.010, -0.020);
+    heldFoodGroup.add(fat);
+    for (const cz of [-0.01, 0.018]) {
+      const charLine = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.004, 0.007), heldCharMat);
+      charLine.position.set(0.004, 0.021, cz);
+      charLine.rotation.y = 0.25;
+      heldFoodGroup.add(charLine);
+    }
+    const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.010, 0.033, 8), heldBoneMat);
+    bone.position.set(-0.036, 0.005, -0.004);
+    heldFoodGroup.add(bone);
+  }
   heldFoodGroup.visible = false;
   heldItemGroup.add(heldFoodGroup);
 
@@ -1445,11 +1506,13 @@ export function createPorter(scene, onFootstep) {
   }
 
   function setHeldItem(kind) {
-    const next = (kind === 'wood' || kind === 'grass') ? kind : 'none';
+    const next = (kind === 'wood' || kind === 'grass' || kind === 'rawMeat' || kind === 'cookedMeat') ? kind : 'none';
     state.heldItem = next;
     if (!state.isEating) {
       heldWoodGroup.visible = next === 'wood';
       heldGrassGroup.visible = next === 'grass';
+      heldRawMeatGroup.visible = next === 'rawMeat';
+      heldFoodGroup.visible = next === 'cookedMeat';
     }
   }
 
@@ -1470,6 +1533,7 @@ export function createPorter(scene, onFootstep) {
     }
     heldWoodGroup.visible = false;
     heldGrassGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     heldFoodGroup.visible = true;
     return true;
   }
@@ -1509,6 +1573,7 @@ export function createPorter(scene, onFootstep) {
     state.isSitting = false;
     state.sitBlend = 0.0;
     heldFoodGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     state.deathTime = 0.0;
     state.deathFallSide = Math.random() < 0.5 ? 1 : -1;
     state.isSprinting = false;
@@ -1523,6 +1588,7 @@ export function createPorter(scene, onFootstep) {
     state.isSitting = false;
     state.sitBlend = 0.0;
     heldFoodGroup.visible = false;
+    heldRawMeatGroup.visible = false;
     state.deathTime = 0.0;
     state.stamina = 100.0;
     state.wetness = 0.0;
@@ -1577,9 +1643,10 @@ export function createPorter(scene, onFootstep) {
       if (state.eatAge >= state.eatDuration) {
         state.isEating = false;
         state.eatAge = 0.0;
-        heldFoodGroup.visible = false;
         heldWoodGroup.visible = state.heldItem === 'wood';
         heldGrassGroup.visible = state.heldItem === 'grass';
+        heldRawMeatGroup.visible = state.heldItem === 'rawMeat';
+        heldFoodGroup.visible = state.heldItem === 'cookedMeat';
       } else {
         const dxEat = state.eatTargetPos.x - state.pos.x;
         const dzEat = state.eatTargetPos.z - state.pos.z;
