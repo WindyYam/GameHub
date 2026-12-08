@@ -41,6 +41,32 @@
             overflow: hidden;
         }
 
+        .game-viewport {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+        }
+
+        .game-viewport.landscape-rotated {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            width: 100vh;
+            height: 100vw;
+            width: 100dvh;
+            height: 100dvw;
+            transform: translate(-50%, -50%) rotate(90deg);
+            transform-origin: center center;
+            z-index: 5;
+        }
+
+        .game-viewport.landscape-rotated .game-container {
+            width: 100%;
+            height: 100%;
+        }
+
         .game-container {
             position: relative;
             width: 100%;
@@ -468,6 +494,14 @@
             background: rgba(8, 18, 29, 0.94);
             cursor: pointer;
             box-shadow: 0 0 16px rgba(47, 220, 211, 0.15), 0 5px 18px rgba(0, 0, 0, 0.28);
+            transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+        }
+
+        .quick-action.active {
+            background: rgba(18, 68, 82, 0.96);
+            border-color: #71e9e2;
+            color: #ffffff;
+            box-shadow: 0 0 20px rgba(113, 233, 226, 0.45), 0 5px 18px rgba(0, 0, 0, 0.35);
         }
     </style>
 </head>
@@ -486,11 +520,17 @@
             const [slidingOut, setSlidingOut] = React.useState(false);
             const [shuffleTimestamp, setShuffleTimestamp] = React.useState(Date.now());
             const [isFullscreen, setIsFullscreen] = React.useState(false);
+            const [isLandscape, setIsLandscape] = React.useState(false);
+            const [isViewportPortrait, setIsViewportPortrait] = React.useState(
+                () => window.innerHeight > window.innerWidth
+            );
             const [recentGames, setRecentGames] = React.useState([]);
             const [menuOpen, setMenuOpen] = React.useState(false);
             const [menuPosition, setMenuPosition] = React.useState(null);
             const menuPointer = React.useRef(null);
             const menuWasDragged = React.useRef(false);
+            const iframeRef = React.useRef(null);
+            const userOverrodeLandscape = React.useRef(false);
             const QUEUE_SIZE = 10;
 
             React.useEffect(() => {
@@ -522,12 +562,28 @@
                 const handleFullscreenChange = () => {
                     setIsFullscreen(!!document.fullscreenElement);
                 };
+                const handleViewportResize = () => {
+                    setIsViewportPortrait(window.innerHeight > window.innerWidth);
+                };
+                const handleGameMessage = (event) => {
+                    const data = event.data;
+                    if (!data || typeof data !== 'object') return;
+                    if (data.type === 'gamehub-prefer-landscape' && !userOverrodeLandscape.current) {
+                        setIsLandscape(!!data.landscape);
+                    }
+                };
                 document.addEventListener('fullscreenchange', handleFullscreenChange);
                 document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+                window.addEventListener('resize', handleViewportResize);
+                window.addEventListener('orientationchange', handleViewportResize);
+                window.addEventListener('message', handleGameMessage);
 
                 return () => {
                     document.removeEventListener('fullscreenchange', handleFullscreenChange);
                     document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+                    window.removeEventListener('resize', handleViewportResize);
+                    window.removeEventListener('orientationchange', handleViewportResize);
+                    window.removeEventListener('message', handleGameMessage);
                 };
             }, []);
 
@@ -581,6 +637,7 @@
                 const newUrl = new URL(window.location);
                 newUrl.searchParams.set('game', gameName);
                 window.history.pushState({}, '', newUrl);
+                userOverrodeLandscape.current = false;
                 setCurrentGame(gameIndex);
                 setRecentGames([gameIndex]);
                 setShuffleTimestamp(Date.now());
@@ -590,8 +647,38 @@
                 const newUrl = new URL(window.location);
                 newUrl.searchParams.delete('game');
                 window.history.pushState({}, '', newUrl);
+                userOverrodeLandscape.current = false;
+                setIsLandscape(false);
+                try {
+                    if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+                        screen.orientation.unlock();
+                    }
+                } catch (e) {}
                 setCurrentGame(null);
                 setMenuOpen(false);
+            };
+
+            const toggleLandscape = () => {
+                userOverrodeLandscape.current = true;
+                setIsLandscape((prev) => {
+                    const next = !prev;
+                    try {
+                        if (next && screen.orientation && typeof screen.orientation.lock === 'function') {
+                            screen.orientation.lock('landscape').catch(() => {});
+                        } else if (!next && screen.orientation && typeof screen.orientation.unlock === 'function') {
+                            screen.orientation.unlock();
+                        }
+                    } catch (e) {}
+                    try {
+                        if (iframeRef.current && iframeRef.current.contentWindow) {
+                            iframeRef.current.contentWindow.postMessage(
+                                { type: 'gamehub-landscape-state', landscape: next, forcedPortrait: !next },
+                                '*'
+                            );
+                        }
+                    } catch (e) {}
+                    return next;
+                });
             };
 
             const toggleFullscreen = () => {
@@ -743,7 +830,8 @@
             const menuX = menuPosition ? menuPosition.x : window.innerWidth - 59;
             const menuY = menuPosition ? menuPosition.y : 15;
             const actionsAbove = menuY > window.innerHeight - 112;
-            const actionsToRight = menuX < 112;
+            const actionsToRight = menuX < 172;
+            const rotateGameToLandscape = isLandscape && isViewportPortrait;
 
             return (
             <div className="app-shell">
@@ -792,30 +880,33 @@
                         </div>
                     </main>
                 ) : (
-                    <div
-                        className={`game-container ${pulling ? 'pulling' : ''} ${isDragging ? 'dragging' : ''} ${slidingOut ? 'sliding-out' : ''}`}
-                        style={{ transform }}
-                    >
+                    <div className={`game-viewport ${rotateGameToLandscape ? 'landscape-rotated' : ''}`}>
                         <div
-                            className="drag-zone"
-                            onTouchStart={handleTouchStart}
-                            onTouchMove={handleTouchMove}
-                            onTouchEnd={handleEnd}
-                            onMouseDown={handleMouseDown}
-                            onMouseMove={handleMouseMove}
-                            onMouseUp={handleEnd}
-                            onMouseLeave={handleEnd}
+                            className={`game-container ${pulling ? 'pulling' : ''} ${isDragging ? 'dragging' : ''} ${slidingOut ? 'sliding-out' : ''}`}
+                            style={{ transform }}
                         >
-                            <div className="pulling-indicator">
-                                Pull to shuffle ↓
+                            <div
+                                className="drag-zone"
+                                onTouchStart={handleTouchStart}
+                                onTouchMove={handleTouchMove}
+                                onTouchEnd={handleEnd}
+                                onMouseDown={handleMouseDown}
+                                onMouseMove={handleMouseMove}
+                                onMouseUp={handleEnd}
+                                onMouseLeave={handleEnd}
+                            >
+                                <div className="pulling-indicator">
+                                    Pull to shuffle ↓
+                                </div>
                             </div>
+                            <iframe
+                                ref={iframeRef}
+                                src={`${games[currentGame].path}?_cache=${shuffleTimestamp}`}
+                                className="game-frame"
+                                title={`Game ${currentGame + 1}`}
+                                allow="xr-spatial-tracking; camera; accelerometer; gyroscope; fullscreen"
+                            />
                         </div>
-                        <iframe
-                            src={`${games[currentGame].path}?_cache=${shuffleTimestamp}`}
-                            className="game-frame"
-                            title={`Game ${currentGame + 1}`}
-                            allow="xr-spatial-tracking; camera; accelerometer; gyroscope; fullscreen"
-                        />
                     </div>
                 )}
                 <button
@@ -844,6 +935,17 @@
                             bottom: actionsAbove ? window.innerHeight - menuY + 8 : 'auto'
                         }}
                     >
+                        <button
+                            className={`quick-action ${isLandscape ? 'active' : ''}`}
+                            onClick={toggleLandscape}
+                            aria-label={isLandscape ? 'Exit landscape view' : 'Switch to landscape view'}
+                            aria-pressed={isLandscape}
+                            title={isLandscape ? 'Exit landscape view' : 'Switch to landscape view'}
+                        >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M1.01 7L1 17c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2H3c-1.1 0-1.99.9-1.99 2zM19 7v10H5V7h14z" />
+                            </svg>
+                        </button>
                         <button
                             className="quick-action"
                             onClick={toggleFullscreen}
