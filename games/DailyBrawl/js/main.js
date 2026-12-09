@@ -5,16 +5,18 @@
   'use strict';
   const S = DB.state;
   const {
-    WAVES, CORRIDOR_WAVES, LOBBY_WAVES, STREET_WAVES, keys, analogStick, sfx,
+    WAVES, CORRIDOR_WAVES, ELEVATOR_WAVES, LOBBY_WAVES, STREET_WAVES, TRAIN_WAVES, keys, analogStick, sfx,
     camera, dirLight, skyPlane, skylineGroup, entitiesGroup, comicTextGroup,
     ambientPapers, props, pickups, projectiles, vfxList,
     punchingBagPivot, punchingBagState, sleepingDogGroup, exitDoor,
     divFrontWallData, elevatorDoorL, elevatorDoorR, corridorDoors, officeDoors,
+    elevOutsideScrollGroup, elevLeftWallObj, elevRightWallObj, setElevatorDisplayFloor, ELEV_STORY_HEIGHT,
     lobbyElevDoorL, lobbyElevDoorR, lobbyRevolvingDoor,
-    streetVendors, stationDoorL, stationDoorR,
-    resetInputs, clearWorld, enterLobbyScene, enterStreetScene, enterOfficeScene, startNewGame,
-    triggerCorridorWave, triggerLobbyWave, triggerStreetWave, triggerWave,
-    updateStreetCars, explodePoliceCar,
+    streetVendors, stationDoorL, stationDoorR, streetTrainGroup, trainSigGreen, trainSigAmber,
+    trainCabGroup, trainOutsideScrollGroup, trainStrapPivots, trainGangwayDoors, TRAIN_TRACK_TILE,
+    resetInputs, clearWorld, enterElevatorScene, enterLobbyScene, enterStreetScene, enterTrainScene, enterOfficeScene, startNewGame,
+    triggerCorridorWave, triggerElevatorWave, triggerLobbyWave, triggerStreetWave, triggerTrainWave, triggerWave,
+    updateStreetCars, updateTrafficCars, explodePoliceCar,
     updateHUD, updateComboUI, checkPlayerAttacks, updateEnemyAI, updateApartmentIntro,
     spawnPickup, spawnHitSpark, spawnFlyingPapers, spawnComicPopup, clearComicTexts,
     drawPortrait, drawMiniLifeIcon, renderFrame, togglePause,
@@ -108,6 +110,43 @@ function gameLoop(now) {
         divFrontWallData.lineMats[i].opacity = a;
       }
     }
+  } else if (S.currentScene === 'elevator') {
+    if (S.elevPhase === 'riding') {
+      S.elevScrollY += dt * 7.8;
+      if (elevOutsideScrollGroup) {
+        elevOutsideScrollGroup.position.y = S.elevScrollY % (ELEV_STORY_HEIGHT || 12.0);
+      }
+      S.elevRideTimer -= dt;
+      if (S.elevRideTimer <= 0) {
+        S.elevPhase = 'fighting';
+        if (elevOutsideScrollGroup) elevOutsideScrollGroup.position.y = 0;
+        sfx.elevatorDing();
+        triggerElevatorWave(S.elevWave);
+      }
+    } else if (S.elevPhase === 'closing') {
+      S.elevRideTimer -= dt;
+      if (S.elevRideTimer <= 0) {
+        S.elevPhase = 'riding';
+        S.elevRideTimer = 1.65;
+        const nextFloor = ELEVATOR_WAVES[S.elevWave] ? ELEVATOR_WAVES[S.elevWave].floor : 1;
+        S.elevFloor = nextFloor;
+        if (setElevatorDisplayFloor) setElevatorDisplayFloor(String(nextFloor), true, 'DESCENDING');
+        document.getElementById('hud-stage').textContent = `ELEVATOR: LEVEL ${nextFloor}`;
+        document.getElementById('objective-text').textContent = `DESCENDING TO LEVEL ${nextFloor}...`;
+      }
+    }
+    const targetElevOpen = (S.elevPhase === 'fighting' || S.elevPhase === 'arrived') ? 1 : 0;
+    S.elevDoorProgress += (targetElevOpen - S.elevDoorProgress) * Math.min(1, dt * 5.8);
+    if (elevLeftWallObj) {
+      const leftOpen = S.elevPhase === 'arrived' ? 0 : S.elevDoorProgress;
+      elevLeftWallObj.doorA.position.z = elevLeftWallObj.zDoorMid - elevLeftWallObj.leafW * 0.5 - leftOpen * 1.28;
+      elevLeftWallObj.doorB.position.z = elevLeftWallObj.zDoorMid + elevLeftWallObj.leafW * 0.5 + leftOpen * 1.28;
+    }
+    if (elevRightWallObj) {
+      const rightOpen = S.elevDoorProgress;
+      elevRightWallObj.doorA.position.z = elevRightWallObj.zDoorMid - elevRightWallObj.leafW * 0.5 - rightOpen * 1.28;
+      elevRightWallObj.doorB.position.z = elevRightWallObj.zDoorMid + elevRightWallObj.leafW * 0.5 + rightOpen * 1.28;
+    }
   } else if (S.currentScene === 'lobby') {
     if (lobbyRevolvingDoor) {
       lobbyRevolvingDoor.rotation.y += dt * (S.lobbyExitEntering ? 2.8 : 0.75);
@@ -129,10 +168,46 @@ function gameLoop(now) {
     }
     const targetOpen = S.streetExitOpened ? 1 : 0;
     if (stationDoorL && stationDoorR) {
-      const targetLX = 55.2 - 0.88 - targetOpen * 1.15;
-      const targetRX = 55.2 + 0.88 + targetOpen * 1.15;
+      const targetLX = 70.25 - 0.70 - targetOpen * 0.92;
+      const targetRX = 70.25 + 0.70 + targetOpen * 0.92;
       stationDoorL.position.x += (targetLX - stationDoorL.position.x) * Math.min(1, dt * 6);
       stationDoorR.position.x += (targetRX - stationDoorR.position.x) * Math.min(1, dt * 6);
+    }
+    if (streetTrainGroup) {
+      streetTrainGroup.position.y = 0.26 + Math.sin(now * 0.018) * 0.008;
+    }
+    if (trainSigGreen && trainSigAmber) {
+      const blink = S.streetExitOpened && Math.floor(now * 0.004) % 2 === 0;
+      trainSigGreen.material.color.setHex(S.streetExitOpened ? (blink ? 0x00ff88 : 0x00b85c) : 0x00e676);
+      trainSigAmber.material.color.setHex(0x554210);
+    }
+  } else if (S.currentScene === 'train') {
+    if (S.trainExitOpened) {
+      S.trainSpeed = Math.max(0, S.trainSpeed - 18.0 * dt);
+    }
+    S.trainScrollX = (S.trainScrollX + S.trainSpeed * dt) % (TRAIN_TRACK_TILE || 24.0);
+    if (trainOutsideScrollGroup) {
+      trainOutsideScrollGroup.position.x = -S.trainScrollX;
+    }
+    if (trainCabGroup) {
+      trainCabGroup.position.y = S.trainSpeed > 1.0 ? Math.sin(now * 0.022) * 0.012 : 0;
+    }
+    if (trainStrapPivots) {
+      const swayAmp = S.trainSpeed > 1.0 ? 0.14 : 0.02;
+      for (let i = 0; i < trainStrapPivots.length; i++) {
+        const sp = trainStrapPivots[i];
+        sp.rotation.z = Math.sin(now * 0.006 + sp.userData.phase) * swayAmp;
+      }
+    }
+    if (trainGangwayDoors) {
+      for (let i = 0; i < trainGangwayDoors.length; i++) {
+        const gd = trainGangwayDoors[i];
+        const target = gd.open ? 1.52 : 0;
+        const targetL = -gd.leafW * 0.5 - target;
+        const targetR = gd.leafW * 0.5 + target;
+        gd.doorL.position.z += (targetL - gd.doorL.position.z) * Math.min(1, dt * 6.0);
+        gd.doorR.position.z += (targetR - gd.doorR.position.z) * Math.min(1, dt * 6.0);
+      }
     }
   }
 
@@ -146,6 +221,16 @@ function gameLoop(now) {
     S.player.update(dt);
     S.elevatorEnterTimer -= dt;
     if (S.elevatorEnterTimer <= 0) {
+      enterElevatorScene();
+    }
+  } else if (S.elevExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = Math.max(0, (16.6 - S.player.x) * 4.2);
+    S.player.vz = (-1.65 - S.player.z) * 4.0;
+    S.player.update(dt);
+    S.elevExitTimer -= dt;
+    if (S.elevExitTimer <= 0) {
       enterLobbyScene();
     }
   } else if (S.lobbyElevEnterTimer > 0) {
@@ -168,11 +253,19 @@ function gameLoop(now) {
   } else if (S.streetExitEntering) {
     S.player.isRunning = false;
     S.player.facing = 1;
-    S.player.vx = (55.2 - S.player.x) * 3.8;
+    S.player.vx = (70.25 - S.player.x) * 3.8;
     S.player.vz = (-2.6 - S.player.z) * 3.8;
     S.player.update(dt);
     S.streetExitTimer -= dt;
     if (S.streetExitTimer <= 0) {
+      enterTrainScene();
+    }
+  } else if (S.trainExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.update(dt);
+    S.trainExitTimer -= dt;
+    if (S.trainExitTimer <= 0) {
       enterOfficeScene();
     }
   } else {
@@ -325,13 +418,24 @@ function gameLoop(now) {
       if (Math.random() < 0.3 && e.archetype !== 'boss') {
         const dropType = S.currentScene === 'apartment'
           ? (Math.random() < 0.65 ? 'food' : 'newspaper')
-          : (S.currentScene === 'lobby'
-            ? (Math.random() < 0.65 ? 'food' : 'mop')
-            : (S.currentScene === 'street'
-              ? (e.archetype === 'hotdogger' ? 'spatula'
-                : (e.archetype === 'skewer' ? 'skewer'
-                  : (e.archetype === 'police' ? 'policerod' : 'hotdog')))
-              : (Math.random() < 0.5 ? 'food' : 'stapler')));
+          : (S.currentScene === 'elevator'
+            ? (e.archetype === 'workerLadder' ? 'ladder'
+              : (e.archetype === 'workerDrill' ? 'drill'
+                : (e.archetype === 'oldman' ? 'cane'
+                  : (e.archetype === 'umbrellaWoman' ? 'umbrella' : 'food'))))
+            : (S.currentScene === 'train'
+              ? (e.archetype === 'businessman' ? 'briefcase'
+                : (e.archetype === 'workerLadder' ? 'ladder'
+                  : (e.archetype === 'workerDrill' ? 'drill'
+                    : (e.archetype === 'oldman' ? 'cane'
+                      : (e.archetype === 'umbrellaWoman' ? 'umbrella' : 'hotdog')))))
+              : (S.currentScene === 'lobby'
+                ? (Math.random() < 0.65 ? 'food' : 'mop')
+                : (S.currentScene === 'street'
+                  ? (e.archetype === 'hotdogger' ? 'spatula'
+                    : (e.archetype === 'skewer' ? 'skewer'
+                      : (e.archetype === 'police' ? 'policerod' : 'hotdog')))
+                  : (Math.random() < 0.5 ? 'food' : 'stapler')))));
         spawnPickup(dropType, e.x, e.z, null, true);
       }
       updateHUD();
@@ -382,6 +486,36 @@ function gameLoop(now) {
         document.getElementById('go-indicator').classList.remove('active');
       }
     }
+  } else if (S.currentScene === 'elevator') {
+    if (S.elevPhase === 'fighting' && S.enemies.length === 0) {
+      S.elevWave++;
+      if (S.elevWave < ELEVATOR_WAVES.length) {
+        S.elevPhase = 'closing';
+        S.elevRideTimer = 0.65;
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'DOORS CLOSING...';
+      } else {
+        S.elevPhase = 'arrived';
+        S.elevExitOpened = true;
+        if (setElevatorDisplayFloor) setElevatorDisplayFloor('G', false, 'GROUND');
+        sfx.elevatorDing();
+        document.getElementById('hud-stage').textContent = 'ELEVATOR: GROUND FLOOR';
+        document.getElementById('objective-text').textContent = 'EXIT TO LOBBY!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('GROUND FLOOR!', 9.0, 2.75, -1.8, 'smash');
+        updateHUD();
+      }
+    }
+    if (S.elevExitOpened && !S.elevExitEntering && S.player.x >= 14.35 && S.player.z <= -0.55) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.elevExitEntering = true;
+      S.elevExitTimer = 0.72;
+      resetInputs();
+      S.player.state = 'idle';
+      S.player.vx = 0; S.player.vz = 0;
+      sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
   } else if (S.currentScene === 'lobby') {
     if (!S.lobbyWaveActive && S.lobbyWave < LOBBY_WAVES.length && S.player.x >= LOBBY_WAVES[S.lobbyWave].triggerX) {
       triggerLobbyWave(S.lobbyWave);
@@ -417,6 +551,7 @@ function gameLoop(now) {
     }
   } else if (S.currentScene === 'street') {
     updateStreetCars(dt);
+    updateTrafficCars(dt);
     const carDriving = S.streetCars && S.streetCars.some((c) => c.phase === 'driving');
     if (!S.streetWaveActive && S.streetWave < STREET_WAVES.length && S.player.x >= STREET_WAVES[S.streetWave].triggerX) {
       triggerStreetWave(S.streetWave);
@@ -425,11 +560,11 @@ function gameLoop(now) {
       S.streetWave++;
       if (S.streetWave >= STREET_WAVES.length) {
         S.streetExitOpened = true;
-        S.camLockMaxX = 53.5;
+        S.camLockMaxX = 73.5;
         sfx.goChime();
         document.getElementById('objective-text').textContent = 'BOARD TRAIN!';
         document.getElementById('go-indicator').classList.add('active');
-        spawnComicPopup('STATION!', 55.2, 2.7, -1.2, 'smash');
+        spawnComicPopup('STATION!', 70.25, 2.7, -1.2, 'smash');
         updateHUD();
       } else {
         S.camLockMaxX = STREET_WAVES[S.streetWave].lockX;
@@ -440,7 +575,7 @@ function gameLoop(now) {
       }
     }
 
-    if (S.streetExitOpened && !S.streetExitEntering && S.player.x >= 53.0 && S.player.x <= 57.5 && S.player.z <= -0.85) {
+    if (S.streetExitOpened && !S.streetExitEntering && S.player.x >= 68.1 && S.player.x <= 72.4 && S.player.z <= -0.85) {
       if (S.player.state === 'grab') S.player.releaseGrab();
       S.streetExitEntering = true;
       S.streetExitTimer = 0.85;
@@ -449,6 +584,40 @@ function gameLoop(now) {
       S.player.vx = 0; S.player.vz = 0;
       sfx.goChime();
       document.getElementById('go-indicator').classList.remove('active');
+    }
+  } else if (S.currentScene === 'train') {
+    if (!S.trainWaveActive && S.trainWave < TRAIN_WAVES.length && S.player.x >= TRAIN_WAVES[S.trainWave].triggerX) {
+      triggerTrainWave(S.trainWave);
+    } else if (S.trainWaveActive && S.enemies.length === 0) {
+      S.trainWaveActive = false;
+      const cleared = TRAIN_WAVES[S.trainWave];
+      if (cleared && cleared.unlockGangway !== undefined && trainGangwayDoors && trainGangwayDoors[cleared.unlockGangway]) {
+        const gd = trainGangwayDoors[cleared.unlockGangway];
+        gd.open = true;
+        if (gd.goLamp && gd.goLamp.material && gd.goLamp.material.uniforms) {
+          gd.goLamp.material.uniforms.uColor.value.setHex(0x22c55e);
+        }
+        spawnComicPopup('DOOR OPEN!', gd.x, 2.75, 0, 'smash');
+      }
+      S.trainWave++;
+      if (S.trainWave >= TRAIN_WAVES.length) {
+        S.trainExitOpened = true;
+        S.trainExitEntering = true;
+        S.trainExitTimer = 1.65;
+        resetInputs();
+        S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
+        sfx.victory();
+        document.getElementById('objective-text').textContent = 'ARRIVING AT HQ!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('DRIVER KO!', 106.0, 2.8, 0.2, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = TRAIN_WAVES[S.trainWave].lockX;
+        document.getElementById('objective-text').textContent = 'GO RIGHT!';
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+        updateHUD();
+      }
     }
   } else if (!S.waveActive && S.currentWave < WAVES.length && S.player.x >= WAVES[S.currentWave].triggerX) {
     triggerWave(S.currentWave);
@@ -478,27 +647,38 @@ function gameLoop(now) {
     pr.mesh.position.set(pr.x, pr.y, pr.z);
     pr.mesh.rotation.z -= pr.dir * dt * 16;
     let hit = false;
-    for (const e of S.enemies) {
-      if (e.state === 'dead') continue;
-      if (Math.abs(e.x - pr.x) < 1.0 && Math.abs(e.z - pr.z) < 0.85) {
-        e.takeDamage(38, pr.dir, true, S.player);
-        spawnHitSpark(e.x, 1.35, e.z, 1.4);
-        spawnComicPopup('SMASH!', e.x, 2.4, e.z, 'smash');
-        spawnFlyingPapers(e.x, 1.0, e.z, 5);
-        S.score += 400; S.hitstopTimer = 0.065; S.shakeTime = 0.16; S.shakeMag = 0.18;
-        hit = true; break;
+    if (pr.fromEnemy) {
+      const p = S.player;
+      if (p && p.state !== 'dead' && p.invulnTimer <= 0 && Math.abs(p.x - pr.x) < 0.85 && Math.abs(p.z - pr.z) < 0.72 && p.y < 1.35) {
+        p.takeDamage(16, pr.dir, true, pr.owner || null, 1.45);
+        spawnHitSpark(p.x, 1.25, p.z, 1.35);
+        spawnComicPopup('CLANG!', p.x, 2.35, p.z, 'smash');
+        S.shakeTime = 0.16; S.shakeMag = 0.18;
+        hit = true;
       }
-    }
-    if (!hit && S.currentScene === 'street' && S.streetCars) {
-      for (const car of S.streetCars) {
-        if (car.phase !== 'parked') continue;
-        if (Math.abs(car.x - pr.x) < 1.75 && Math.abs(car.z - pr.z) < 1.15) {
-          car.hp -= 38; car.shakeTimer = 0.2;
-          spawnHitSpark(pr.x, 1.0, car.z, 1.3);
-          spawnComicPopup('CLANG!', car.x, 2.0, car.z, 'smash');
-          sfx.hitHeavy();
-          if (car.hp <= 0) explodePoliceCar(car);
+    } else {
+      for (const e of S.enemies) {
+        if (e.state === 'dead') continue;
+        if (Math.abs(e.x - pr.x) < 1.0 && Math.abs(e.z - pr.z) < 0.85) {
+          e.takeDamage(38, pr.dir, true, S.player);
+          spawnHitSpark(e.x, 1.35, e.z, 1.4);
+          spawnComicPopup('SMASH!', e.x, 2.4, e.z, 'smash');
+          spawnFlyingPapers(e.x, 1.0, e.z, 5);
+          S.score += 400; S.hitstopTimer = 0.065; S.shakeTime = 0.16; S.shakeMag = 0.18;
           hit = true; break;
+        }
+      }
+      if (!hit && S.currentScene === 'street' && S.streetCars) {
+        for (const car of S.streetCars) {
+          if (car.phase !== 'parked') continue;
+          if (Math.abs(car.x - pr.x) < 1.75 && Math.abs(car.z - pr.z) < 1.15) {
+            car.hp -= 38; car.shakeTimer = 0.2;
+            spawnHitSpark(pr.x, 1.0, car.z, 1.3);
+            spawnComicPopup('CLANG!', car.x, 2.0, car.z, 'smash');
+            sfx.hitHeavy();
+            if (car.hp <= 0) explodePoliceCar(car);
+            hit = true; break;
+          }
         }
       }
     }
@@ -613,7 +793,7 @@ function gameLoop(now) {
     if (v.life <= 0) { entitiesGroup.remove(v.mesh); vfxList.splice(i, 1); }
   }
 
-  const minCamX = S.currentScene === 'apartment' ? 4.6 : (S.currentScene === 'lobby' ? 5.0 : 4.8);
+  const minCamX = S.currentScene === 'apartment' ? 4.6 : (S.currentScene === 'lobby' ? 5.0 : (S.currentScene === 'elevator' ? 9.0 : 4.8));
   const targetCamX = Math.max(minCamX, Math.min(S.camLockMaxX, S.player.x + 1.35));
   S.camX += (targetCamX - S.camX) * Math.min(1, dt * 6.5);
 
@@ -636,7 +816,10 @@ function gameLoop(now) {
 
 // Expose lightweight inspection helper for automated visual verification
 window.__dailyBrawl = {
-  getState: () => ({ gameState: S.gameState, currentScene: S.currentScene, introPhase: S.introPhase, exitDoor: { hp: exitDoor.hp, destroyed: exitDoor.destroyed, x: exitDoor.x }, player: S.player, enemies: S.enemies, props, pickups }),
+  getState: () => ({ gameState: S.gameState, currentScene: S.currentScene, introPhase: S.introPhase, elevPhase: S.elevPhase, elevFloor: S.elevFloor, elevWave: S.elevWave, elevExitOpened: S.elevExitOpened, trainWave: S.trainWave, exitDoor: { hp: exitDoor.hp, destroyed: exitDoor.destroyed, x: exitDoor.x }, player: S.player, enemies: S.enemies, props, pickups }),
+  enterElevatorScene,
+  enterLobbyScene,
+  enterTrainScene,
   triggerShowcaseKick: () => {
     if (!S.player) startNewGame();
     if (S.currentScene !== 'office') enterOfficeScene();
@@ -772,6 +955,10 @@ window.__dailyBrawl = {
 window.onload = function () {
   drawPortrait('portrait-player', 'jack');
   drawMiniLifeIcon();
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('stage') || params.get('scene')) {
+    startNewGame();
+  }
   requestAnimationFrame(gameLoop);
 };
 })(window.DailyBrawl);

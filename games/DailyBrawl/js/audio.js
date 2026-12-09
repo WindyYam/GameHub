@@ -43,6 +43,7 @@ class ArcadeAudio {
   // Which track plays for the current stage
   currentTrack() {
     if (S.currentScene === 'office') return (S.currentWave >= 3 && S.waveActive) ? 'boss' : 'office';
+    if (S.currentScene === 'train') return (S.trainWave >= 6 && S.trainWaveActive) ? 'boss' : 'street';
     if (S.currentScene === 'street') return 'street';
     if (S.currentScene === 'lobby') return 'lobby';
     return 'apartment';
@@ -283,6 +284,12 @@ class ArcadeAudio {
   siren() {
     this.playTone(680, 960, 0.14, 'triangle', 0.11, 0);
     this.playTone(960, 620, 0.16, 'triangle', 0.11, 0.14);
+  }
+  carHorn() {
+    this.playTone(392, 386, 0.11, 'sawtooth', 0.09, 0);
+    this.playTone(494, 488, 0.11, 'sawtooth', 0.08, 0);
+    this.playTone(392, 386, 0.16, 'sawtooth', 0.09, 0.16);
+    this.playTone(494, 488, 0.16, 'sawtooth', 0.08, 0.16);
   }
   explosion() {
     this.playNoise(0.55, 340, 0.55, 'lowpass');

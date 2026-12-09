@@ -316,15 +316,21 @@ class SculptedFighterRig {
       fatty:    { skin: 0xf3c19b, skinShad: 0xcb8d68, shirt: 0xffffff, pants: 0xffffff, shoe: 0x3a2a24, hair: 0x3a2417, rim: 0xffd2a8 },
       police:   { skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161a22, hair: 0x1b2944, rim: 0x80d8ff },
       hotdogger:{ skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x26262e, hair: 0xd62828, rim: 0xffc860 },
-      skewer:   { skin: 0xe6ad84, skinShad: 0xbd7c56, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2a1a12, hair: 0xf4f6f8, rim: 0xff9a52 }
+      skewer:   { skin: 0xe6ad84, skinShad: 0xbd7c56, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2a1a12, hair: 0xf4f6f8, rim: 0xff9a52 },
+      workerLadder: { skin: 0xe6ab82, skinShad: 0xbc7a52, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2a1e16, hair: 0x3b2618, rim: 0xffd166 },
+      workerDrill:  { skin: 0xedb892, skinShad: 0xc48660, shirt: 0xffffff, pants: 0xffffff, shoe: 0x222026, hair: 0x2b211a, rim: 0xff8c42 },
+      oldman:       { skin: 0xf0c29e, skinShad: 0xc8906c, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2c221c, hair: 0xe2e8f0, rim: 0xc8d8e8 },
+      umbrellaWoman:{ skin: 0xf4c4a2, skinShad: 0xcc8e6c, shirt: 0xffffff, pants: 0xffffff, shoe: 0x3b1828, hair: 0x7a2e20, rim: 0xff70a6 },
+      businessman:  { skin: 0xf1be98, skinShad: 0xc78862, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161920, hair: 0x221b18, rim: 0xd0e2f5 },
+      trainBoss:    { skin: 0xe2a37a, skinShad: 0xb4724e, shirt: 0xffffff, pants: 0xffffff, shoe: 0x1a1512, hair: 0x1e3a5f, rim: 0xffb347 }
     }[archetype];
 
-    const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'heavy' || archetype === 'brute')
+    const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'trainBoss' ? 1.38 : (archetype === 'heavy' || archetype === 'brute')
       ? 1.26
-      : (archetype === 'boss' ? 1.22 : (archetype === 'granny' ? 0.94 : (archetype === 'tactical' ? 1.10 : 1.04)));
-    const jawBulk = archetype === 'fatty' ? 1.30 : (archetype === 'heavy' || archetype === 'brute')
+      : (archetype === 'boss' ? 1.22 : (archetype === 'granny' || archetype === 'umbrellaWoman' ? 0.94 : (archetype === 'oldman' ? 0.98 : (archetype === 'tactical' || archetype === 'workerLadder' || archetype === 'workerDrill' ? 1.09 : 1.04)))));
+    const jawBulk = archetype === 'fatty' ? 1.30 : (archetype === 'trainBoss' ? 1.26 : (archetype === 'heavy' || archetype === 'brute')
       ? 1.18
-      : (archetype === 'boss' ? 1.14 : (archetype === 'granny' ? 0.94 : 1.02));
+      : (archetype === 'boss' ? 1.14 : (archetype === 'granny' || archetype === 'umbrellaWoman' ? 0.94 : (archetype === 'oldman' ? 0.98 : 1.02))));
 
     // Ground contact shadow
     this.shadow = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
@@ -685,6 +691,87 @@ class SculptedFighterRig {
       const neckBand = new THREE.Mesh(new THREE.CylinderGeometry(0.124 * jawBulk, 0.122 * jawBulk, 0.016, 16), createStylizedMat(0xd62828, { shadowTint: 0x7c1212 }));
       neckBand.position.set(0, 0.242, -0.008); addHullOutline(neckBand, true);
       this.head.add(toqueBand, toquePuff, neckBand);
+    } else if (archetype === 'workerLadder' || archetype === 'workerDrill') {
+      // Ribbed Construction Hard Hat + safety goggles (orange for drill, bright yellow for ladder)
+      const isDrill = archetype === 'workerDrill';
+      const hatCol = isDrill ? 0xff7b00 : 0xffcf26;
+      const hatShad = isDrill ? 0xa84300 : 0xb8860b;
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.178 * jawBulk, 0.184 * jawBulk, 0.022, 18), createStylizedMat(hatCol, { shadowTint: hatShad, specStrength: 0.55 }));
+      brim.position.set(0, 0.228, 0.010); brim.scale.set(1.0, 1.0, 1.18); addHullOutline(brim, true);
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.156 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.54), createStylizedMat(hatCol, { shadowTint: hatShad, specStrength: 0.65 }));
+      dome.position.set(0, 0.232, -0.004); addHullOutline(dome, true);
+      const crest = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.22), createStylizedMat(hatCol, { shadowTint: hatShad }));
+      crest.position.set(0, 0.365, -0.004); addHullOutline(crest, true);
+      const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.126 * jawBulk, 12, 10, 0, Math.PI * 2, Math.PI * 0.44, Math.PI * 0.52), createStylizedMat(pal.hair));
+      hairBack.position.set(0, 0.145, -0.028); addHullOutline(hairBack, true);
+      this.head.add(hairBack, brim, dome, crest);
+      if (isDrill) {
+        const gogL = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.034, 0.028), createStylizedMat(0x88e8ff, { specStrength: 0.9 }));
+        gogL.position.set(-0.042, 0.172, 0.128 * jawBulk); addHullOutline(gogL, true);
+        const gogR = gogL.clone(); gogR.position.x = 0.042;
+        const gogBridge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.016, 0.02), createStylizedMat(0x222730));
+        gogBridge.position.set(0, 0.172, 0.130 * jawBulk);
+        this.head.add(gogL, gogR, gogBridge);
+      }
+    } else if (archetype === 'oldman') {
+      // Balding crown with silver side hair tufts + bushy silver-white handlebar mustache + round spectacles
+      const hairMat = createStylizedMat(0xe2e8f0, { shadowTint: 0x94a3b8 });
+      const backFringe = new THREE.Mesh(new THREE.CylinderGeometry(0.134 * jawBulk, 0.136 * jawBulk, 0.058, 16, 1, false, Math.PI * 0.55, Math.PI * 0.90), hairMat);
+      backFringe.position.set(0, 0.168, -0.024); addHullOutline(backFringe, true);
+      const tuftL = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), hairMat);
+      tuftL.position.set(-0.122 * jawBulk, 0.178, -0.01); tuftL.scale.set(0.65, 1.0, 1.3); addHullOutline(tuftL, true);
+      const tuftR = tuftL.clone(); tuftR.position.x = 0.122 * jawBulk;
+      const stache = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.026, 0.032), hairMat);
+      stache.position.set(0, 0.098, 0.126 * jawBulk); addHullOutline(stache, true);
+      const rimMat = createStylizedMat(0xd4a448, { specStrength: 0.8 });
+      const specL = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.005, 6, 14), rimMat);
+      specL.position.set(-0.040, 0.162, 0.128 * jawBulk);
+      const specR = specL.clone(); specR.position.x = 0.040;
+      this.head.add(backFringe, tuftL, tuftR, stache, specL, specR);
+    } else if (archetype === 'umbrellaWoman') {
+      // Stylish wavy auburn bob + pearl headband
+      const hairMat = createStylizedMat(0x7a2e20, { shadowTint: 0x3b120b, specStrength: 0.45 });
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.146 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat);
+      cap.position.set(0, 0.186, -0.012); addHullOutline(cap, true);
+      const bobL = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 10), hairMat);
+      bobL.position.set(-0.114 * jawBulk, 0.118, -0.026); bobL.scale.set(0.75, 1.35, 1.15); addHullOutline(bobL, true);
+      const bobR = bobL.clone(); bobR.position.x = 0.114 * jawBulk;
+      const bobBack = new THREE.Mesh(new THREE.BoxGeometry(0.22 * jawBulk, 0.16, 0.09), hairMat);
+      bobBack.position.set(0, 0.115, -0.085); addHullOutline(bobBack, true);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.140 * jawBulk, 0.012, 8, 18, Math.PI), createStylizedMat(0xffd6e6, { specStrength: 0.7 }));
+      band.position.set(0, 0.185, 0.015); band.rotation.set(-0.35, 0, 0);
+      this.head.add(cap, bobL, bobR, bobBack, band);
+    } else if (archetype === 'businessman') {
+      const hairMat = createStylizedMat(0x221b18, { shadowTint: 0x100c0a, specStrength: 0.35 });
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.50), hairMat);
+      cap.scale.set(jawBulk, 0.94, 1.06);
+      cap.position.set(0, 0.228, -0.022); cap.rotation.x = -0.26; addHullOutline(cap, true);
+      const backH = new THREE.Mesh(new THREE.BoxGeometry(0.19 * jawBulk, 0.12, 0.08), hairMat);
+      backH.position.set(0, 0.145, -0.082); addHullOutline(backH, true);
+      this.head.add(cap, backH);
+    } else if (archetype === 'trainBoss') {
+      // Big sculpted full 3D beard + handlebar mustache + bushy brows + Peaked Conductor Engineer Cap!
+      const beardMat = createStylizedMat(0x2d2422, { shadowTint: 0x161110, specStrength: 0.20 });
+      const beardCore = new THREE.Mesh(new THREE.CylinderGeometry(0.142 * jawBulk, 0.106 * jawBulk, 0.145, 14), beardMat);
+      beardCore.position.set(0, 0.032, 0.042 * jawBulk); beardCore.scale.set(1.02, 1.0, 0.86); addHullOutline(beardCore, true);
+      const beardChin = new THREE.Mesh(new THREE.SphereGeometry(0.108 * jawBulk, 12, 10), beardMat);
+      beardChin.position.set(0, -0.024, 0.055 * jawBulk); beardChin.scale.set(0.98, 0.92, 0.88); addHullOutline(beardChin, true);
+      const stache = new THREE.Mesh(new THREE.BoxGeometry(0.145 * jawBulk, 0.032, 0.046), beardMat);
+      stache.position.set(0, 0.092, 0.128 * jawBulk); addHullOutline(stache, true);
+      const capBand = makeLathePart([[0.124 * jawBulk, 0.0], [0.128 * jawBulk, 0.042]], 18, mDark, true, [1.04, 1.0, 1.10]);
+      capBand.position.set(0, 0.252, -0.008);
+      const capCrown = makeLathePart([
+        [0.128 * jawBulk, 0.0], [0.162 * jawBulk, 0.062], [0.148 * jawBulk, 0.096], [0.01, 0.112]
+      ], 18, mHair, true, [1.06, 1.0, 1.16]);
+      capCrown.position.set(0, 0.282, -0.016); capCrown.rotation.x = -0.10;
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.128 * jawBulk, 0.145 * jawBulk, 0.020, 16, 1, false, -Math.PI * 0.38, Math.PI * 0.76),
+        mDark
+      );
+      visor.position.set(0, 0.254, 0.075); visor.rotation.x = 0.12; addHullOutline(visor, true);
+      const wingBadge = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.032, 0.018), mMetal);
+      wingBadge.position.set(0, 0.320, 0.148 * jawBulk); addHullOutline(wingBadge, true);
+      this.head.add(beardCore, beardChin, stache, capBand, capCrown, visor, wingBadge);
     } else {
       // Bold Classic Peaked Security Police Cap (broad crown, glossy dark visor, gold emblem!)
       const capBand = makeLathePart([[0.118 * jawBulk, 0.0], [0.122 * jawBulk, 0.038]], 18, mDark, true, [1.02, 1.0, 1.08]);
@@ -719,7 +806,7 @@ class SculptedFighterRig {
 
     // ---- SCULPTED NON-TUBE ARMS + 5-FINGER CLENCHED FISTS ----
     const forearmMat = (archetype === 'tactical') ? mSleeve : mSkin;
-    const gloveMat = (archetype === 'tactical') ? mDark : mSkin;
+    const gloveMat = (archetype === 'tactical' || archetype === 'trainBoss') ? mDark : mSkin;
     this.armL = this.buildSculptedArm(-0.275 * bulk, mSleeve, forearmMat, gloveMat, archetype === 'jack', archetype === 'tactical', bulk);
     this.armR = this.buildSculptedArm(0.275 * bulk, mSleeve, forearmMat, gloveMat, archetype === 'jack', archetype === 'tactical', bulk);
     this.torso.add(this.armL.shoulder, this.armR.shoulder);
@@ -739,7 +826,7 @@ class SculptedFighterRig {
     }
 
     // ---- TAILORED TROUSER LEGS (angular cloth drape + flared hem cuff + sculpted shoes/boots!) ----
-    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police';
+    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police' || archetype === 'workerLadder' || archetype === 'workerDrill' || archetype === 'trainBoss';
     this.legL = this.buildSculptedLeg(-0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.legR = this.buildSculptedLeg(0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.pelvis.add(this.legL.hip, this.legR.hip);

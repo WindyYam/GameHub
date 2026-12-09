@@ -24,6 +24,15 @@
     elevatorOpenProgress: 0,
     elevatorEntering: false,
     elevatorEnterTimer: 0,
+    elevWave: 0,
+    elevPhase: 'idle',
+    elevRideTimer: 0,
+    elevFloor: 6,
+    elevDoorProgress: 0,
+    elevScrollY: 0,
+    elevExitOpened: false,
+    elevExitEntering: false,
+    elevExitTimer: 0,
     lobbyWave: 0,
     lobbyWaveActive: false,
     lobbyElevEnterTimer: 0,
@@ -37,6 +46,16 @@
     streetExitEntering: false,
     streetExitTimer: 0,
     streetCars: [],
+    trafficCars: [],
+    trafficSpawnTimer: 2.0,
+    trafficLastLane: 0,
+    trainWave: 0,
+    trainWaveActive: false,
+    trainScrollX: 0,
+    trainSpeed: 28,
+    trainExitOpened: false,
+    trainExitEntering: false,
+    trainExitTimer: 0,
     player: null,
     enemies: [],
     currentWave: 0,
@@ -394,12 +413,18 @@
   envGroup.add(officeEnvGroup);
   const apartmentEnvGroup = new THREE.Group();
   envGroup.add(apartmentEnvGroup);
+  const elevatorEnvGroup = new THREE.Group();
+  elevatorEnvGroup.visible = false;
+  envGroup.add(elevatorEnvGroup);
   const lobbyEnvGroup = new THREE.Group();
   lobbyEnvGroup.visible = false;
   envGroup.add(lobbyEnvGroup);
   const streetEnvGroup = new THREE.Group();
   streetEnvGroup.visible = false;
   envGroup.add(streetEnvGroup);
+  const trainEnvGroup = new THREE.Group();
+  trainEnvGroup.visible = false;
+  envGroup.add(trainEnvGroup);
 
   Object.assign(DB, {
     LANE_MIN_Z,
@@ -417,8 +442,10 @@
     envGroup,
     officeEnvGroup,
     apartmentEnvGroup,
+    elevatorEnvGroup,
     lobbyEnvGroup,
     streetEnvGroup,
+    trainEnvGroup,
     entitiesGroup,
     tryLockNativeLandscape,
     createStylizedMat,

@@ -6,18 +6,143 @@
   const S = DB.state;
   const {
     ALARM_DURATION, WAKEUP_DURATION, keys, analogStick,
-    sfx, skyBgColor, officeEnvGroup, apartmentEnvGroup, lobbyEnvGroup, streetEnvGroup, entitiesGroup, comicTextGroup,
+    sfx, skyBgColor, officeEnvGroup, apartmentEnvGroup, elevatorEnvGroup, lobbyEnvGroup, streetEnvGroup, trainEnvGroup, entitiesGroup, comicTextGroup,
     props, pickups, projectiles, vfxList,
     makeEnvBox, makeComicTextTex, clearComicTexts,
     spawnProp, spawnPickup, spawnHitSpark, spawnDustRing, spawnFlyingPapers, spawnExplosion, spawnComicPopup,
     buildPoliceCarMesh,
+    buildTrafficCarMesh,
+    buildTrainProjectileMesh,
     drawPortrait, drawMiniLifeIcon, tryLockNativeLandscape,
     Fighter, alarmClockBasePos, alarmClockGroup, alarmBellHammer,
     punchingBagPivot, punchingBagState, exitDoor, divFrontWallData, elevatorDoorL, elevatorDoorR,
+    elevOutsideScrollGroup, elevLeftWallObj, elevRightWallObj, setElevatorDisplayFloor,
     corridorDoors, corridorWindows, officeDoors, officeWindows,
     lobbyElevDoorL, lobbyElevDoorR, lobbyWindows, lobbyDoors,
-    stationDoorL, stationDoorR, streetVendors,
+    stationDoorL, stationDoorR, streetVendors, crossroadWarnings, crossroadSignals,
+    trainOutsideScrollGroup, trainGangwayDoors,
   } = DB;
+
+const ELEVATOR_WAVES = [
+  {
+    floor: 6, title: 'ELEVATOR: LEVEL 6',
+    enemies: [
+      { type: 'oldman',        x: 6.4,  z: 0.4,  mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'umbrellaWoman', x: 11.4, z: -0.2, mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'workerDrill',   x: 12.6, z: 1.1,  mode: 'elevside', startX: 17.25, startZ: -1.45 },
+      { type: 'workerLadder',  x: 5.4,  z: 1.3,  mode: 'elevside', startX: 0.85,  startZ: -1.45 }
+    ]
+  },
+  {
+    floor: 5, title: 'ELEVATOR: LEVEL 5',
+    enemies: [
+      { type: 'workerLadder',  x: 5.8,  z: 0.2,  mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'workerDrill',   x: 12.2, z: 0.6,  mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'pajama',        x: 10.2, z: 1.5,  mode: 'elevside', startX: 17.25, startZ: -1.45 }
+    ]
+  },
+  {
+    floor: 4, title: 'ELEVATOR: LEVEL 4',
+    enemies: [
+      { type: 'umbrellaWoman', x: 5.8,  z: -0.3, mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'granny',        x: 12.2, z: 0.3,  mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'oldman',        x: 6.8,  z: 1.4,  mode: 'elevside', startX: 0.85,  startZ: -1.45 },
+      { type: 'workerDrill',   x: 11.2, z: 1.3,  mode: 'elevside', startX: 17.25, startZ: -1.45 }
+    ]
+  },
+  {
+    floor: 3, title: 'ELEVATOR: LEVEL 3',
+    enemies: [
+      { type: 'brute',         x: 6.4,  z: 0.3,  mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'workerLadder',  x: 11.8, z: 0.8,  mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'umbrellaWoman', x: 10.0, z: 1.7,  mode: 'elevside', startX: 17.25, startZ: -1.45 }
+    ]
+  },
+  {
+    floor: 2, title: 'ELEVATOR: LEVEL 2',
+    enemies: [
+      { type: 'guard',         x: 5.8,  z: 0.2,  mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'tactical',      x: 12.4, z: 0.4,  mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'workerDrill',   x: 6.8,  z: 1.5,  mode: 'elevside', startX: 0.85,  startZ: -1.45 },
+      { type: 'oldman',        x: 11.2, z: 1.4,  mode: 'elevside', startX: 17.25, startZ: -1.45 }
+    ]
+  },
+  {
+    floor: 1, title: 'ELEVATOR: LEVEL 1',
+    enemies: [
+      { type: 'heavy',         x: 12.2, z: 0.5,  mode: 'elevside', startX: 16.45, startZ: -1.65 },
+      { type: 'workerLadder',  x: 6.0,  z: 0.4,  mode: 'elevside', startX: 1.55,  startZ: -1.65 },
+      { type: 'umbrellaWoman', x: 5.6,  z: 1.5,  mode: 'elevside', startX: 0.85,  startZ: -1.45 },
+      { type: 'guard',         x: 12.6, z: 1.4,  mode: 'elevside', startX: 17.25, startZ: -1.45 }
+    ]
+  }
+];
+
+const TRAIN_WAVES = [
+  {
+    triggerX: 2.0, lockX: 16.0, title: 'ROUND 3: EXPRESS TRAIN — CAR 1',
+    enemies: [
+      { type: 'businessman', x: 10.6, z: 0.25, mode: 'offscreen', startX: 18.2 },
+      { type: 'brute',       x: 13.0, z: -0.6, mode: 'offscreen', startX: 20.5 },
+      { type: 'police',      x: 12.2, z: 1.3,  mode: 'offscreen', startX: 19.4 },
+      { type: 'heavy',       x: 15.2, z: 0.45, mode: 'offscreen', startX: 22.0 }
+    ]
+  },
+  {
+    triggerX: 16.5, lockX: 23.6, title: 'ROUND 3: EXPRESS TRAIN — CAR 1', unlockGangway: 0,
+    enemies: [
+      { type: 'businessman',   x: 23.8, z: -0.5, mode: 'offscreen', startX: 27.2 },
+      { type: 'workerDrill',   x: 22.4, z: 1.1,  mode: 'offscreen', startX: 27.4 },
+      { type: 'umbrellaWoman', x: 13.5, z: 0.2,  mode: 'offscreen', startX: 9.2 },
+      { type: 'oldman',        x: 24.6, z: 0.4,  mode: 'offscreen', startX: 27.6 }
+    ]
+  },
+  {
+    triggerX: 32.0, lockX: 46.0, title: 'EXPRESS TRAIN — CARRIAGE 2',
+    enemies: [
+      { type: 'tactical',     x: 43.2, z: -0.4, mode: 'offscreen', startX: 51.5 },
+      { type: 'workerLadder', x: 45.4, z: 0.9,  mode: 'offscreen', startX: 53.5 },
+      { type: 'businessman',  x: 41.8, z: 1.4,  mode: 'offscreen', startX: 50.0 },
+      { type: 'guard',        x: 46.8, z: -0.9, mode: 'offscreen', startX: 55.0 }
+    ]
+  },
+  {
+    triggerX: 46.5, lockX: 53.6, title: 'EXPRESS TRAIN — CARRIAGE 2', unlockGangway: 1,
+    enemies: [
+      { type: 'fatty',       x: 53.8, z: 0.2,  mode: 'offscreen', startX: 57.0 },
+      { type: 'police',      x: 52.2, z: -0.8, mode: 'offscreen', startX: 57.4 },
+      { type: 'brute',       x: 41.0, z: 0.6,  mode: 'offscreen', startX: 36.2 },
+      { type: 'workerDrill', x: 54.4, z: 1.3,  mode: 'offscreen', startX: 57.6 }
+    ]
+  },
+  {
+    triggerX: 62.0, lockX: 76.0, title: 'EXPRESS TRAIN — CARRIAGE 3',
+    enemies: [
+      { type: 'heavy',         x: 73.5, z: -0.4, mode: 'offscreen', startX: 81.5 },
+      { type: 'tactical',      x: 75.5, z: 1.1,  mode: 'offscreen', startX: 83.5 },
+      { type: 'umbrellaWoman', x: 72.0, z: 0.4,  mode: 'offscreen', startX: 80.0 },
+      { type: 'oldman',        x: 68.5, z: -1.1, mode: 'offscreen', startX: 62.2 },
+      { type: 'businessman',   x: 77.0, z: 0.1,  mode: 'offscreen', startX: 85.0 }
+    ]
+  },
+  {
+    triggerX: 76.5, lockX: 83.6, title: 'EXPRESS TRAIN — CARRIAGE 3', unlockGangway: 2,
+    enemies: [
+      { type: 'brute',        x: 83.8, z: -0.4, mode: 'offscreen', startX: 87.2 },
+      { type: 'workerLadder', x: 82.4, z: 1.0,  mode: 'offscreen', startX: 87.4 },
+      { type: 'police',       x: 71.0, z: 0.2,  mode: 'offscreen', startX: 66.0 },
+      { type: 'fatty',        x: 84.6, z: 0.5,  mode: 'offscreen', startX: 87.6 }
+    ]
+  },
+  {
+    triggerX: 90.8, lockX: 104.2, title: 'BOSS: EXPRESS LOCOMOTIVE CAB', isBossWave: true,
+    enemies: [
+      { type: 'trainBoss',   x: 101.8, z: 0.2,  mode: 'offscreen', startX: 105.5 },
+      { type: 'guard',       x: 99.6,  z: -0.9, mode: 'offscreen', startX: 104.0 },
+      { type: 'businessman', x: 100.8, z: 1.3,  mode: 'offscreen', startX: 104.8 }
+    ]
+  }
+];
 
 const CORRIDOR_WAVES = [
   {
@@ -99,11 +224,21 @@ const STREET_WAVES = [
     ]
   },
   {
-    triggerX: 35.5, lockX: 48.0, title: 'ROUND 2: STATION PLAZA',
-    policeCar: { startX: 59.0, targetX: 48.0, z: 0.45, officers: 2 },
+    triggerX: 40.5, lockX: 51.0, title: 'ROUND 2: CROSSROAD',
     enemies: [
-      { type: 'fatty',    x: 44.0, z: -0.20, mode: 'offscreen', startX: 54.0 },
-      { type: 'tactical', x: 42.5, z: 0.90,  mode: 'offscreen', startX: 38.5 }
+      { type: 'brute',    x: 47.5, z: -0.25, mode: 'offscreen', startX: 57.5 },
+      { type: 'delivery', x: 52.0, z: 0.75,  mode: 'ebike', startX: 59.5 },
+      { type: 'tactical', x: 45.0, z: 1.05,  mode: 'offscreen', startX: 41.5 },
+      { type: 'granny',   x: 54.5, z: -0.60, mode: 'offscreen', startX: 58.5 }
+    ]
+  },
+  {
+    triggerX: 59.0, lockX: 71.2, title: 'ROUND 2: STATION PLAZA',
+    policeCar: { startX: 77.2, targetX: 67.5, z: 0.45, officers: 2 },
+    enemies: [
+      { type: 'fatty',    x: 69.5, z: -0.20, mode: 'offscreen', startX: 76.5 },
+      { type: 'tactical', x: 66.0, z: 0.90,  mode: 'offscreen', startX: 61.0 },
+      { type: 'brute',    x: 72.5, z: 0.55,  mode: 'offscreen', startX: 76.8 }
     ]
   }
 ];
@@ -168,6 +303,13 @@ function clearWorld() {
   if (S.streetCars) {
     S.streetCars.forEach((c) => entitiesGroup.remove(c.group));
     S.streetCars.length = 0;
+  }
+  if (S.trafficCars) {
+    S.trafficCars.forEach((c) => entitiesGroup.remove(c.group));
+    S.trafficCars.length = 0;
+  }
+  if (crossroadWarnings) {
+    crossroadWarnings.forEach((w) => { w.mesh.visible = false; w.mat.opacity = 0; });
   }
   clearComicTexts();
   vfxList.forEach((v) => entitiesGroup.remove(v.mesh));
@@ -237,14 +379,96 @@ function spawnDoorDebris(x, y, z) {
   }
 }
 
-function enterLobbyScene() {
-  S.currentScene = 'lobby';
+function triggerElevatorWave(idx) {
+  const w = ELEVATOR_WAVES[idx];
+  if (!w) return;
+  S.elevWave = idx;
+  S.elevFloor = w.floor;
+  if (setElevatorDisplayFloor) setElevatorDisplayFloor(String(w.floor), true, `LEVEL ${w.floor}`);
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('objective-text').textContent = `CLEAR LEVEL ${w.floor}!`;
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((e) => spawnWaveEnemy(e, 'elevator'));
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  spawnComicPopup(`LEVEL ${w.floor}!`, 9.0, 2.75, -1.6, 'smash');
+  if (idx === 3) spawnPickup('hotdog', 4.6, 0.95);
+  updateHUD();
+}
+
+function enterElevatorScene() {
+  S.currentScene = 'elevator';
   S.introPhase = 'none';
   S.elevatorEntering = false;
   S.elevatorOpened = false;
   apartmentEnvGroup.visible = false;
   officeEnvGroup.visible = false;
+  lobbyEnvGroup.visible = false;
   streetEnvGroup.visible = false;
+  if (trainEnvGroup) trainEnvGroup.visible = false;
+  elevatorEnvGroup.visible = true;
+  skyBgColor.setHex(0xcbe2f0);
+
+  clearWorld();
+  if (elevLeftWallObj) {
+    elevLeftWallObj.doorA.position.z = elevLeftWallObj.zDoorMid - elevLeftWallObj.leafW * 0.5;
+    elevLeftWallObj.doorB.position.z = elevLeftWallObj.zDoorMid + elevLeftWallObj.leafW * 0.5;
+  }
+  if (elevRightWallObj) {
+    elevRightWallObj.doorA.position.z = elevRightWallObj.zDoorMid - elevRightWallObj.leafW * 0.5;
+    elevRightWallObj.doorB.position.z = elevRightWallObj.zDoorMid + elevRightWallObj.leafW * 0.5;
+  }
+  if (elevOutsideScrollGroup) elevOutsideScrollGroup.position.y = 0;
+
+  S.worldMinX = 2.4;
+  S.worldMaxX = 15.6;
+  S.elevWave = 0;
+  S.elevFloor = 6;
+  S.elevPhase = 'riding';
+  S.elevRideTimer = 1.35;
+  S.elevDoorProgress = 0;
+  S.elevScrollY = 0;
+  S.elevExitOpened = false;
+  S.elevExitEntering = false;
+  S.elevExitTimer = 0;
+  S.camX = 9.0;
+  S.camLockMaxX = 9.0;
+
+  const prevHp = S.player ? S.player.hp : 120;
+  const prevSp = S.player ? S.player.sp : 100;
+  const prevWeapon = S.player ? S.player.weaponType : null;
+  const prevDur = S.player ? S.player.weaponDurability : 0;
+  S.player = new Fighter('jack', 6.4, 0.35, true);
+  S.player.hp = Math.max(75, prevHp);
+  S.player.sp = prevSp;
+  if (prevWeapon && prevDur > 0) S.player.equipWeapon(prevWeapon, prevDur);
+
+  spawnProp('toolbox', 4.35, -1.55);
+  spawnPickup('hotdog', 4.75, 1.55);
+
+  if (setElevatorDisplayFloor) setElevatorDisplayFloor('6', true, 'DESCENDING');
+  document.getElementById('hud-stage').textContent = 'ELEVATOR: LEVEL 6';
+  document.getElementById('objective-hud').style.opacity = '1';
+  document.getElementById('objective-text').textContent = 'GOING DOWN...';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+
+  spawnComicPopup('GOING DOWN!', 9.0, 2.5, 0.2, 'smash');
+  sfx.elevatorDing();
+  updateHUD();
+  updateComboUI();
+}
+
+function enterLobbyScene() {
+  S.currentScene = 'lobby';
+  S.introPhase = 'none';
+  S.elevatorEntering = false;
+  S.elevatorOpened = false;
+  S.elevExitEntering = false;
+  apartmentEnvGroup.visible = false;
+  elevatorEnvGroup.visible = false;
+  officeEnvGroup.visible = false;
+  streetEnvGroup.visible = false;
+  if (trainEnvGroup) trainEnvGroup.visible = false;
   lobbyEnvGroup.visible = true;
   skyBgColor.setHex(0xd6ebfc);
 
@@ -310,27 +534,32 @@ function enterStreetScene() {
   S.introPhase = 'none';
   S.elevatorEntering = false;
   S.elevatorOpened = false;
+  S.elevExitEntering = false;
   S.lobbyExitEntering = false;
   apartmentEnvGroup.visible = false;
+  elevatorEnvGroup.visible = false;
   lobbyEnvGroup.visible = false;
   officeEnvGroup.visible = false;
+  if (trainEnvGroup) trainEnvGroup.visible = false;
   streetEnvGroup.visible = true;
   skyBgColor.setHex(0x9ed0f0);
 
   clearWorld();
   if (stationDoorL && stationDoorR) {
-    stationDoorL.position.x = 55.2 - 0.88;
-    stationDoorR.position.x = 55.2 + 0.88;
+    stationDoorL.position.x = 70.25 - 0.70;
+    stationDoorR.position.x = 70.25 + 0.70;
   }
   if (streetVendors) streetVendors.forEach((v) => { if (v && v.group) v.group.visible = true; });
 
   S.worldMinX = 0.0;
-  S.worldMaxX = 59.5;
+  S.worldMaxX = 76.2;
   S.streetWave = 0;
   S.streetWaveActive = false;
   S.streetExitOpened = false;
   S.streetExitEntering = false;
   S.streetExitTimer = 0;
+  S.trafficSpawnTimer = 2.2;
+  S.trafficLastLane = 0;
   S.camX = 4.8;
   S.camLockMaxX = STREET_WAVES[0].lockX;
 
@@ -349,9 +578,11 @@ function enterStreetScene() {
   spawnProp('marketbox', 25.0, -1.35);
   spawnProp('trashbin', 33.8, -1.35);
   spawnProp('marketbox', 41.2, -1.35);
-  spawnProp('crate', 50.5, 2.1);
+  spawnProp('crate', 58.2, -1.35);
+  spawnProp('trashbin', 64.5, 2.1);
   spawnPickup('hotdog', 19.5, 0.45);
   spawnPickup('hotdog', 37.5, 0.35);
+  spawnPickup('food', 59.5, 0.55);
 
   document.getElementById('hud-stage').textContent = 'ROUND 2: CITY PARK';
   document.getElementById('objective-hud').style.opacity = '1';
@@ -366,16 +597,112 @@ function enterStreetScene() {
   updateComboUI();
 }
 
+function triggerTrainWave(idx) {
+  S.trainWaveActive = true;
+  const w = TRAIN_WAVES[idx];
+  if (!w) return;
+  S.camLockMaxX = w.lockX;
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('objective-text').textContent = w.isBossWave ? 'DEFEAT THE DRIVER!' : 'CLEAR CARRIAGE!';
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((spec) => spawnWaveEnemy(spec, 'train'));
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  if (w.isBossWave) {
+    spawnComicPopup('CHOO-CHOO!', 105.0, 2.8, 0.2, 'smash');
+    sfx.carHorn();
+  }
+  updateHUD();
+}
+
+function enterTrainScene() {
+  S.currentScene = 'train';
+  S.introPhase = 'none';
+  S.elevatorEntering = false;
+  S.elevatorOpened = false;
+  S.elevExitEntering = false;
+  S.lobbyExitEntering = false;
+  S.streetExitEntering = false;
+  apartmentEnvGroup.visible = false;
+  elevatorEnvGroup.visible = false;
+  lobbyEnvGroup.visible = false;
+  streetEnvGroup.visible = false;
+  officeEnvGroup.visible = false;
+  trainEnvGroup.visible = true;
+  skyBgColor.setHex(0x7ca6cc);
+
+  clearWorld();
+  if (trainGangwayDoors) {
+    trainGangwayDoors.forEach((gd) => {
+      gd.open = false;
+      gd.doorL.position.z = -gd.leafW * 0.5;
+      gd.doorR.position.z = gd.leafW * 0.5;
+      if (gd.goLamp && gd.goLamp.material && gd.goLamp.material.uniforms) {
+        gd.goLamp.material.uniforms.uColor.value.setHex(0xef4444);
+      }
+    });
+  }
+  if (trainOutsideScrollGroup) trainOutsideScrollGroup.position.x = 0;
+
+  S.worldMinX = 0.4;
+  S.worldMaxX = 109.2;
+  S.trainWave = 0;
+  S.trainWaveActive = false;
+  S.trainScrollX = 0;
+  S.trainSpeed = 28.0;
+  S.trainExitOpened = false;
+  S.trainExitEntering = false;
+  S.trainExitTimer = 0;
+  S.camX = 5.4;
+  S.camLockMaxX = TRAIN_WAVES[0].lockX;
+
+  const prevHp = S.player ? S.player.hp : 120;
+  const prevSp = S.player ? S.player.sp : 100;
+  const prevWeapon = S.player ? S.player.weaponType : null;
+  const prevDur = S.player ? S.player.weaponDurability : 0;
+  S.player = new Fighter('jack', 3.4, 0.35, true);
+  S.player.hp = Math.max(85, prevHp);
+  S.player.sp = prevSp;
+  if (prevWeapon && prevDur > 0) S.player.equipWeapon(prevWeapon, prevDur);
+
+  // Breakable crates/toolboxes & glowing hotdog food boxes across carriages!
+  spawnPickup('hotdog', 4.6, 1.55);
+  spawnProp('crate', 15.0, -1.25);
+  spawnProp('bin', 23.0, 1.25);
+  spawnProp('toolbox', 38.0, -1.25);
+  spawnPickup('food', 48.0, 0.65);
+  spawnProp('crate', 54.0, -1.2);
+  spawnProp('toolbox', 69.0, -1.25);
+  spawnPickup('hotdog', 84.0, 0.85);
+  spawnProp('crate', 94.0, -1.30);
+  spawnPickup('food', 98.5, 1.45);
+
+  document.getElementById('hud-stage').textContent = 'ROUND 3: EXPRESS TRAIN — CAR 1';
+  document.getElementById('objective-hud').style.opacity = '1';
+  document.getElementById('objective-text').textContent = 'REACH THE LOCOMOTIVE!';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+
+  triggerTrainWave(0);
+  spawnComicPopup('ALL ABOARD!', 5.2, 2.5, 0.2, 'smash');
+  sfx.goChime();
+  updateHUD();
+  updateComboUI();
+}
+
 function enterOfficeScene() {
   S.currentScene = 'office';
   S.introPhase = 'none';
   S.elevatorEntering = false;
   S.elevatorOpened = false;
+  S.elevExitEntering = false;
   S.lobbyExitEntering = false;
   S.streetExitEntering = false;
+  S.trainExitEntering = false;
   apartmentEnvGroup.visible = false;
+  elevatorEnvGroup.visible = false;
   lobbyEnvGroup.visible = false;
   streetEnvGroup.visible = false;
+  if (trainEnvGroup) trainEnvGroup.visible = false;
   officeEnvGroup.visible = true;
   skyBgColor.setHex(0x9ec4dc);
 
@@ -449,8 +776,10 @@ function startNewGame() {
 
   S.currentScene = 'apartment';
   apartmentEnvGroup.visible = true;
+  elevatorEnvGroup.visible = false;
   lobbyEnvGroup.visible = false;
   streetEnvGroup.visible = false;
+  if (trainEnvGroup) trainEnvGroup.visible = false;
   officeEnvGroup.visible = false;
   skyBgColor.setHex(0xcbe2f0);
   S.worldMinX = 0.4;
@@ -503,6 +832,78 @@ function startNewGame() {
 
   updateHUD();
   updateComboUI();
+  applyStageQueryCheat();
+}
+
+function applyStageQueryCheat() {
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get('stage') || params.get('scene') || '').trim().toLowerCase();
+  if (!raw) return;
+
+  if (raw === 'corridor') {
+    S.introPhase = 'none';
+    if (exitDoor) {
+      exitDoor.destroyed = true;
+      exitDoor.hp = 0;
+      if (exitDoor.mesh) exitDoor.mesh.visible = false;
+    }
+    S.player.y = 0; S.player.x = 21.2; S.player.z = 0.2;
+    S.player.rig.body.rotation.set(0, Math.PI * 0.44, 0);
+    S.player.rig.shadow.visible = true;
+    if (S.player.rig.hat) S.player.rig.hat.visible = true;
+    S.camX = 21.2;
+  } else if (raw === 'elevator') {
+    enterElevatorScene();
+    const fl = parseInt(params.get('floor') || '', 10);
+    if (fl >= 1 && fl <= 6) {
+      const idx = 6 - fl;
+      S.elevWave = idx;
+      S.elevFloor = fl;
+      S.elevRideTimer = 0.35;
+      if (setElevatorDisplayFloor) setElevatorDisplayFloor(String(fl), true, 'DESCENDING');
+    }
+  } else if (raw === 'lobby') {
+    enterLobbyScene();
+  } else if (raw === 'street') {
+    enterStreetScene();
+  } else if (raw === 'train' || raw === 'trainboss') {
+    enterTrainScene();
+    const car = raw === 'trainboss' ? 4 : parseInt(params.get('car') || '1', 10);
+    if (car >= 2 && car <= 4) {
+      S.enemies.forEach((e) => entitiesGroup.remove(e.rig.root));
+      S.enemies.length = 0;
+      S.trainWaveActive = false;
+      const waveByCar = { 2: 2, 3: 4, 4: 6 };
+      const targetWave = waveByCar[car] || 0;
+      for (let gi = 0; gi < car - 1; gi++) {
+        if (trainGangwayDoors && trainGangwayDoors[gi]) {
+          const gd = trainGangwayDoors[gi];
+          gd.open = true;
+          gd.doorL.position.z = -gd.leafW * 0.5 - 1.52;
+          gd.doorR.position.z = gd.leafW * 0.5 + 1.52;
+          if (gd.goLamp && gd.goLamp.material && gd.goLamp.material.uniforms) {
+            gd.goLamp.material.uniforms.uColor.value.setHex(0x22c55e);
+          }
+        }
+      }
+      const startXByCar = { 2: 33.5, 3: 63.5, 4: 94.5 };
+      S.trainWave = targetWave;
+      S.player.x = startXByCar[car];
+      S.camX = Math.min(TRAIN_WAVES[targetWave].lockX, S.player.x + 1.35);
+      triggerTrainWave(targetWave);
+    }
+  } else if (raw === 'office' || raw === 'officeboss') {
+    enterOfficeScene();
+    if (raw === 'officeboss') {
+      S.enemies.forEach((e) => entitiesGroup.remove(e.rig.root));
+      S.enemies.length = 0;
+      S.waveActive = false;
+      S.currentWave = WAVES.length - 1;
+      S.player.x = WAVES[S.currentWave].triggerX + 0.5;
+      S.camX = WAVES[S.currentWave].lockX;
+      triggerWave(S.currentWave);
+    }
+  }
 }
 
 function useContinue() {
@@ -670,6 +1071,110 @@ function triggerStreetWave(idx) {
   if (w.policeCar) spawnPoliceCar(w.policeCar);
   if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
   updateHUD();
+}
+
+const TRAFFIC_LANES = [
+  { x: 49.0, dirZ: 1,  startZ: -18.5, endZ: 12.5 },
+  { x: 53.0, dirZ: -1, startZ: 12.0,  endZ: -19.0 }
+];
+const TRAFFIC_VARIANTS = ['taxi', 'sedan', 'van'];
+
+function spawnTrafficCar(laneIdx) {
+  const lane = TRAFFIC_LANES[laneIdx % TRAFFIC_LANES.length];
+  const variant = TRAFFIC_VARIANTS[Math.floor(Math.random() * TRAFFIC_VARIANTS.length)];
+  const mesh = buildTrafficCarMesh(variant);
+  mesh.rotation.y = lane.dirZ > 0 ? 0 : Math.PI;
+  mesh.position.set(lane.x, 0, lane.startZ);
+  entitiesGroup.add(mesh);
+  S.trafficCars.push({
+    laneIdx: laneIdx % TRAFFIC_LANES.length,
+    x: lane.x,
+    z: lane.startZ,
+    dirZ: lane.dirZ,
+    endZ: lane.endZ,
+    speed: 12.8 + Math.random() * 2.2,
+    honked: false,
+    hitSet: new Set(),
+    group: mesh
+  });
+}
+
+function updateTrafficCars(dt) {
+  if (!S.trafficCars) return;
+  const nearCrossroad = Math.abs(S.camX - 51.0) < 23.0;
+  if (nearCrossroad && !S.streetExitEntering) {
+    S.trafficSpawnTimer -= dt;
+    if (S.trafficSpawnTimer <= 0 && S.trafficCars.length < 2) {
+      const laneIdx = Math.random() < 0.72 ? (1 - S.trafficLastLane) : S.trafficLastLane;
+      S.trafficLastLane = laneIdx;
+      spawnTrafficCar(laneIdx);
+      S.trafficSpawnTimer = 3.8 + Math.random() * 2.8;
+    }
+  }
+
+  let lane0Warn = false;
+  let lane1Warn = false;
+  const now = performance.now() * 0.001;
+
+  for (let i = S.trafficCars.length - 1; i >= 0; i--) {
+    const c = S.trafficCars[i];
+    c.z += c.dirZ * c.speed * dt;
+    c.group.position.set(c.x, 0, c.z);
+    if (c.group.userData.wheels) {
+      c.group.userData.wheels.forEach((w) => { w.rotation.x += 14 * dt; });
+    }
+
+    if (!c.honked && (c.dirZ > 0 ? c.z >= -13.5 : c.z <= 10.5)) {
+      c.honked = true;
+      if (nearCrossroad) sfx.carHorn();
+    }
+
+    const approaching = c.dirZ > 0 ? (c.z > -16.5 && c.z < 3.6) : (c.z < 11.8 && c.z > -1.8);
+    if (approaching) {
+      if (c.laneIdx === 0) lane0Warn = true; else lane1Warn = true;
+    }
+
+    // Active collision check across the main street & curb zone
+    if (c.z >= -3.1 && c.z <= 5.1) {
+      const p = S.player;
+      if (p && p.state !== 'dead' && p.invulnTimer <= 0 && p.y < 1.35 && !c.hitSet.has(p)) {
+        if (Math.abs(p.x - c.x) < 1.10 && Math.abs(p.z - c.z) < 1.72) {
+          c.hitSet.add(p);
+          p.hitByCar(c);
+        }
+      }
+      for (let ei = 0; ei < S.enemies.length; ei++) {
+        const e = S.enemies[ei];
+        if (e.state === 'dead' || e.state === 'entering' || e.state === 'grabbed' || e.wallPhase !== 'none') continue;
+        if (e.y < 1.35 && !c.hitSet.has(e) && Math.abs(e.x - c.x) < 1.10 && Math.abs(e.z - c.z) < 1.72) {
+          c.hitSet.add(e);
+          e.hitByCar(c);
+        }
+      }
+    }
+
+    if ((c.dirZ > 0 && c.z >= c.endZ) || (c.dirZ < 0 && c.z <= c.endZ)) {
+      entitiesGroup.remove(c.group);
+      S.trafficCars.splice(i, 1);
+    }
+  }
+
+  if (crossroadWarnings) {
+    const pulse = 0.55 + Math.abs(Math.sin(now * 14)) * 0.45;
+    crossroadWarnings.forEach((w) => {
+      const active = (w.dirZ > 0 && lane0Warn) || (w.dirZ < 0 && lane1Warn);
+      w.mesh.visible = active;
+      w.mat.opacity = active ? pulse : 0;
+    });
+  }
+  if (crossroadSignals) {
+    const anyWarn = lane0Warn || lane1Warn;
+    crossroadSignals.forEach((sig) => {
+      sig.lRed.material.color.setHex(anyWarn ? 0xff2b2b : 0x4a1212);
+      sig.lAmber.material.color.setHex(anyWarn ? 0x4a3810 : 0xffb300);
+      sig.lGreen.material.color.setHex(anyWarn ? 0x1a4a24 : 0x00e676);
+    });
+  }
 }
 
 function triggerCorridorWave(idx) {
@@ -959,7 +1464,12 @@ const RUN_ATK_STATS = {
   belly_bump:      { dmg: 18, heavy: true,  reach: 1.5, win: [0.10, 1.0],  knockScale: 1.45 },
   rod_rush:        { dmg: 16, heavy: true,  reach: 1.75, win: [0.15, 0.95], knockScale: 1.35 },
   spatula_whack:   { dmg: 14, heavy: true,  reach: 1.78, win: [0.15, 0.95], knockScale: 1.30 },
-  skewer_lunge:    { dmg: 15, heavy: true,  reach: 1.92, win: [0.10, 0.95], knockScale: 1.35 }
+  skewer_lunge:    { dmg: 15, heavy: true,  reach: 1.92, win: [0.10, 0.95], knockScale: 1.35 },
+  ladder_charge:   { dmg: 17, heavy: true,  reach: 2.05, win: [0.18, 0.95], knockScale: 1.45 },
+  drill_bore:      { dmg: 15, heavy: true,  reach: 1.82, win: [0.12, 0.95], knockScale: 1.32 },
+  cane_swipe:      { dmg: 13, heavy: false, reach: 1.78, win: [0.15, 0.92], knockScale: 1.15 },
+  umbrella_joust:  { dmg: 14, heavy: true,  reach: 1.95, win: [0.12, 0.95], knockScale: 1.30 },
+  briefcase_bash:  { dmg: 15, heavy: true,  reach: 1.82, win: [0.14, 0.94], knockScale: 1.32 }
 };
 
 function updateRunAttack(e, dt) {
@@ -1056,12 +1566,79 @@ function updateSitSmash(e, dt) {
   }
 }
 
+function updateBossShoulderRam(e, dt) {
+  const p = S.player;
+  e.smashTimer -= dt;
+  if (e.smashPhase === 'windup') {
+    e.vx = 0; e.vz = 0;
+    e.facing = p.x >= e.x ? 1 : -1;
+    if (e.smashTimer <= 0) {
+      e.smashPhase = 'ram';
+      e.smashTimer = 0.62;
+      e.attackHitDone = false;
+      spawnDustRing(e.x, e.z);
+      sfx.whoosh();
+    }
+  } else if (e.smashPhase === 'ram') {
+    e.vx = e.facing * 13.8;
+    e.vz = Math.max(-1.6, Math.min(1.6, (p.z - e.z) * 1.4));
+    if (!e.attackHitDone && p && p.state !== 'dead' && p.state !== 'knockdown' && p.invulnTimer <= 0 && p.y < 1.35) {
+      const dx = p.x - e.x;
+      if (dx * e.facing > -0.6 && Math.abs(dx) < 1.85 && Math.abs(p.z - e.z) < 0.92) {
+        p.takeDamage(22, dx >= 0 ? 1 : -1, true, e, 1.85);
+        e.attackHitDone = true;
+        e.hitExprTimer = 0.55;
+        spawnHitSpark(p.x, 1.25, p.z, 1.45);
+        spawnComicPopup('RAMMED!', p.x, 2.45, p.z, 'smash');
+        S.shakeTime = 0.22; S.shakeMag = 0.24;
+      }
+    }
+    if (e.smashTimer <= 0) {
+      e.smashPhase = null; e.runAtk = null;
+      e.vx = 0; e.vz = 0;
+      e.state = 'idle'; e.stateTimer = 0;
+      e.smashCooldown = 4.2 + Math.random() * 2.2;
+      e.aiCooldown = 0.75;
+    }
+  } else {
+    e.runAtk = null; e.state = 'idle';
+  }
+}
+
+function updateBossThrow(e) {
+  const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / Math.max(0.05, e.attackDuration)));
+  e.vx = 0; e.vz = 0;
+  if (!e.throwFired && prog >= 0.42) {
+    e.throwFired = true;
+    const mesh = buildTrainProjectileMesh();
+    mesh.position.set(e.x + e.facing * 0.75, 1.32, e.z);
+    entitiesGroup.add(mesh);
+    projectiles.push({
+      x: e.x + e.facing * 0.75,
+      y: 1.32,
+      z: e.z,
+      vx: e.facing * 13.5,
+      dir: e.facing,
+      mesh,
+      life: 1.75,
+      fromEnemy: true,
+      owner: e
+    });
+    sfx.whoosh();
+  }
+}
+
 function updateEnemyAI(e, dt) {
   e.isRunning = false;
   if (e.state !== 'attack') { e.runAtk = null; e.smashPhase = null; }
   if (e.smashCooldown > 0) e.smashCooldown -= dt;
+  if (e.throwCooldown === undefined) e.throwCooldown = 2.0;
+  if (e.throwCooldown > 0) e.throwCooldown -= dt;
   if (e.state === 'attack' && e.runAtk) {
-    if (e.runAtk === 'sit_smash') updateSitSmash(e, dt); else updateRunAttack(e, dt);
+    if (e.runAtk === 'sit_smash') updateSitSmash(e, dt);
+    else if (e.runAtk === 'boss_shoulder_ram') updateBossShoulderRam(e, dt);
+    else if (e.runAtk === 'boss_throw') updateBossThrow(e);
+    else updateRunAttack(e, dt);
     return;
   }
   if (e.state === 'hurt' || e.state === 'knockdown' || e.state === 'dead' || e.state === 'attack' || e.state === 'grabbed' || e.state === 'entering' || e.wallPhase !== 'none') {
@@ -1080,7 +1657,13 @@ function updateEnemyAI(e, dt) {
         fatty:     { reach: 1.68, dmg: 17, heavy: true  },
         police:    { reach: 1.85, dmg: 14, heavy: false },
         hotdogger: { reach: 1.82, dmg: 13, heavy: false },
-        skewer:    { reach: 1.94, dmg: 14, heavy: false }
+        skewer:    { reach: 1.94, dmg: 14, heavy: false },
+        workerLadder:  { reach: 2.04, dmg: 16, heavy: true  },
+        workerDrill:   { reach: 1.82, dmg: 14, heavy: false },
+        oldman:        { reach: 1.78, dmg: 12, heavy: false },
+        umbrellaWoman: { reach: 1.90, dmg: 12, heavy: false },
+        businessman:   { reach: 1.82, dmg: 14, heavy: false },
+        trainBoss:     { reach: 2.25, dmg: 22, heavy: true  }
       };
       const cfg = STD_ATK[e.archetype] || STD_ATK.guard;
       const reach = e.weaponType ? Math.max(cfg.reach, 1.82) : cfg.reach;
@@ -1159,8 +1742,24 @@ function updateEnemyAI(e, dt) {
   const dz = S.player.z - e.z;
   const distXZ = Math.hypot(dx, dz);
   e.facing = dx >= 0 ? 1 : -1;
-  const desired = e.archetype === 'boss' ? 1.7 : (e.weaponType ? 1.55 : 1.38);
+  const desired = (e.archetype === 'boss' || e.archetype === 'trainBoss') ? 1.85 : (e.weaponType ? 1.55 : 1.38);
   e.aiCooldown -= dt;
+
+  // Train Driver Boss: Signature Shoulder Charge Ram (sends player flying!) & Wrench Projectile Throw!
+  if (e.archetype === 'trainBoss' && e.aiCooldown <= 0 && S.player.state !== 'dead') {
+    if (e.smashCooldown <= 0 && Math.abs(dx) >= 2.2 && Math.abs(dx) <= 7.8 && Math.abs(dz) < 1.15) {
+      e.runApproach = false;
+      e.startBossShoulderRam();
+      return;
+    }
+    if (e.throwCooldown <= 0 && Math.abs(dx) >= 3.0 && Math.abs(dz) < 1.25) {
+      e.runApproach = false;
+      e.throwCooldown = 3.1 + Math.random() * 1.4;
+      e.aiCooldown = 1.05;
+      e.startBossThrow();
+      return;
+    }
+  }
 
   // Latch running approach when far away from player; keep running until close or running-attack triggers
   const runStartDist = e.archetype === 'fatty' ? 4.4 : 3.9;
@@ -1320,23 +1919,31 @@ function updateApartmentIntro(dt, now) {
   Object.assign(DB, {
     WAVES,
     CORRIDOR_WAVES,
+    ELEVATOR_WAVES,
     LOBBY_WAVES,
     STREET_WAVES,
+    TRAIN_WAVES,
     resetInputs,
     clearWorld,
     resetApartmentEntities,
     spawnDoorDebris,
+    enterElevatorScene,
     enterLobbyScene,
     enterStreetScene,
+    enterTrainScene,
     enterOfficeScene,
     startNewGame,
     useContinue,
     hideAllScreens,
     triggerCorridorWave,
+    triggerElevatorWave,
     triggerLobbyWave,
     triggerStreetWave,
+    triggerTrainWave,
     triggerWave,
     updateStreetCars,
+    spawnTrafficCar,
+    updateTrafficCars,
     explodePoliceCar,
     updateHUD,
     updateComboUI,
