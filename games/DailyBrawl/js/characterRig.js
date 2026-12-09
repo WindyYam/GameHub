@@ -314,7 +314,9 @@ class SculptedFighterRig {
       janitor:  { skin: 0xedb995, skinShad: 0xc68864, shirt: 0xffffff, pants: 0xffffff, shoe: 0x382820, hair: 0x4f3524, rim: 0xeeff8a },
       delivery: { skin: 0xf0be99, skinShad: 0xca8a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0xc62828, hair: 0xd82c2c, rim: 0xffb8a8 },
       fatty:    { skin: 0xf3c19b, skinShad: 0xcb8d68, shirt: 0xffffff, pants: 0xffffff, shoe: 0x3a2a24, hair: 0x3a2417, rim: 0xffd2a8 },
-      police:   { skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161a22, hair: 0x1b2944, rim: 0x80d8ff }
+      police:   { skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161a22, hair: 0x1b2944, rim: 0x80d8ff },
+      hotdogger:{ skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x26262e, hair: 0xd62828, rim: 0xffc860 },
+      skewer:   { skin: 0xe6ad84, skinShad: 0xbd7c56, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2a1a12, hair: 0xf4f6f8, rim: 0xff9a52 }
     }[archetype];
 
     const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'heavy' || archetype === 'brute')
@@ -657,8 +659,8 @@ class SculptedFighterRig {
       janH.position.set(0, 0.228, -0.024); janH.rotation.x = -0.28;
       addHullOutline(janH, true);
       this.head.add(janH);
-    } else if (archetype === 'delivery') {
-      // Red Express Courier Baseball Cap + Curved Visor + Gold Emblem!
+    } else if (archetype === 'delivery' || archetype === 'hotdogger') {
+      // Red Cap + Curved Visor + Gold Emblem!
       const capCrown = new THREE.Mesh(new THREE.SphereGeometry(0.126 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), mHair);
       capCrown.scale.set(1.04, 0.92, 1.12);
       capCrown.position.set(0, 0.228, -0.012); capCrown.rotation.x = -0.14;
@@ -672,6 +674,17 @@ class SculptedFighterRig {
       const patch = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.014), createStylizedMat(0xffd54f));
       patch.position.set(0, 0.296, 0.132); addHullOutline(patch, true);
       this.head.add(capCrown, visor, patch);
+    } else if (archetype === 'skewer') {
+      // Tall Puffy White Chef Toque Hat!
+      const mChef = createStylizedMat(0xf8fafc, { shadowTint: 0xb8c4d4 });
+      const toqueBand = new THREE.Mesh(new THREE.CylinderGeometry(0.120 * jawBulk, 0.116 * jawBulk, 0.065, 16), mChef);
+      toqueBand.position.set(0, 0.268, -0.008); addHullOutline(toqueBand, true);
+      const toquePuff = new THREE.Mesh(new THREE.SphereGeometry(0.146 * jawBulk, 16, 12), mChef);
+      toquePuff.scale.set(1.05, 0.85, 1.05);
+      toquePuff.position.set(0, 0.348, -0.010); addHullOutline(toquePuff, true);
+      const neckBand = new THREE.Mesh(new THREE.CylinderGeometry(0.124 * jawBulk, 0.122 * jawBulk, 0.016, 16), createStylizedMat(0xd62828, { shadowTint: 0x7c1212 }));
+      neckBand.position.set(0, 0.242, -0.008); addHullOutline(neckBand, true);
+      this.head.add(toqueBand, toquePuff, neckBand);
     } else {
       // Bold Classic Peaked Security Police Cap (broad crown, glossy dark visor, gold emblem!)
       const capBand = makeLathePart([[0.118 * jawBulk, 0.0], [0.122 * jawBulk, 0.038]], 18, mDark, true, [1.02, 1.0, 1.08]);

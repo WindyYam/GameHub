@@ -16,7 +16,7 @@
     punchingBagPivot, punchingBagState, exitDoor, divFrontWallData, elevatorDoorL, elevatorDoorR,
     corridorDoors, corridorWindows, officeDoors, officeWindows,
     lobbyElevDoorL, lobbyElevDoorR, lobbyWindows, lobbyDoors,
-    stationDoorL, stationDoorR,
+    stationDoorL, stationDoorR, streetVendors,
   } = DB;
 
 const CORRIDOR_WAVES = [
@@ -92,8 +92,10 @@ const STREET_WAVES = [
     triggerX: 18.5, lockX: 29.0, title: 'ROUND 2: STREET MARKET',
     policeCar: { startX: 39.5, targetX: 29.0, z: -0.55, officers: 2 },
     enemies: [
-      { type: 'pajama',   x: 24.5, z: 0.70, mode: 'offscreen', startX: 21.0 },
-      { type: 'delivery', x: 26.0, z: 0.10, mode: 'ebike', startX: 37.5 }
+      { type: 'hotdogger', x: 24.4, z: 0.45,  mode: 'stall', startX: 23.8, startZ: -3.9, vendorIdx: 0 },
+      { type: 'skewer',    x: 31.6, z: -0.35, mode: 'stall', startX: 32.0, startZ: -3.9, vendorIdx: 1 },
+      { type: 'pajama',    x: 24.5, z: 0.70,  mode: 'offscreen', startX: 21.0 },
+      { type: 'delivery',  x: 26.0, z: 0.10,  mode: 'ebike', startX: 37.5 }
     ]
   },
   {
@@ -320,6 +322,7 @@ function enterStreetScene() {
     stationDoorL.position.x = 55.2 - 0.88;
     stationDoorR.position.x = 55.2 + 0.88;
   }
+  if (streetVendors) streetVendors.forEach((v) => { if (v && v.group) v.group.visible = true; });
 
   S.worldMinX = 0.0;
   S.worldMaxX = 59.5;
@@ -525,10 +528,15 @@ function spawnWaveEnemy(spec, sceneMode) {
   const wins = sceneMode === 'office' ? officeWindows : (sceneMode === 'lobby' ? lobbyWindows : corridorWindows);
   const opts = {
     startX: spec.startX,
+    startZ: spec.startZ,
     startY: sceneMode === 'office' ? 1.24 : 0,
     door: (spec.mode === 'door' && doors) ? (doors[spec.doorIdx] || doors[0]) : null,
     win: (spec.mode === 'window' && wins) ? (wins[spec.winIdx] || wins[0]) : null,
   };
+  if (spec.mode === 'stall' && spec.vendorIdx !== undefined && streetVendors && streetVendors[spec.vendorIdx]) {
+    streetVendors[spec.vendorIdx].group.visible = false;
+    spawnComicPopup('HEY!', spec.startX || spec.x, 2.35, spec.startZ || -3.9, '');
+  }
   f.startEntrance(spec.mode || 'offscreen', spec.x, spec.z, opts);
   S.enemies.push(f);
 }
@@ -572,7 +580,7 @@ function explodePoliceCar(car) {
   S.streetCars.push({ phase: 'scorch', group: scorch });
 
   spawnExplosion(car.x, 0.7, car.z);
-  spawnPickup('hotdog', car.x, car.z);
+  spawnPickup('hotdog', car.x, car.z, null, true);
   S.score += 1000;
 
   S.enemies.forEach((e) => {
@@ -768,14 +776,15 @@ function checkPlayerAttacks() {
     const isBikeWeapon = hasMeleeWeapon && S.player.weaponType === 'ebike';
     const isHeavy = isSpecial || S.player.attackStep >= 4 || hasMeleeWeapon || isRunKick;
     const isComboFinisher = !isSpecial && !S.player.isJumpKick && !isRunKick && S.player.attackStep === 4;
+    const launchEnemy = isRunKick || isSpecial;
     const knockScale = isRunKick
       ? 2.85
-      : (isBikeWeapon ? 2.35 : (hasMeleeWeapon ? 2.0 : (isComboFinisher ? 2.0 : (S.player.isJumpKick ? 1.25 : 1.0))));
+      : (isSpecial ? 2.65 : (isBikeWeapon ? 2.35 : (hasMeleeWeapon ? 2.0 : (isComboFinisher ? 2.0 : (S.player.isJumpKick ? 1.25 : 1.0)))));
     const reachX = (isSpecial ? 2.45 : (isRunKick ? 2.35 : (S.player.attackStep === 4 ? 2.15 : 1.85))) + (isBikeWeapon ? 0.85 : (hasMeleeWeapon ? 0.45 : 0));
     const reachZ = isSpecial ? 1.3 : (isBikeWeapon ? 1.15 : (isRunKick ? 1.05 : 0.95));
     const dmg = (isSpecial ? 34 : (isRunKick ? 32 : (S.player.attackStep === 4 ? 28 : (S.player.attackStep === 3 ? 18 : 13)))) + (isBikeWeapon ? 16 : (hasMeleeWeapon ? 7 : 0));
     let hitSomething = false;
-    const runKickVictims = isRunKick ? [] : null;
+    const launchVictims = launchEnemy ? [] : null;
     const registerComboHit = () => {
       hitSomething = true;
       S.comboCount++;
@@ -789,8 +798,8 @@ function checkPlayerAttacks() {
       const dz = Math.abs(e.z - S.player.z);
       const inFront = isSpecial || (dx * S.player.facing > -0.35 && Math.abs(dx) < reachX);
       if (inFront && Math.abs(dx) < reachX && dz < reachZ) {
-        e.takeDamage(dmg, dx >= 0 ? 1 : -1, isHeavy, S.player, knockScale, isRunKick);
-        if (runKickVictims) runKickVictims.push(e);
+        e.takeDamage(dmg, dx >= 0 ? 1 : -1, isHeavy, S.player, knockScale, launchEnemy);
+        if (launchVictims) launchVictims.push(e);
         S.score += isHeavy ? 280 : 120;
         registerComboHit();
         spawnHitSpark((S.player.x + e.x) * 0.52, 1.32, e.z, isHeavy ? 1.45 : 0.95);
@@ -801,12 +810,12 @@ function checkPlayerAttacks() {
         else if (S.comboCount % 2 === 0) spawnComicPopup('POW!', e.x, 2.35, e.z, '');
       }
     });
-    if (runKickVictims && runKickVictims.length > 1) {
-      for (let rv = 0; rv < runKickVictims.length; rv++) {
-        const victim = runKickVictims[rv];
+    if (launchVictims && launchVictims.length > 1) {
+      for (let rv = 0; rv < launchVictims.length; rv++) {
+        const victim = launchVictims[rv];
         if (!victim.thrownHitSet) victim.thrownHitSet = new Set();
-        for (let ov = 0; ov < runKickVictims.length; ov++) {
-          if (ov !== rv) victim.thrownHitSet.add(runKickVictims[ov]);
+        for (let ov = 0; ov < launchVictims.length; ov++) {
+          if (ov !== rv) victim.thrownHitSet.add(launchVictims[ov]);
         }
       }
     }
@@ -823,7 +832,7 @@ function checkPlayerAttacks() {
           sfx.hitHeavy();
           spawnFlyingPapers(p.x, 0.8, p.z, 8);
           spawnComicPopup('SMASH!', p.x, 2.1, p.z, 'smash');
-          spawnPickup(p.drop, p.x, p.z);
+          spawnPickup(p.drop, p.x, p.z, null, true);
           entitiesGroup.remove(p.group);
           props.splice(i, 1);
           S.score += 300;
@@ -948,7 +957,9 @@ const RUN_ATK_STATS = {
   mop_sweep:       { dmg: 12, heavy: true,  reach: 1.9, win: [0.30, 0.85], knockScale: 1.20 },
   slide_kick:      { dmg: 14, heavy: true,  reach: 1.6, win: [0.0, 1.0],   knockScale: 1.25 },
   belly_bump:      { dmg: 18, heavy: true,  reach: 1.5, win: [0.10, 1.0],  knockScale: 1.45 },
-  rod_rush:        { dmg: 16, heavy: true,  reach: 1.75, win: [0.15, 0.95], knockScale: 1.35 }
+  rod_rush:        { dmg: 16, heavy: true,  reach: 1.75, win: [0.15, 0.95], knockScale: 1.35 },
+  spatula_whack:   { dmg: 14, heavy: true,  reach: 1.78, win: [0.15, 0.95], knockScale: 1.30 },
+  skewer_lunge:    { dmg: 15, heavy: true,  reach: 1.92, win: [0.10, 0.95], knockScale: 1.35 }
 };
 
 function updateRunAttack(e, dt) {
@@ -1065,9 +1076,11 @@ function updateEnemyAI(e, dt) {
         pajama:   { reach: 1.56, dmg: 10, heavy: false },
         brute:    { reach: 1.72, dmg: 16, heavy: true  },
         janitor:  { reach: 1.95, dmg: 12, heavy: false },
-        delivery: { reach: 1.56, dmg: 11, heavy: false },
-        fatty:    { reach: 1.68, dmg: 17, heavy: true  },
-        police:   { reach: 1.85, dmg: 14, heavy: false }
+        delivery:  { reach: 1.56, dmg: 11, heavy: false },
+        fatty:     { reach: 1.68, dmg: 17, heavy: true  },
+        police:    { reach: 1.85, dmg: 14, heavy: false },
+        hotdogger: { reach: 1.82, dmg: 13, heavy: false },
+        skewer:    { reach: 1.94, dmg: 14, heavy: false }
       };
       const cfg = STD_ATK[e.archetype] || STD_ATK.guard;
       const reach = e.weaponType ? Math.max(cfg.reach, 1.82) : cfg.reach;

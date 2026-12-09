@@ -327,8 +327,12 @@ function gameLoop(now) {
           ? (Math.random() < 0.65 ? 'food' : 'newspaper')
           : (S.currentScene === 'lobby'
             ? (Math.random() < 0.65 ? 'food' : 'mop')
-            : (Math.random() < 0.5 ? 'food' : 'stapler'));
-        spawnPickup(dropType, e.x, e.z);
+            : (S.currentScene === 'street'
+              ? (e.archetype === 'hotdogger' ? 'spatula'
+                : (e.archetype === 'skewer' ? 'skewer'
+                  : (e.archetype === 'police' ? 'policerod' : 'hotdog')))
+              : (Math.random() < 0.5 ? 'food' : 'stapler')));
+        spawnPickup(dropType, e.x, e.z, null, true);
       }
       updateHUD();
     }
@@ -505,7 +509,8 @@ function gameLoop(now) {
     if (p.shakeTimer > 0) { p.shakeTimer -= dt; p.group.position.x = p.x + Math.sin(now * 0.08) * 0.12; }
     else p.group.position.x = p.x;
   });
-  pickups.forEach((p) => {
+  for (let i = pickups.length - 1; i >= 0; i--) {
+    const p = pickups[i];
     if (p.pickupCooldown > 0) p.pickupCooldown -= dt;
     if (!p.grounded) {
       p.vy -= 18.0 * dt;
@@ -525,6 +530,17 @@ function gameLoop(now) {
       }
       p.group.position.set(p.x, 0, p.z);
     }
+    if (p.expires && p.grounded) {
+      p.lifeTimer = (p.lifeTimer || 0) + dt;
+      if (p.lifeTimer >= 10.0) {
+        entitiesGroup.remove(p.group);
+        pickups.splice(i, 1);
+        continue;
+      }
+      p.group.visible = p.lifeTimer < 5.0 ? true : (Math.floor((p.lifeTimer - 5.0) * 10) % 2 === 0);
+    } else {
+      p.group.visible = true;
+    }
     p.bob += dt * 4.2;
     const baseOffY = p.category === 'weapon' ? 0.18 : 0.30;
     p.mesh.position.y = p.y + baseOffY + (p.grounded ? Math.sin(p.bob) * 0.06 : 0);
@@ -536,7 +552,7 @@ function gameLoop(now) {
       p.aura.visible = p.grounded;
     }
     if (p.glowRing) p.glowRing.visible = p.grounded;
-  });
+  }
 
   for (let i = vfxList.length - 1; i >= 0; i--) {
     const v = vfxList[i];

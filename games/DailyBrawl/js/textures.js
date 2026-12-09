@@ -21,7 +21,9 @@ function makeFaceTexture(archetype, expr = 'idle') {
       janitor: '#edb995',
       delivery: '#f0be99',
       fatty: '#f3c19b',
-      police: '#f1be98'
+      police: '#f1be98',
+      hotdogger: '#f2bf99',
+      skewer: '#eab28a'
     };
     const shadowMap = {
       jack: '#cf8e67',
@@ -35,7 +37,9 @@ function makeFaceTexture(archetype, expr = 'idle') {
       janitor: '#c68864',
       delivery: '#ca8a64',
       fatty: '#cb8d68',
-      police: '#c88a64'
+      police: '#c88a64',
+      hotdogger: '#c98a64',
+      skewer: '#be805a'
     };
     const skin = skinMap[archetype] || '#f3c19b';
     const shadow = shadowMap[archetype] || '#cf8e67';
@@ -327,7 +331,7 @@ function makeFaceTexture(archetype, expr = 'idle') {
 }
 
 const faceTexCache = {};
-['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police'].forEach((a) => {
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police', 'hotdogger', 'skewer'].forEach((a) => {
   faceTexCache[a] = {
     idle:     makeFaceTexture(a, 'idle'),
     fight:    makeFaceTexture(a, 'fight'),
@@ -443,6 +447,24 @@ function makeTorsoTexture(archetype) {
       ctx.beginPath(); ctx.arc(256, 30, 62, 0, Math.PI); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#d4481e';
       ctx.fillRect(298, 152, 74, 72); ctx.strokeRect(298, 152, 74, 72);
+    } else if (archetype === 'hotdogger') {
+      // Red vendor tee under crisp white butcher apron with hotdog trim!
+      ctx.fillStyle = '#e53935'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(112, 86, 288, h - 86);
+      ctx.strokeStyle = '#18202c'; ctx.lineWidth = 5; ctx.strokeRect(112, 86, 288, h - 86);
+      ctx.fillStyle = '#ffd54f'; ctx.fillRect(148, 120, 216, 46); ctx.strokeRect(148, 120, 216, 46);
+      ctx.fillStyle = '#c62828'; ctx.font = 'bold 28px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('HOTDOGS', 256, 152);
+    } else if (archetype === 'skewer') {
+      // Crisp white chef tee under fiery BBQ orange-red apron!
+      ctx.fillStyle = '#f5f7fa'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#d84315';
+      ctx.fillRect(108, 86, 296, h - 86);
+      ctx.strokeStyle = '#18202c'; ctx.lineWidth = 5; ctx.strokeRect(108, 86, 296, h - 86);
+      ctx.fillStyle = '#fff59d'; ctx.fillRect(160, 126, 192, 44); ctx.strokeRect(160, 126, 192, 44);
+      ctx.fillStyle = '#bf360c'; ctx.font = 'bold 28px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('BBQ', 256, 157);
     } else if (archetype === 'delivery') {
       // Red & navy express courier zip polo with white stripe + brown satchel strap!
       ctx.fillStyle = '#243a62'; ctx.fillRect(0, 0, w, h);
@@ -564,7 +586,7 @@ function makeSleeveTexture(archetype) {
   return makeCanvasTex(256, 256, (ctx, w, h) => {
     const col = archetype === 'jack'
       ? '#f5f7fb'
-      : (archetype === 'granny' ? '#c9ae8c' : (archetype === 'pajama' ? '#c8af8c' : (archetype === 'brute' ? '#e8b38d' : (archetype === 'fatty' ? '#e55c2e' : (archetype === 'janitor' ? '#3d6ea8' : (archetype === 'delivery' ? '#d82c2c' : (archetype === 'tactical' ? '#24344c' : (archetype === 'boss' ? '#192b52' : (archetype === 'police' ? '#4888c8' : '#2f5992')))))))));
+      : (archetype === 'granny' ? '#c9ae8c' : (archetype === 'pajama' ? '#c8af8c' : (archetype === 'brute' ? '#e8b38d' : (archetype === 'fatty' ? '#e55c2e' : (archetype === 'hotdogger' ? '#e53935' : (archetype === 'skewer' ? '#f5f7fa' : (archetype === 'janitor' ? '#3d6ea8' : (archetype === 'delivery' ? '#d82c2c' : (archetype === 'tactical' ? '#24344c' : (archetype === 'boss' ? '#192b52' : (archetype === 'police' ? '#4888c8' : '#2f5992')))))))))));
     ctx.fillStyle = col; ctx.fillRect(0, 0, w, h);
     // Inked cloth crease lines around sleeve
     ctx.strokeStyle = archetype === 'jack' ? '#6d7e96' : (archetype === 'brute' ? '#b87e58' : '#141d2e'); ctx.lineWidth = 4;
@@ -598,9 +620,11 @@ const pantsCols = {
   janitor: ['#485462', '#262e38'],
   delivery: ['#22385c', '#121e34'],
   fatty: ['#3c6296', '#213a5e'],
-  police: ['#1c2b44', '#0e1626']
+  police: ['#1c2b44', '#0e1626'],
+  hotdogger: ['#343c48', '#1c222a'],
+  skewer: ['#423832', '#221c18']
 };
-['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police'].forEach((a) => {
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police', 'hotdogger', 'skewer'].forEach((a) => {
   torsoTexCache[a] = makeTorsoTexture(a);
   pantsTexCache[a] = makePantsTexture(pantsCols[a][0], pantsCols[a][1]);
   sleeveTexCache[a] = makeSleeveTexture(a);
@@ -645,7 +669,7 @@ function drawPortrait(canvasId, type, expr = 'idle') {
   ctx.lineWidth = 4;
   const shirtCol = type === 'jack'
     ? '#f5f8fc'
-    : (type === 'granny' ? '#c9ae8c' : (type === 'pajama' ? '#c8af8c' : (type === 'brute' ? '#e8b38d' : (type === 'fatty' ? '#e55c2e' : (type === 'janitor' ? '#d9ef32' : (type === 'delivery' ? '#d82c2c' : (type === 'tactical' ? '#d4f034' : (type === 'boss' ? '#1c2f57' : (type === 'police' ? '#4888c8' : '#315991')))))))));
+    : (type === 'granny' ? '#c9ae8c' : (type === 'pajama' ? '#c8af8c' : (type === 'brute' ? '#e8b38d' : (type === 'fatty' ? '#e55c2e' : (type === 'hotdogger' ? '#f8fafc' : (type === 'skewer' ? '#d84315' : (type === 'janitor' ? '#d9ef32' : (type === 'delivery' ? '#d82c2c' : (type === 'tactical' ? '#d4f034' : (type === 'boss' ? '#1c2f57' : (type === 'police' ? '#4888c8' : '#315991')))))))))));
   ctx.fillStyle = shirtCol;
   ctx.beginPath();
   ctx.moveTo(6, h); ctx.quadraticCurveTo(14, 94, 42, 88); ctx.lineTo(86, 88); ctx.quadraticCurveTo(114, 94, 122, h);
@@ -701,6 +725,10 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.fillStyle = '#3d6ea8'; ctx.fillRect(48, 88, 32, 40); ctx.strokeRect(48, 88, 32, 40);
   } else if (type === 'delivery') {
     ctx.fillStyle = '#243a62'; ctx.fillRect(46, 88, 36, 40); ctx.strokeRect(46, 88, 36, 40);
+  } else if (type === 'hotdogger') {
+    ctx.fillStyle = '#e53935'; ctx.fillRect(46, 88, 36, 40); ctx.strokeRect(46, 88, 36, 40);
+  } else if (type === 'skewer') {
+    ctx.fillStyle = '#fff59d'; ctx.fillRect(46, 94, 36, 20); ctx.strokeRect(46, 94, 36, 20);
   } else if (type === 'tactical') {
     ctx.fillStyle = '#24344c';
     ctx.fillRect(46, 88, 36, 40); ctx.strokeRect(46, 88, 36, 40);
@@ -898,8 +926,8 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.moveTo(32, 42); ctx.quadraticCurveTo(36, 16, 64, 18); ctx.quadraticCurveTo(92, 16, 96, 42);
     ctx.quadraticCurveTo(78, 30, 64, 34); ctx.quadraticCurveTo(50, 30, 32, 42);
     ctx.closePath(); ctx.fill(); ctx.stroke();
-  } else if (type === 'delivery') {
-    // Red express courier baseball cap!
+  } else if (type === 'delivery' || type === 'hotdogger') {
+    // Red vendor / courier cap!
     ctx.fillStyle = '#d82c2c';
     ctx.beginPath();
     ctx.moveTo(28, 38); ctx.quadraticCurveTo(34, 12, 64, 12); ctx.quadraticCurveTo(94, 12, 100, 38);
@@ -908,6 +936,12 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.beginPath(); ctx.ellipse(68, 38, 38, 8, 0.05, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#ffd54f';
     ctx.fillRect(56, 18, 16, 12); ctx.strokeRect(56, 18, 16, 12);
+  } else if (type === 'skewer') {
+    // Tall puffy white chef toque hat!
+    ctx.fillStyle = '#f5f7fa';
+    ctx.fillRect(36, 20, 56, 20); ctx.strokeRect(36, 20, 56, 20);
+    ctx.beginPath(); ctx.arc(46, 18, 13, 0, Math.PI * 2); ctx.arc(64, 15, 16, 0, Math.PI * 2); ctx.arc(82, 18, 13, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
   } else if (type === 'tactical') {
     ctx.fillStyle = '#263445';
     ctx.beginPath();

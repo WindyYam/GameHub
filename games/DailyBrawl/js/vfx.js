@@ -121,6 +121,32 @@ function buildWeaponMesh(type) {
     );
     cup.position.y = 0.56; addHullOutline(cup, true);
     g.add(stick, cup);
+  } else if (type === 'spatula') {
+    // Hotdog seller's giant stainless steel grill spatula / sausage turner!
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.022, 0.34, 8), mWood);
+    handle.position.y = 0.08; addHullOutline(handle, true);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8), createStylizedMat(0xbcc8d4, { specStrength: 0.6 }));
+    stem.position.y = 0.44; addHullOutline(stem, true);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.30, 0.028), createStylizedMat(0xdce6f0, { specStrength: 0.72 }));
+    blade.position.y = 0.76; addHullOutline(blade, true);
+    const sausage = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.22, 8), createStylizedMat(0xc6462e));
+    sausage.rotation.z = Math.PI / 2; sausage.position.set(0, 0.76, 0.045); addHullOutline(sausage, true);
+    g.add(handle, stem, blade, sausage);
+  } else if (type === 'skewer') {
+    // Skewer seller's giant BBQ meat & veggie kabob skewer!
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.012, 1.06, 8), createStylizedMat(0xc8d4e0, { specStrength: 0.65 }));
+    rod.position.y = 0.38; addHullOutline(rod, true);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.028, 0.20, 8), mWood);
+    grip.position.y = -0.04; addHullOutline(grip, true);
+    const cols = [0xb83c1e, 0xff9800, 0x7cb342, 0xc6462e, 0xffca28];
+    for (let k = 0; k < 5; k++) {
+      const chunk = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.10, 0.14), createStylizedMat(cols[k]));
+      chunk.position.y = 0.28 + k * 0.12;
+      chunk.rotation.y = k * 0.5;
+      addHullOutline(chunk, true);
+      g.add(chunk);
+    }
+    g.add(rod, grip);
   } else if (type === 'policerod') {
     // Classic side-handle police tonfa / nightstick rod!
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.78, 10), mDark);
@@ -515,18 +541,6 @@ function spawnProp(type, x, z) {
     const wringer = makeEnvBox(0.24, 0.26, 0.24, 0xd4a418); wringer.position.set(0.12, 0.60, 0);
     const handle = makeEnvBox(0.05, 0.42, 0.05, 0x455668); handle.position.set(0.22, 0.78, 0.08);
     g.add(tub, wringer, handle);
-  } else if (type === 'policerod') {
-    // Classic side-handle police tonfa / nightstick rod!
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.78, 10), mDark);
-    shaft.position.y = 0.25; addHullOutline(shaft, true);
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.16, 10), createStylizedMat(0x161a22));
-    grip.position.y = -0.02; addHullOutline(grip, true);
-    const sideHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.17, 8), mDark);
-    sideHandle.rotation.z = Math.PI / 2;
-    sideHandle.position.set(0.08, 0.08, 0); addHullOutline(sideHandle, true);
-    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.07, 10), createStylizedMat(0xcfd8e3, { specStrength: 0.6 }));
-    tip.position.y = 0.62; addHullOutline(tip, true);
-    g.add(shaft, grip, sideHandle, tip);
   } else {
     // Ultra-Detailed Metal Filing Cabinet with brushed steel drawers, labels, dark cavity & spilling folders!
     const cab = makeEnvBox(0.80, 1.34, 0.72, 0x8998a8, { shadowTint: 0x4b5c6e, specStrength: 0.28, envAO: 0.82 });
@@ -567,7 +581,7 @@ function spawnProp(type, x, z) {
   props.push({ type, x, z, hp: 35, group: g, shakeTimer: 0, drop: dropPool });
 }
 
-function spawnPickup(type, x, z, dropPhys = null) {
+function spawnPickup(type, x, z, dropPhys = null, expires = Boolean(dropPhys)) {
   const isFood = type === 'food' || type === 'hotdog';
   const mesh = type === 'hotdog' ? buildHotdogMesh() : (type === 'food' ? buildFoodMesh() : buildWeaponMesh(type));
   const category = isFood ? 'food' : (type === 'stapler' ? 'throwable' : 'weapon');
@@ -611,6 +625,8 @@ function spawnPickup(type, x, z, dropPhys = null) {
     vz: dropPhys ? (dropPhys.vz || 0) : 0,
     grounded: !dropPhys || startY <= 0.02,
     pickupCooldown: dropPhys ? 0.55 : 0.15,
+    expires: Boolean(expires),
+    lifeTimer: 0,
     group: g,
     mesh,
     aura: auraSprite,
