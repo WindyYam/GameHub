@@ -108,7 +108,7 @@ function makeLoftedGeo(sections, segs = 18) {
 
 // Chiseled Realistic Comic-Book Human Head (broad masculine jawline, flat-bottomed square chin, integrated 3D nose, brow ridge, cheekbones!)
 function makeSculptedHeadGeo(jawBulk = 1.0) {
-  const geo = new THREE.SphereGeometry(1.0, 34, 28);
+  const geo = new THREE.SphereGeometry(1.0, 48, 36);
   const pos = geo.attributes.position;
   const uv = geo.attributes.uv;
   for (let i = 0; i < pos.count; i++) {
@@ -116,69 +116,40 @@ function makeSculptedHeadGeo(jawBulk = 1.0) {
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
 
-    let x = ux * 0.112 * jawBulk;
-    let y = uy * 0.144;
+    let x = ux * 0.108 * jawBulk;
+    let y = uy * 0.146;
     let z = uz * 0.122;
 
-    // 1. Cranial back fullness & architectural flatter masculine forehead
-    if (uy > 0.14 && uz < 0) {
-      z *= 1.09;
-      x *= 1.03;
-    }
-    if (uy > 0.25 && uz > 0.45) {
-      z *= (1.0 - (uy - 0.25) * 0.12);
-    }
+    // Smooth egg-shaped cranium: rounded skull, soft cheeks, tapered jaw, gently rounded chin
+    const g2 = (v, c, w) => Math.exp(-Math.pow((v - c) / w, 2));
 
-    // 2. Subtle architectural temple planes on left & right sides (keeps strong masculine width!)
-    if (Math.abs(ux) > 0.56 && uy > -0.10 && uy < 0.72) {
-      x *= 0.95;
-    }
+    // 1. Fuller rounded back of skull, slightly narrower crown
+    if (uz < 0) { z *= 1.08 - 0.05 * Math.max(0, uy); }
+    if (uy > 0.35) { x *= 1.0 - (uy - 0.35) * 0.10; }
 
-    // 3. Defined angular cheekbone shelf (zygomatic arch)
-    const cheekMask = Math.exp(-Math.pow((uy + 0.04) / 0.17, 2)) * Math.max(0, uz);
-    if (Math.abs(ux) > 0.30) {
-      x += Math.sign(ux) * 0.009 * cheekMask;
-      z += 0.006 * cheekMask;
+    // 2. Cheek / jaw fullness (soft, no hard planes)
+    x *= 1.0 + 0.07 * g2(uy, -0.30, 0.34) * jawBulk;
+
+    // 3. Soft brow ridge + shallow eye sockets
+    if (uz > 0.35) {
+      z += 0.006 * g2(uy, 0.24, 0.10) * g2(ux, 0, 0.7);
+      z -= 0.003 * g2(uy, 0.06, 0.10) * (g2(ux, 0.34, 0.18) + g2(ux, -0.34, 0.18));
+      // 4. Smooth nose bridge + rounded tip
+      const nose = g2(ux, 0, 0.13) * g2(uy, -0.10, 0.20) * 0.010 + g2(ux, 0, 0.14) * g2(uy, -0.22, 0.08) * 0.010;
+      z += nose * uz;
     }
 
-    // 4. Sculpted brow ridge & subtle eye sockets
-    if (uz > 0.45) {
-      const browRidge = Math.exp(-Math.pow((uy - 0.22) / 0.09, 2)) * Math.exp(-Math.pow(ux / 0.68, 2));
-      z += 0.009 * browRidge;
-      const eyeSocket = Math.exp(-Math.pow((uy - 0.06) / 0.10, 2)) * (
-        Math.exp(-Math.pow((ux - 0.34) / 0.18, 2)) + Math.exp(-Math.pow((ux + 0.34) / 0.18, 2))
-      );
-      z -= 0.006 * eyeSocket;
-
-      // 5. INTEGRATED 3D SCULPTED NOSE BRIDGE & TIP (crisp 3/4 profile without harsh shadow blotches!)
-      const noseBridge = Math.exp(-Math.pow(ux / 0.16, 2)) * Math.exp(-Math.pow((uy + 0.09) / 0.18, 2));
-      const noseTip = Math.exp(-Math.pow(ux / 0.15, 2)) * Math.exp(-Math.pow((uy + 0.21) / 0.08, 2));
-      z += (0.009 * noseBridge + 0.011 * noseTip) * Math.max(0, uz);
-    }
-
-    // 6. Broad Chiseled Comic-Book Jawline & Strong Square Flat-Bottomed Masculine Chin!
-    if (uy < -0.10) {
-      const t = Math.min(1, (-uy - 0.10) / 0.90);
-      // Broad gonial jaw corner stays wide down to t ~ 0.50, then chiseled square taper to strong chin!
-      let jawWidth;
-      if (t < 0.50) {
-        jawWidth = 0.99 - t * 0.10;
+    // 5. Taper toward chin: rounded, slightly forward, no pinched flat bottom
+    if (uy < -0.15) {
+      const t = Math.min(1, (-uy - 0.15) / 0.85);
+      x *= 1.0 - 0.20 * t * t;
+      if (uz > 0.0) {
+        z += 0.010 * g2(uy, -0.78, 0.22) * g2(ux, 0, 0.55) * uz;
+        z *= 1.0 + 0.04 * t;
       } else {
-        const ct = (t - 0.50) / 0.50;
-        jawWidth = 0.94 - ct * (jawBulk > 1.08 ? 0.22 : 0.34);
+        z *= 1.0 - t * 0.35;
       }
-      x *= jawWidth;
-
-      // Strong forward-projecting broad square comic chin!
-      if (uz > 0.15) {
-        const chinMask = Math.exp(-Math.pow((t - 0.78) / 0.24, 2)) * Math.exp(-Math.pow(ux / 0.52, 2));
-        z += 0.016 * chinMask * uz;
-        // Flat chiseled bottom chin plane (heroic comic silhouette — zero pointy egg tip!)
-        if (y < -0.124) y = -0.124 + (y + 0.124) * 0.22;
-      } else {
-        // Crisp clean jaw-to-neck cut underneath back of jaw
-        z *= (1.0 - t * 0.42);
-      }
+      if (y < -0.128) y = -0.128 + (y + 0.128) * 0.55;
     }
 
     pos.setXYZ(i, x, y, z);
@@ -559,8 +530,9 @@ class SculptedFighterRig {
 
     // Sculpted Realistic Ears tucked naturally beside temples
     [-1, 1].forEach((s) => {
-      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.054, 0.032), mSkin);
-      ear.position.set(s * 0.106 * jawBulk, 0.180, -0.010);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mSkin);
+      ear.scale.set(0.45, 1.0, 0.75);
+      ear.position.set(s * 0.108 * jawBulk, 0.178, -0.006);
       ear.rotation.y = -s * 0.22;
       addHullOutline(ear, true);
       this.head.add(ear);
