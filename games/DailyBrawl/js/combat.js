@@ -6,15 +6,17 @@
   const S = DB.state;
   const {
     ALARM_DURATION, WAKEUP_DURATION, keys, analogStick,
-    sfx, skyBgColor, officeEnvGroup, apartmentEnvGroup, lobbyEnvGroup, entitiesGroup, comicTextGroup,
+    sfx, skyBgColor, officeEnvGroup, apartmentEnvGroup, lobbyEnvGroup, streetEnvGroup, entitiesGroup, comicTextGroup,
     props, pickups, projectiles, vfxList,
     makeEnvBox, makeComicTextTex, clearComicTexts,
-    spawnProp, spawnPickup, spawnHitSpark, spawnDustRing, spawnFlyingPapers, spawnComicPopup,
+    spawnProp, spawnPickup, spawnHitSpark, spawnDustRing, spawnFlyingPapers, spawnExplosion, spawnComicPopup,
+    buildPoliceCarMesh,
     drawPortrait, drawMiniLifeIcon, tryLockNativeLandscape,
     Fighter, alarmClockBasePos, alarmClockGroup, alarmBellHammer,
     punchingBagPivot, punchingBagState, exitDoor, divFrontWallData, elevatorDoorL, elevatorDoorR,
     corridorDoors, corridorWindows, officeDoors, officeWindows,
     lobbyElevDoorL, lobbyElevDoorR, lobbyWindows, lobbyDoors,
+    stationDoorL, stationDoorR,
   } = DB;
 
 const CORRIDOR_WAVES = [
@@ -40,7 +42,7 @@ const CORRIDOR_WAVES = [
     enemies: [
       { type: 'brute',  x: 56.4, z: 0.0, mode: 'window', winIdx: 3 },
       { type: 'granny', x: 62.0, z: -0.55, mode: 'door', doorIdx: 6 },
-      { type: 'brute',  x: 51.0, z: 0.85, mode: 'offscreen', startX: 49.0 },
+      { type: 'fatty',  x: 51.0, z: 0.85, mode: 'offscreen', startX: 49.0 },
       { type: 'pajama', x: 59.5, z: 0.45, mode: 'ceiling' }
     ]
   }
@@ -70,7 +72,36 @@ const LOBBY_WAVES = [
       { type: 'delivery', x: 45.0, z: 0.20, mode: 'ebike', startX: 54.0 },
       { type: 'janitor',  x: 44.5, z: -0.5, mode: 'window', winIdx: 12 },
       { type: 'guard',    x: 47.0, z: 0.55, mode: 'window', winIdx: 14 },
+      { type: 'fatty',    x: 48.0, z: 0.35, mode: 'offscreen', startX: 55.2 },
       { type: 'heavy',    x: 49.5, z: -0.1, mode: 'offscreen', startX: 54.2 }
+    ]
+  }
+];
+
+const STREET_WAVES = [
+  {
+    triggerX: 1.5, lockX: 11.5, title: 'ROUND 2: CITY PARK',
+    enemies: [
+      { type: 'pajama',   x: 10.5, z: -0.35, mode: 'offscreen', startX: 16.2 },
+      { type: 'delivery', x: 12.0, z: 0.45,  mode: 'ebike', startX: 19.5 },
+      { type: 'granny',   x: 8.5,  z: 0.85,  mode: 'offscreen', startX: 15.0 },
+      { type: 'brute',    x: 13.5, z: -0.10, mode: 'offscreen', startX: 18.0 }
+    ]
+  },
+  {
+    triggerX: 18.5, lockX: 29.0, title: 'ROUND 2: STREET MARKET',
+    policeCar: { startX: 39.5, targetX: 29.0, z: -0.55, officers: 2 },
+    enemies: [
+      { type: 'pajama',   x: 24.5, z: 0.70, mode: 'offscreen', startX: 21.0 },
+      { type: 'delivery', x: 26.0, z: 0.10, mode: 'ebike', startX: 37.5 }
+    ]
+  },
+  {
+    triggerX: 35.5, lockX: 48.0, title: 'ROUND 2: STATION PLAZA',
+    policeCar: { startX: 59.0, targetX: 48.0, z: 0.45, officers: 2 },
+    enemies: [
+      { type: 'fatty',    x: 44.0, z: -0.20, mode: 'offscreen', startX: 54.0 },
+      { type: 'tactical', x: 42.5, z: 0.90,  mode: 'offscreen', startX: 38.5 }
     ]
   }
 ];
@@ -89,6 +120,7 @@ const WAVES = [
     enemies: [
       { type: 'tactical', x: 25.5, z: -0.6, mode: 'ceiling' },
       { type: 'heavy',    x: 27.6, z: 0.7, mode: 'window', winIdx: 6 },
+      { type: 'fatty',    x: 26.5, z: -0.15, mode: 'offscreen', startX: 29.8 },
       { type: 'guard',    x: 17.8, z: 0.2, mode: 'door', doorIdx: 1 }
     ]
   },
@@ -131,6 +163,10 @@ function clearWorld() {
   props.forEach((p) => entitiesGroup.remove(p.group));
   pickups.forEach((p) => entitiesGroup.remove(p.group));
   projectiles.forEach((p) => entitiesGroup.remove(p.mesh));
+  if (S.streetCars) {
+    S.streetCars.forEach((c) => entitiesGroup.remove(c.group));
+    S.streetCars.length = 0;
+  }
   clearComicTexts();
   vfxList.forEach((v) => entitiesGroup.remove(v.mesh));
   S.enemies = []; props.length = 0; pickups.length = 0; projectiles.length = 0; vfxList.length = 0;
@@ -206,6 +242,7 @@ function enterLobbyScene() {
   S.elevatorOpened = false;
   apartmentEnvGroup.visible = false;
   officeEnvGroup.visible = false;
+  streetEnvGroup.visible = false;
   lobbyEnvGroup.visible = true;
   skyBgColor.setHex(0xd6ebfc);
 
@@ -266,14 +303,76 @@ function enterLobbyScene() {
   updateComboUI();
 }
 
-function enterOfficeScene() {
-  S.currentScene = 'office';
+function enterStreetScene() {
+  S.currentScene = 'street';
   S.introPhase = 'none';
   S.elevatorEntering = false;
   S.elevatorOpened = false;
   S.lobbyExitEntering = false;
   apartmentEnvGroup.visible = false;
   lobbyEnvGroup.visible = false;
+  officeEnvGroup.visible = false;
+  streetEnvGroup.visible = true;
+  skyBgColor.setHex(0x9ed0f0);
+
+  clearWorld();
+  if (stationDoorL && stationDoorR) {
+    stationDoorL.position.x = 55.2 - 0.88;
+    stationDoorR.position.x = 55.2 + 0.88;
+  }
+
+  S.worldMinX = 0.0;
+  S.worldMaxX = 59.5;
+  S.streetWave = 0;
+  S.streetWaveActive = false;
+  S.streetExitOpened = false;
+  S.streetExitEntering = false;
+  S.streetExitTimer = 0;
+  S.camX = 4.8;
+  S.camLockMaxX = STREET_WAVES[0].lockX;
+
+  const prevHp = S.player ? S.player.hp : 120;
+  const prevSp = S.player ? S.player.sp : 100;
+  const prevWeapon = S.player ? S.player.weaponType : null;
+  const prevDur = S.player ? S.player.weaponDurability : 0;
+  S.player = new Fighter('jack', 1.4, 0.2, true);
+  S.player.hp = Math.max(60, prevHp);
+  S.player.sp = prevSp;
+  if (prevWeapon && prevDur > 0) S.player.equipWeapon(prevWeapon, prevDur);
+
+  // Breakable street crates, bins & market boxes + glowing hotdog box on road!
+  spawnProp('trashbin', 7.2, -1.35);
+  spawnProp('crate', 15.5, 2.2);
+  spawnProp('marketbox', 25.0, -1.35);
+  spawnProp('trashbin', 33.8, -1.35);
+  spawnProp('marketbox', 41.2, -1.35);
+  spawnProp('crate', 50.5, 2.1);
+  spawnPickup('hotdog', 19.5, 0.45);
+  spawnPickup('hotdog', 37.5, 0.35);
+
+  document.getElementById('hud-stage').textContent = 'ROUND 2: CITY PARK';
+  document.getElementById('objective-hud').style.opacity = '1';
+  document.getElementById('objective-text').textContent = 'REACH THE STATION!';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+
+  triggerStreetWave(0);
+  spawnComicPopup('CITY STREET!', 4.2, 2.5, 0.2, 'smash');
+  sfx.goChime();
+  updateHUD();
+  updateComboUI();
+}
+
+function enterOfficeScene() {
+  S.currentScene = 'office';
+  S.introPhase = 'none';
+  S.elevatorEntering = false;
+  S.elevatorOpened = false;
+  S.lobbyExitEntering = false;
+  S.streetExitEntering = false;
+  apartmentEnvGroup.visible = false;
+  lobbyEnvGroup.visible = false;
+  streetEnvGroup.visible = false;
   officeEnvGroup.visible = true;
   skyBgColor.setHex(0x9ec4dc);
 
@@ -348,6 +447,7 @@ function startNewGame() {
   S.currentScene = 'apartment';
   apartmentEnvGroup.visible = true;
   lobbyEnvGroup.visible = false;
+  streetEnvGroup.visible = false;
   officeEnvGroup.visible = false;
   skyBgColor.setHex(0xcbe2f0);
   S.worldMinX = 0.4;
@@ -408,6 +508,8 @@ function useContinue() {
   S.credits--; S.lives = 3; S.stageTimer = 99;
   S.player.hp = S.player.maxHp; S.player.sp = S.player.maxSp;
   S.player.state = 'idle'; S.player.invulnTimer = 2.0; S.player.rig.root.visible = true;
+  S.player.isRunning = false; S.player.runLatched = false;
+  S.player.kdPhase = null; S.player.kdTimer = 0;
   hideAllScreens(); S.gameState = 'playing'; updateHUD();
 }
 
@@ -429,6 +531,137 @@ function spawnWaveEnemy(spec, sceneMode) {
   };
   f.startEntrance(spec.mode || 'offscreen', spec.x, spec.z, opts);
   S.enemies.push(f);
+}
+
+function spawnPoliceCar(spec) {
+  const mesh = buildPoliceCarMesh();
+  const dir = spec.targetX < spec.startX ? -1 : 1;
+  mesh.rotation.y = dir < 0 ? 0 : Math.PI;
+  mesh.position.set(spec.startX, 0, spec.z);
+  entitiesGroup.add(mesh);
+  sfx.siren();
+  S.streetCars.push({
+    x: spec.startX,
+    z: spec.z,
+    targetX: spec.targetX,
+    dir,
+    hp: 85,
+    maxHp: 85,
+    phase: 'driving',
+    officers: spec.officers || 2,
+    shakeTimer: 0,
+    sirenTimer: 0.25,
+    smokeTimer: 0,
+    group: mesh
+  });
+}
+
+function explodePoliceCar(car) {
+  if (car.phase === 'destroyed') return;
+  car.phase = 'destroyed';
+  entitiesGroup.remove(car.group);
+  // Leave a flat scorched road mark that gets cleaned on clearWorld()
+  const scorch = new THREE.Mesh(
+    new THREE.CircleGeometry(1.75, 18),
+    new THREE.MeshBasicMaterial({ color: 0x1a1e24, transparent: true, opacity: 0.72 })
+  );
+  scorch.rotation.x = -Math.PI / 2;
+  scorch.scale.set(1.25, 0.75, 1);
+  scorch.position.set(car.x, 0.015, car.z);
+  entitiesGroup.add(scorch);
+  S.streetCars.push({ phase: 'scorch', group: scorch });
+
+  spawnExplosion(car.x, 0.7, car.z);
+  spawnPickup('hotdog', car.x, car.z);
+  S.score += 1000;
+
+  S.enemies.forEach((e) => {
+    if (e.state === 'dead' || e.state === 'entering') return;
+    const dx = e.x - car.x, dz = (e.z - car.z) * 1.4;
+    if (Math.hypot(dx, dz) < 3.4) {
+      e.takeDamage(38, dx >= 0 ? 1 : -1, true, S.player, 1.65);
+      spawnHitSpark(e.x, 1.2, e.z, 1.2);
+    }
+  });
+  const p = S.player;
+  if (p && p.state !== 'dead' && p.state !== 'knockdown' && p.invulnTimer <= 0) {
+    const dx = p.x - car.x, dz = (p.z - car.z) * 1.4;
+    if (Math.hypot(dx, dz) < 2.1) {
+      p.takeDamage(18, dx >= 0 ? 1 : -1, true, null, 1.4);
+    }
+  }
+  updateHUD();
+}
+
+function updateStreetCars(dt) {
+  const now = performance.now() * 0.001;
+  for (let i = 0; i < S.streetCars.length; i++) {
+    const c = S.streetCars[i];
+    if (c.phase === 'destroyed' || c.phase === 'scorch') continue;
+    const { lightR, lightB, wheels } = c.group.userData;
+    if (lightR && lightB) {
+      const flash = Math.floor(now * 9) % 2 === 0;
+      lightR.material.color.setHex(flash ? 0xff2222 : 0x551111);
+      lightB.material.color.setHex(flash ? 0x113366 : 0x2299ff);
+    }
+    if (c.phase === 'driving') {
+      const step = c.dir * 9.5 * dt;
+      c.x += step;
+      if (wheels) wheels.forEach((w) => { w.rotation.z += 12 * dt; });
+      c.sirenTimer -= dt;
+      if (c.sirenTimer <= 0) { c.sirenTimer = 0.72; sfx.siren(); }
+      if ((c.dir < 0 && c.x <= c.targetX) || (c.dir > 0 && c.x >= c.targetX)) {
+        c.x = c.targetX;
+        c.phase = 'parked';
+        spawnDustRing(c.x - 1.0, c.z);
+        spawnDustRing(c.x + 1.0, c.z);
+        sfx.siren();
+        spawnComicPopup('FREEZE!', c.x, 2.35, c.z, 'smash');
+        for (let oi = 0; oi < c.officers; oi++) {
+          const sx = c.x + (oi === 0 ? -1.15 : 0.95);
+          const sz = Math.max(-1.55, Math.min(3.35, c.z + (oi === 0 ? 0.95 : -0.85)));
+          const off = new Fighter('police', c.x, c.z, false);
+          off.startEntrance('offscreen', sx, sz, { startX: c.x + (oi === 0 ? -0.35 : 0.35) });
+          S.enemies.push(off);
+          if (!S.lastHitEnemy) S.lastHitEnemy = off;
+        }
+      }
+      c.group.position.set(c.x, 0, c.z);
+    } else if (c.phase === 'parked') {
+      if (c.shakeTimer > 0) {
+        c.shakeTimer -= dt;
+        c.group.position.set(c.x + Math.sin(now * 65) * 0.09, 0, c.z);
+      } else {
+        c.group.position.set(c.x, 0, c.z);
+      }
+      if (c.hp < c.maxHp * 0.5) {
+        c.smokeTimer -= dt;
+        if (c.smokeTimer <= 0) {
+          c.smokeTimer = 0.28;
+          const puff = new THREE.Mesh(
+            new THREE.SphereGeometry(0.24, 8, 6),
+            new THREE.MeshBasicMaterial({ color: 0x383e48, transparent: true, opacity: 0.72 })
+          );
+          puff.position.set(c.x - c.dir * 1.0, 0.95, c.z);
+          entitiesGroup.add(puff);
+          vfxList.push({ type: 'fireball', mesh: puff, vx: 0, vy: 1.5, vz: 0, life: 0.65, maxLife: 0.65 });
+        }
+      }
+    }
+  }
+}
+
+function triggerStreetWave(idx) {
+  S.streetWaveActive = true;
+  const w = STREET_WAVES[idx];
+  S.camLockMaxX = w.lockX;
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('objective-text').textContent = idx === STREET_WAVES.length - 1 ? 'CLEAR PLAZA!' : 'CLEAR STREET!';
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((e) => spawnWaveEnemy(e, 'street'));
+  if (w.policeCar) spawnPoliceCar(w.policeCar);
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  updateHUD();
 }
 
 function triggerCorridorWave(idx) {
@@ -598,6 +831,24 @@ function checkPlayerAttacks() {
       }
     }
 
+    if (S.currentScene === 'street' && S.streetCars) {
+      for (let i = 0; i < S.streetCars.length; i++) {
+        const car = S.streetCars[i];
+        if (car.phase !== 'parked') continue;
+        const dx = car.x - S.player.x;
+        if ((isSpecial || dx * S.player.facing > -1.35) && Math.abs(dx) < reachX + 1.45 && Math.abs(car.z - S.player.z) < 1.15) {
+          car.hp -= dmg;
+          car.shakeTimer = 0.18;
+          registerComboHit();
+          sfx.hitHeavy();
+          spawnHitSpark(S.player.x + S.player.facing * 0.9, 0.95, car.z, 1.15);
+          spawnComicPopup(isHeavy ? 'CRUNCH!' : 'CLANG!', car.x, 1.9, car.z, isHeavy ? 'smash' : '');
+          S.score += 120;
+          if (car.hp <= 0) explodePoliceCar(car);
+        }
+      }
+    }
+
     if (S.currentScene === 'apartment') {
       // Interactive punching bag in apartment gym corner
       const bdx = punchingBagState.x - S.player.x;
@@ -670,19 +921,165 @@ function checkPlayerAttacks() {
   }
 }
 
+function enemyShock(e, radius, dmg, label) {
+  spawnDustRing(e.x, e.z);
+  spawnDustRing(e.x + 0.4, e.z);
+  spawnFlyingPapers(e.x, 0.3, e.z, 6);
+  sfx.hitHeavy();
+  S.shakeTime = 0.28; S.shakeMag = 0.3;
+  if (label) spawnComicPopup(label, e.x, 2.4, e.z, 'smash');
+  const p = S.player;
+  if (p && p.state !== 'dead' && p.state !== 'knockdown' && p.y < 1.0) {
+    const dx = p.x - e.x, dz = (p.z - e.z) * 1.6;
+    if (Math.hypot(dx, dz) < radius) {
+      p.takeDamage(dmg, dx >= 0 ? 1 : -1, true, e, dmg >= 20 ? 1.45 : 1.15);
+      spawnHitSpark(p.x, 1.1, p.z, 1.2);
+    }
+  }
+}
+
+const RUN_ATK_STATS = {
+  baton_charge:    { dmg: 15, heavy: true,  reach: 1.7, win: [0.35, 0.95], knockScale: 1.35 },
+  flying_kick:     { dmg: 16, heavy: true,  reach: 1.5, win: [0.0, 1.0],   knockScale: 1.30 },
+  shoulder_charge: { dmg: 20, heavy: true,  reach: 1.5, win: [0.10, 1.0],  knockScale: 1.45 },
+  broom_spin:      { dmg: 10, heavy: false, reach: 1.6, win: [0.10, 1.0],  knockScale: 1.0 },
+  pillow_dive:     { dmg: 13, heavy: true,  reach: 1.5, win: [0.0, 1.0],   knockScale: 1.25 },
+  double_slam:     { dmg: 20, heavy: true,  reach: 1.9, win: [0.5, 1.0],   knockScale: 1.40 },
+  mop_sweep:       { dmg: 12, heavy: true,  reach: 1.9, win: [0.30, 0.85], knockScale: 1.20 },
+  slide_kick:      { dmg: 14, heavy: true,  reach: 1.6, win: [0.0, 1.0],   knockScale: 1.25 },
+  belly_bump:      { dmg: 18, heavy: true,  reach: 1.5, win: [0.10, 1.0],  knockScale: 1.45 },
+  rod_rush:        { dmg: 16, heavy: true,  reach: 1.75, win: [0.15, 0.95], knockScale: 1.35 }
+};
+
+function updateRunAttack(e, dt) {
+  const p = S.player;
+  const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / Math.max(0.05, e.attackDuration)));
+  // Boss leap: shockwave on landing, then recover briefly
+  if (e.runAtk === 'leap_slam') {
+    e.vz = Math.max(-2.5, Math.min(2.5, (p.z - e.z) * 2.0));
+    if (e.landed && !e.attackHitDone) {
+      e.attackHitDone = true;
+      e.vx = 0; e.vz = 0;
+      e.stateTimer = Math.min(e.stateTimer, 0.5);
+      enemyShock(e, 2.6, 24, 'SLAM!');
+    } else if (e.landed) { e.vx = 0; e.vz = 0; }
+    return;
+  }
+  const st = RUN_ATK_STATS[e.runAtk];
+  if (!st) return;
+  const airborneMove = (e.runAtk === 'flying_kick' || e.runAtk === 'pillow_dive');
+  if (!airborneMove) {
+    const burst = prog < 0.12 ? 0.55 : 1.0;
+    e.vx = e.facing * (e.runAtkSpeed || 7) * burst * (1 - prog * 0.45);
+    e.vz = Math.max(-1.4, Math.min(1.4, (p.z - e.z) * 1.6));
+  } else {
+    e.vz = Math.max(-1.4, Math.min(1.4, (p.z - e.z) * 1.2));
+  }
+  if (!e.attackHitDone && prog >= st.win[0] && prog <= st.win[1] && p.state !== 'dead' && p.y < 1.2) {
+    const dx = p.x - e.x;
+    if (dx * e.facing > -0.5 && Math.abs(dx) < st.reach && Math.abs(p.z - e.z) < 0.8) {
+      p.takeDamage(st.dmg, dx >= 0 ? 1 : -1, st.heavy, e, st.knockScale || 1.2);
+      e.attackHitDone = true;
+      e.hitExprTimer = 0.45;
+      spawnHitSpark(p.x, 1.2, p.z, 1.1);
+      S.shakeTime = 0.14; S.shakeMag = 0.16;
+      if (e.runAtk === 'shoulder_charge' || e.runAtk === 'belly_bump') e.vx *= 0.3;
+    }
+  }
+}
+
+function updateSitSmash(e, dt) {
+  const p = S.player;
+  e.smashTimer -= dt;
+  switch (e.smashPhase) {
+    case 'crouch':
+      e.vx = 0; e.vz = 0;
+      e.facing = p.x >= e.x ? 1 : -1;
+      if (e.smashTimer <= 0) {
+        const dx = p.x - e.x, dz = p.z - e.z;
+        e.vy = 10.6;
+        e.vx = Math.max(-6.5, Math.min(6.5, dx * 1.05));
+        e.vz = Math.max(-2.6, Math.min(2.6, dz * 1.05));
+        e.y = Math.max(e.y, 0.05);
+        e.landed = false;
+        e.smashPhase = 'air';
+        e.smashTimer = 3;
+        spawnDustRing(e.x, e.z);
+        sfx.jump();
+      }
+      break;
+    case 'air':
+      if (e.landed && e.y <= 0.02) {
+        e.landed = false;
+        e.vx = 0; e.vz = 0;
+        enemyShock(e, 2.5, 26, 'BOOM!');
+        e.vy = 5.4;              // bounce off the floor on his big butt
+        e.smashPhase = 'bounce';
+        e.smashTimer = 3;
+      } else if (e.smashTimer <= 0) { e.smashPhase = 'bounce'; e.smashTimer = 3; }
+      break;
+    case 'bounce':
+      if (e.landed && e.y <= 0.02) {
+        e.landed = false;
+        e.vx = 0; e.vz = 0;
+        enemyShock(e, 1.7, 10, null);
+        e.smashPhase = 'sit';
+        e.smashTimer = 0.55;
+      } else if (e.smashTimer <= 0) { e.smashPhase = 'sit'; e.smashTimer = 0.4; }
+      break;
+    case 'sit':
+      e.vx = 0; e.vz = 0;
+      if (e.smashTimer <= 0) { e.smashPhase = 'rise'; e.smashTimer = 0.8; }
+      break;
+    case 'rise':
+      e.vx = 0; e.vz = 0;
+      if (e.smashTimer <= 0) {
+        e.smashPhase = null; e.runAtk = null;
+        e.state = 'idle'; e.stateTimer = 0;
+        e.smashCooldown = 5.5 + Math.random() * 3.5;
+        e.aiCooldown = 0.9;
+      }
+      break;
+    default:
+      e.runAtk = null; e.state = 'idle';
+  }
+}
+
 function updateEnemyAI(e, dt) {
+  e.isRunning = false;
+  if (e.state !== 'attack') { e.runAtk = null; e.smashPhase = null; }
+  if (e.smashCooldown > 0) e.smashCooldown -= dt;
+  if (e.state === 'attack' && e.runAtk) {
+    if (e.runAtk === 'sit_smash') updateSitSmash(e, dt); else updateRunAttack(e, dt);
+    return;
+  }
   if (e.state === 'hurt' || e.state === 'knockdown' || e.state === 'dead' || e.state === 'attack' || e.state === 'grabbed' || e.state === 'entering' || e.wallPhase !== 'none') {
-    if (e.state === 'attack' && !e.attackHitDone && e.stateTimer < 0.18) {
+    if (e.state === 'attack' && !e.attackHitDone && e.stateTimer < (e.archetype === 'heavy' ? 0.24 : 0.18)) {
       const dx = S.player.x - e.x;
-      const reach = e.archetype === 'boss' ? 2.1 : (e.weaponType ? 1.82 : 1.55);
+      const STD_ATK = {
+        guard:    { reach: 1.72, dmg: 12, heavy: false },
+        tactical: { reach: 1.68, dmg: 13, heavy: false },
+        heavy:    { reach: 1.86, dmg: 18, heavy: true  },
+        boss:     { reach: 2.15, dmg: 22, heavy: true  },
+        granny:   { reach: 1.75, dmg: 10, heavy: false },
+        pajama:   { reach: 1.56, dmg: 10, heavy: false },
+        brute:    { reach: 1.72, dmg: 16, heavy: true  },
+        janitor:  { reach: 1.95, dmg: 12, heavy: false },
+        delivery: { reach: 1.56, dmg: 11, heavy: false },
+        fatty:    { reach: 1.68, dmg: 17, heavy: true  },
+        police:   { reach: 1.85, dmg: 14, heavy: false }
+      };
+      const cfg = STD_ATK[e.archetype] || STD_ATK.guard;
+      const reach = e.weaponType ? Math.max(cfg.reach, 1.82) : cfg.reach;
       if (dx * e.facing > -0.2 && Math.abs(dx) < reach && Math.abs(S.player.z - e.z) < 0.78 && S.player.y < 1.1) {
-        const baseDmg = e.archetype === 'boss' ? 22 : ((e.archetype === 'heavy' || e.archetype === 'brute') ? 16 : 11);
-        const dealtDmg = e.weaponType ? baseDmg : Math.max(8, baseDmg - 4);
-        S.player.takeDamage(dealtDmg, dx >= 0 ? 1 : -1, e.archetype === 'boss');
+        const dealtDmg = e.weaponType ? cfg.dmg : Math.max(8, cfg.dmg - 2);
+        S.player.takeDamage(dealtDmg, dx >= 0 ? 1 : -1, cfg.heavy, e, cfg.heavy ? 1.25 : 1.0);
         e.attackHitDone = true;
         e.hitExprTimer = 0.45;
-        spawnHitSpark(S.player.x, 1.3, S.player.z, 0.95);
-        S.shakeTime = 0.12; S.shakeMag = 0.14;
+        if (e.archetype === 'heavy' || e.archetype === 'fatty') spawnDustRing(e.x + e.facing * 0.6, e.z);
+        spawnHitSpark(S.player.x, 1.3, S.player.z, cfg.heavy ? 1.15 : 0.95);
+        S.shakeTime = cfg.heavy ? 0.16 : 0.12;
+        S.shakeMag = cfg.heavy ? 0.18 : 0.14;
       }
     }
     return;
@@ -747,21 +1144,63 @@ function updateEnemyAI(e, dt) {
 
   const dx = S.player.x - e.x;
   const dz = S.player.z - e.z;
+  const distXZ = Math.hypot(dx, dz);
   e.facing = dx >= 0 ? 1 : -1;
   const desired = e.archetype === 'boss' ? 1.7 : (e.weaponType ? 1.55 : 1.38);
   e.aiCooldown -= dt;
+
+  // Latch running approach when far away from player; keep running until close or running-attack triggers
+  const runStartDist = e.archetype === 'fatty' ? 4.4 : 3.9;
+  if (Math.abs(dx) > runStartDist || distXZ > runStartDist + 0.6) {
+    if (!e.runApproach) e.runAtkCheckTimer = 0.05;
+    e.runApproach = true;
+  } else if (Math.abs(dx) <= desired + 0.25 && Math.abs(dz) <= 0.55) {
+    e.runApproach = false;
+  }
+
+  // Random running attack (or fatty jump-sit-smash) while sprinting in!
+  if (e.runApproach && e.aiCooldown <= 0 && S.player.state !== 'dead') {
+    e.runAtkCheckTimer -= dt;
+    if (Math.abs(dx) >= 1.7 && Math.abs(dx) <= 4.3 && Math.abs(dz) < 0.9 && e.runAtkCheckTimer <= 0) {
+      e.runAtkCheckTimer = 0.28 + Math.random() * 0.25;
+      if (e.archetype === 'fatty' && e.smashCooldown <= 0 && Math.random() < 0.55) {
+        e.runApproach = false;
+        e.startSitSmash();
+        return;
+      }
+      const runAtkChance = e.archetype === 'boss' ? 0.65 : (e.archetype === 'tactical' || e.archetype === 'delivery' ? 0.55 : 0.48);
+      if (Math.random() < runAtkChance) {
+        e.runApproach = false;
+        e.startRunAttack();
+        e.aiCooldown = 1.15 + Math.random() * 0.55;
+        return;
+      }
+    }
+  }
 
   if (Math.abs(dx) > desired || Math.abs(dz) > 0.45) {
     const tx = S.player.x - e.facing * (desired - 0.15);
     const mx = tx - e.x, mz = S.player.z - e.z;
     const d = Math.hypot(mx, mz) || 1;
-    e.vx = (mx / d) * e.speed;
-    e.vz = (mz / d) * (e.speed * 0.72);
+    if (e.runApproach) {
+      e.isRunning = true;
+      const runMult = e.archetype === 'fatty' ? 1.65 : 1.75;
+      e.vx = (mx / d) * (e.speed * runMult);
+      e.vz = (mz / d) * (e.speed * 1.15);
+    } else {
+      e.vx = (mx / d) * e.speed;
+      e.vz = (mz / d) * (e.speed * 0.72);
+    }
   } else {
     e.vx = 0; e.vz = 0;
+    e.runApproach = false;
     if (e.aiCooldown <= 0 && S.player.state !== 'dead') {
-      e.startAttack();
-      e.aiCooldown = e.archetype === 'tactical' ? 0.85 : (e.archetype === 'boss' ? 0.88 : 1.25);
+      if (e.archetype === 'fatty' && e.smashCooldown <= 0 && Math.random() < 0.50) {
+        e.startSitSmash();
+      } else {
+        e.startAttack();
+        e.aiCooldown = e.archetype === 'tactical' ? 0.85 : (e.archetype === 'boss' ? 0.88 : (e.archetype === 'delivery' ? 0.80 : 1.25));
+      }
     }
   }
 }
@@ -869,18 +1308,23 @@ function updateApartmentIntro(dt, now) {
     WAVES,
     CORRIDOR_WAVES,
     LOBBY_WAVES,
+    STREET_WAVES,
     resetInputs,
     clearWorld,
     resetApartmentEntities,
     spawnDoorDebris,
     enterLobbyScene,
+    enterStreetScene,
     enterOfficeScene,
     startNewGame,
     useContinue,
     hideAllScreens,
     triggerCorridorWave,
     triggerLobbyWave,
+    triggerStreetWave,
     triggerWave,
+    updateStreetCars,
+    explodePoliceCar,
     updateHUD,
     updateComboUI,
     checkPlayerAttacks,

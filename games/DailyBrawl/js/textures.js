@@ -19,7 +19,9 @@ function makeFaceTexture(archetype, expr = 'idle') {
       pajama: '#ecc09d',
       brute: '#e8b38d',
       janitor: '#edb995',
-      delivery: '#f0be99'
+      delivery: '#f0be99',
+      fatty: '#f3c19b',
+      police: '#f1be98'
     };
     const shadowMap = {
       jack: '#cf8e67',
@@ -31,7 +33,9 @@ function makeFaceTexture(archetype, expr = 'idle') {
       pajama: '#c58d6c',
       brute: '#bf805d',
       janitor: '#c68864',
-      delivery: '#ca8a64'
+      delivery: '#ca8a64',
+      fatty: '#cb8d68',
+      police: '#c88a64'
     };
     const skin = skinMap[archetype] || '#f3c19b';
     const shadow = shadowMap[archetype] || '#cf8e67';
@@ -85,6 +89,13 @@ function makeFaceTexture(archetype, expr = 'idle') {
       ctx.fillStyle = 'rgba(225, 110, 115, 0.25)';
       ctx.beginPath(); ctx.ellipse(152, 294, 28, 16, 0, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.ellipse(360, 294, 28, 16, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (archetype === 'fatty') {
+      // Chubby rosy cheeks & double-chin crease
+      ctx.fillStyle = 'rgba(228, 116, 108, 0.26)';
+      ctx.beginPath(); ctx.ellipse(142, 298, 34, 20, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(370, 298, 34, 20, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = shadow; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(192, 434); ctx.quadraticCurveTo(256, 456, 320, 434); ctx.stroke();
     }
 
     // Bruise / scuff marks when hurt or defeated!
@@ -316,7 +327,7 @@ function makeFaceTexture(archetype, expr = 'idle') {
 }
 
 const faceTexCache = {};
-['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery'].forEach((a) => {
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police'].forEach((a) => {
   faceTexCache[a] = {
     idle:     makeFaceTexture(a, 'idle'),
     fight:    makeFaceTexture(a, 'fight'),
@@ -416,6 +427,22 @@ function makeTorsoTexture(archetype) {
       ctx.fillStyle = '#e8f0f6';
       ctx.fillRect(102, 290, 308, 34); ctx.strokeRect(102, 290, 308, 34);
       ctx.fillRect(102, 372, 308, 34); ctx.strokeRect(102, 372, 308, 34);
+    } else if (archetype === 'fatty') {
+      // Oversized striped casual tee (warm cream & bold crimson-orange bands!)
+      ctx.fillStyle = '#fff3dc'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#e55c2e';
+      for (let sy = 44; sy < h; sy += 96) {
+        ctx.fillRect(0, sy, w, 46);
+      }
+      ctx.strokeStyle = '#201816'; ctx.lineWidth = 5;
+      for (let sy = 44; sy < h; sy += 96) {
+        ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.moveTo(0, sy + 46); ctx.lineTo(w, sy + 46); ctx.stroke();
+      }
+      // Crew neck collar & chest pocket
+      ctx.fillStyle = '#f3c19b';
+      ctx.beginPath(); ctx.arc(256, 30, 62, 0, Math.PI); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#d4481e';
+      ctx.fillRect(298, 152, 74, 72); ctx.strokeRect(298, 152, 74, 72);
     } else if (archetype === 'delivery') {
       // Red & navy express courier zip polo with white stripe + brown satchel strap!
       ctx.fillStyle = '#243a62'; ctx.fillRect(0, 0, w, h);
@@ -469,12 +496,13 @@ function makeTorsoTexture(archetype) {
         ctx.fillStyle = '#38485c'; ctx.fillRect(px + 6, 168, 48, 22); ctx.strokeRect(px + 6, 168, 48, 22);
       });
     } else {
-      // Security Guard / Heavy / Boss Crisp Detailed Navy Uniform Shirt
-      const baseCol = archetype === 'boss' ? '#192b52' : '#2f5992';
+      // Security Guard / Heavy / Boss / City Policeman Crisp Detailed Uniform Shirt
+      const isPolice = archetype === 'police';
+      const baseCol = archetype === 'boss' ? '#192b52' : (isPolice ? '#4888c8' : '#2f5992');
       ctx.fillStyle = baseCol;
       ctx.fillRect(0, 0, w, h);
       // Subtle comic torso shading & fabric folds
-      ctx.strokeStyle = '#172844'; ctx.lineWidth = 4.5;
+      ctx.strokeStyle = isPolice ? '#244d7a' : '#172844'; ctx.lineWidth = 4.5;
       [[158, 368, 226, 336], [354, 368, 286, 336], [164, 424, 230, 396], [348, 424, 282, 396]].forEach(([x1, y1, x2, y2]) => {
         ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
       });
@@ -486,28 +514,28 @@ function makeTorsoTexture(archetype) {
       ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.strokeStyle = '#384b68'; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(252, 82); ctx.lineTo(250, 390); ctx.stroke();
-      // Buttoned chest pockets with pointed flaps & gold buttons
+      // Buttoned chest pockets with pointed flaps & buttons
       ctx.strokeStyle = '#121622'; ctx.lineWidth = 5;
       [170, 284].forEach((px) => {
-        ctx.fillStyle = archetype === 'boss' ? '#13203e' : '#26497a';
+        ctx.fillStyle = archetype === 'boss' ? '#13203e' : (isPolice ? '#3974b0' : '#26497a');
         ctx.fillRect(px, 198, 58, 76);
         ctx.strokeRect(px, 198, 58, 76);
         ctx.beginPath(); ctx.moveTo(px, 198); ctx.lineTo(px + 29, 226); ctx.lineTo(px + 58, 198); ctx.stroke();
-        ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(px + 29, 219, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = isPolice ? '#e2eef8' : '#ffd54f'; ctx.beginPath(); ctx.arc(px + 29, 219, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       });
-      // Crisp "SECURITY" patch above left chest pocket
+      // Crisp patch above left chest pocket
       ctx.fillStyle = '#141e30'; ctx.fillRect(278, 150, 76, 28); ctx.strokeRect(278, 150, 76, 28);
-      ctx.fillStyle = '#ffe066'; ctx.font = 'bold 14px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('SECURITY', 316, 169);
-      // Gleaming gold shield badge on right chest
-      ctx.fillStyle = '#ffd54f';
+      ctx.fillStyle = isPolice ? '#80e5ff' : '#ffe066'; ctx.font = 'bold 14px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(isPolice ? 'POLICE' : 'SECURITY', 316, 169);
+      // Gleaming shield badge on right chest
+      ctx.fillStyle = isPolice ? '#dce8f5' : '#ffd54f';
       ctx.beginPath();
       ctx.moveTo(199, 142); ctx.lineTo(218, 154); ctx.lineTo(214, 184); ctx.lineTo(199, 195); ctx.lineTo(184, 184); ctx.lineTo(180, 154);
       ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#fff59d'; ctx.beginPath(); ctx.arc(199, 167, 7, 0, Math.PI * 2); ctx.fill();
-      // Back "SECURITY" print
-      ctx.fillStyle = '#ffe066'; ctx.font = 'bold 28px "Chakra Petch", sans-serif';
-      ctx.fillText('SECURITY', 32, 195); ctx.fillText('SECURITY', 480, 195);
+      ctx.fillStyle = isPolice ? '#ffffff' : '#fff59d'; ctx.beginPath(); ctx.arc(199, 167, 7, 0, Math.PI * 2); ctx.fill();
+      // Back print
+      ctx.fillStyle = isPolice ? '#ffffff' : '#ffe066'; ctx.font = 'bold 28px "Chakra Petch", sans-serif';
+      ctx.fillText(isPolice ? 'POLICE' : 'SECURITY', 32, 195); ctx.fillText(isPolice ? 'POLICE' : 'SECURITY', 480, 195);
     }
   });
 }
@@ -536,20 +564,20 @@ function makeSleeveTexture(archetype) {
   return makeCanvasTex(256, 256, (ctx, w, h) => {
     const col = archetype === 'jack'
       ? '#f5f7fb'
-      : (archetype === 'granny' ? '#c9ae8c' : (archetype === 'pajama' ? '#c8af8c' : (archetype === 'brute' ? '#e8b38d' : (archetype === 'janitor' ? '#3d6ea8' : (archetype === 'delivery' ? '#d82c2c' : (archetype === 'tactical' ? '#24344c' : (archetype === 'boss' ? '#192b52' : '#2f5992')))))));
+      : (archetype === 'granny' ? '#c9ae8c' : (archetype === 'pajama' ? '#c8af8c' : (archetype === 'brute' ? '#e8b38d' : (archetype === 'fatty' ? '#e55c2e' : (archetype === 'janitor' ? '#3d6ea8' : (archetype === 'delivery' ? '#d82c2c' : (archetype === 'tactical' ? '#24344c' : (archetype === 'boss' ? '#192b52' : (archetype === 'police' ? '#4888c8' : '#2f5992')))))))));
     ctx.fillStyle = col; ctx.fillRect(0, 0, w, h);
     // Inked cloth crease lines around sleeve
     ctx.strokeStyle = archetype === 'jack' ? '#6d7e96' : (archetype === 'brute' ? '#b87e58' : '#141d2e'); ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(20, 180); ctx.lineTo(110, 164); ctx.moveTo(140, 166); ctx.lineTo(235, 182); ctx.stroke();
-    // Gold-trimmed Security Shoulder Emblem Patch on Guard/Heavy/Boss sleeves!
-    if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss') {
+    // Gold/silver-trimmed Shoulder Emblem Patch on Guard/Heavy/Boss/Police sleeves!
+    if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police') {
       [64, 192].forEach((cx) => {
         ctx.fillStyle = '#182338';
         ctx.beginPath();
         ctx.moveTo(cx, 62); ctx.lineTo(cx + 28, 76); ctx.lineTo(cx + 22, 128); ctx.lineTo(cx, 142); ctx.lineTo(cx - 22, 128); ctx.lineTo(cx - 28, 76);
         ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 6; ctx.stroke();
-        ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(cx, 98, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = archetype === 'police' ? '#dce8f5' : '#ffd54f'; ctx.lineWidth = 6; ctx.stroke();
+        ctx.fillStyle = archetype === 'police' ? '#80e5ff' : '#ffd54f'; ctx.beginPath(); ctx.arc(cx, 98, 9, 0, Math.PI * 2); ctx.fill();
       });
     }
   });
@@ -568,9 +596,11 @@ const pantsCols = {
   pajama: ['#8fb8df', '#f4f8fc'],
   brute: ['#828b96', '#4a525c'],
   janitor: ['#485462', '#262e38'],
-  delivery: ['#22385c', '#121e34']
+  delivery: ['#22385c', '#121e34'],
+  fatty: ['#3c6296', '#213a5e'],
+  police: ['#1c2b44', '#0e1626']
 };
-['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery'].forEach((a) => {
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery', 'fatty', 'police'].forEach((a) => {
   torsoTexCache[a] = makeTorsoTexture(a);
   pantsTexCache[a] = makePantsTexture(pantsCols[a][0], pantsCols[a][1]);
   sleeveTexCache[a] = makeSleeveTexture(a);
@@ -615,7 +645,7 @@ function drawPortrait(canvasId, type, expr = 'idle') {
   ctx.lineWidth = 4;
   const shirtCol = type === 'jack'
     ? '#f5f8fc'
-    : (type === 'granny' ? '#c9ae8c' : (type === 'pajama' ? '#c8af8c' : (type === 'brute' ? '#e8b38d' : (type === 'janitor' ? '#d9ef32' : (type === 'delivery' ? '#d82c2c' : (type === 'tactical' ? '#d4f034' : (type === 'boss' ? '#1c2f57' : '#315991')))))));
+    : (type === 'granny' ? '#c9ae8c' : (type === 'pajama' ? '#c8af8c' : (type === 'brute' ? '#e8b38d' : (type === 'fatty' ? '#e55c2e' : (type === 'janitor' ? '#d9ef32' : (type === 'delivery' ? '#d82c2c' : (type === 'tactical' ? '#d4f034' : (type === 'boss' ? '#1c2f57' : (type === 'police' ? '#4888c8' : '#315991')))))))));
   ctx.fillStyle = shirtCol;
   ctx.beginPath();
   ctx.moveTo(6, h); ctx.quadraticCurveTo(14, 94, 42, 88); ctx.lineTo(86, 88); ctx.quadraticCurveTo(114, 94, 122, h);
@@ -627,6 +657,9 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.beginPath(); ctx.moveTo(42, 88); ctx.lineTo(64, 110); ctx.lineTo(86, 88); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#e52b2b';
     ctx.beginPath(); ctx.moveTo(57, 102); ctx.lineTo(71, 102); ctx.lineTo(74, h); ctx.lineTo(54, h); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'fatty') {
+    ctx.fillStyle = '#fff3dc';
+    ctx.fillRect(36, 98, 56, 14); ctx.strokeRect(36, 98, 56, 14);
   } else if (type === 'brute') {
     ctx.fillStyle = '#f4f6f9';
     ctx.beginPath(); ctx.moveTo(30, 88); ctx.lineTo(44, 88); ctx.quadraticCurveTo(64, 114, 84, 88); ctx.lineTo(98, 88); ctx.lineTo(98, h); ctx.lineTo(30, h); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -654,7 +687,10 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.moveTo(30, 42); ctx.lineTo(24, 20); ctx.lineTo(44, 24); ctx.lineTo(56, 8); ctx.lineTo(68, 22);
     ctx.lineTo(86, 10); ctx.lineTo(98, 24); ctx.lineTo(100, 42); ctx.quadraticCurveTo(64, 30, 30, 42);
     ctx.closePath(); ctx.fill(); ctx.stroke();
-  } else if (type === 'brute') {
+  } else if (type === 'fatty') {
+    ctx.fillStyle = '#fff3dc';
+    ctx.fillRect(36, 98, 56, 14); ctx.strokeRect(36, 98, 56, 14);
+  } else if (type === 'brute' || type === 'fatty') {
     // Short dark receding hairline
     ctx.fillStyle = '#3c2618';
     ctx.beginPath();
@@ -846,7 +882,10 @@ function drawPortrait(canvasId, type, expr = 'idle') {
     ctx.moveTo(30, 42); ctx.lineTo(24, 20); ctx.lineTo(44, 24); ctx.lineTo(56, 8); ctx.lineTo(68, 22);
     ctx.lineTo(86, 10); ctx.lineTo(98, 24); ctx.lineTo(100, 42); ctx.quadraticCurveTo(64, 30, 30, 42);
     ctx.closePath(); ctx.fill(); ctx.stroke();
-  } else if (type === 'brute') {
+  } else if (type === 'fatty') {
+    ctx.fillStyle = '#fff3dc';
+    ctx.fillRect(36, 98, 56, 14); ctx.strokeRect(36, 98, 56, 14);
+  } else if (type === 'brute' || type === 'fatty') {
     // Short dark receding hairline
     ctx.fillStyle = '#3c2618';
     ctx.beginPath();

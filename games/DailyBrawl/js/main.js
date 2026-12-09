@@ -5,14 +5,16 @@
   'use strict';
   const S = DB.state;
   const {
-    WAVES, CORRIDOR_WAVES, LOBBY_WAVES, keys, analogStick, sfx,
+    WAVES, CORRIDOR_WAVES, LOBBY_WAVES, STREET_WAVES, keys, analogStick, sfx,
     camera, dirLight, skyPlane, skylineGroup, entitiesGroup, comicTextGroup,
     ambientPapers, props, pickups, projectiles, vfxList,
     punchingBagPivot, punchingBagState, sleepingDogGroup, exitDoor,
     divFrontWallData, elevatorDoorL, elevatorDoorR, corridorDoors, officeDoors,
     lobbyElevDoorL, lobbyElevDoorR, lobbyRevolvingDoor,
-    resetInputs, clearWorld, enterLobbyScene, enterOfficeScene, startNewGame,
-    triggerCorridorWave, triggerLobbyWave, triggerWave,
+    streetVendors, stationDoorL, stationDoorR,
+    resetInputs, clearWorld, enterLobbyScene, enterStreetScene, enterOfficeScene, startNewGame,
+    triggerCorridorWave, triggerLobbyWave, triggerStreetWave, triggerWave,
+    updateStreetCars, explodePoliceCar,
     updateHUD, updateComboUI, checkPlayerAttacks, updateEnemyAI, updateApartmentIntro,
     spawnPickup, spawnHitSpark, spawnFlyingPapers, spawnComicPopup, clearComicTexts,
     drawPortrait, drawMiniLifeIcon, renderFrame, togglePause,
@@ -116,6 +118,22 @@ function gameLoop(now) {
       lobbyElevDoorL.position.x = -0.42 - S.lobbyElevDoorProgress * 0.78;
       lobbyElevDoorR.position.x = 0.42 + S.lobbyElevDoorProgress * 0.78;
     }
+  } else if (S.currentScene === 'street') {
+    if (streetVendors) {
+      for (let i = 0; i < streetVendors.length; i++) {
+        const v = streetVendors[i];
+        const tt = now * 0.004 + v.phase;
+        v.group.position.y = v.baseY + Math.abs(Math.sin(tt)) * 0.03;
+        v.armR.rotation.x = -0.65 + Math.sin(tt * 2.2) * 0.25;
+      }
+    }
+    const targetOpen = S.streetExitOpened ? 1 : 0;
+    if (stationDoorL && stationDoorR) {
+      const targetLX = 55.2 - 0.88 - targetOpen * 1.15;
+      const targetRX = 55.2 + 0.88 + targetOpen * 1.15;
+      stationDoorL.position.x += (targetLX - stationDoorL.position.x) * Math.min(1, dt * 6);
+      stationDoorR.position.x += (targetRX - stationDoorR.position.x) * Math.min(1, dt * 6);
+    }
   }
 
   if (S.introPhase !== 'none') {
@@ -145,6 +163,16 @@ function gameLoop(now) {
     S.player.update(dt);
     S.lobbyExitTimer -= dt;
     if (S.lobbyExitTimer <= 0) {
+      enterStreetScene();
+    }
+  } else if (S.streetExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = (55.2 - S.player.x) * 3.8;
+    S.player.vz = (-2.6 - S.player.z) * 3.8;
+    S.player.update(dt);
+    S.streetExitTimer -= dt;
+    if (S.streetExitTimer <= 0) {
       enterOfficeScene();
     }
   } else {
@@ -183,7 +211,10 @@ function gameLoop(now) {
         iz = analogStick.y;
       }
       const moveMag = Math.hypot(ix, iz);
-      const wantRun = (keys.run || S.touchRunActive) && moveMag > 0.12;
+      // Running is latched: once started it continues until the player stops moving (idle) or gets hit
+      if ((keys.run || S.touchRunActive) && moveMag > 0.12) S.player.runLatched = true;
+      if (moveMag <= 0.12) S.player.runLatched = false;
+      const wantRun = S.player.runLatched && moveMag > 0.12;
       S.player.isRunning = wantRun;
       const speedMult = wantRun ? 1.58 : 1.0;
       S.player.vx = ix * S.player.speed * speedMult;
@@ -220,6 +251,7 @@ function gameLoop(now) {
       }
     } else {
       S.player.isRunning = false;
+      if (S.player.state === 'hurt' || S.player.state === 'knockdown' || S.player.state === 'dead' || S.player.state === 'grab' || S.player.state === 'throw') S.player.runLatched = false;
       if (S.player.state === 'attack') {
         if (S.player.isJumpKick || S.player.isRunKick) {
           S.player.vx *= Math.pow(S.player.isRunKick ? 0.55 : 0.82, dt);
@@ -379,6 +411,41 @@ function gameLoop(now) {
       sfx.goChime();
       document.getElementById('go-indicator').classList.remove('active');
     }
+  } else if (S.currentScene === 'street') {
+    updateStreetCars(dt);
+    const carDriving = S.streetCars && S.streetCars.some((c) => c.phase === 'driving');
+    if (!S.streetWaveActive && S.streetWave < STREET_WAVES.length && S.player.x >= STREET_WAVES[S.streetWave].triggerX) {
+      triggerStreetWave(S.streetWave);
+    } else if (S.streetWaveActive && S.enemies.length === 0 && !carDriving) {
+      S.streetWaveActive = false;
+      S.streetWave++;
+      if (S.streetWave >= STREET_WAVES.length) {
+        S.streetExitOpened = true;
+        S.camLockMaxX = 53.5;
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'BOARD TRAIN!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('STATION!', 55.2, 2.7, -1.2, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = STREET_WAVES[S.streetWave].lockX;
+        document.getElementById('objective-text').textContent = 'GO RIGHT!';
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+        updateHUD();
+      }
+    }
+
+    if (S.streetExitOpened && !S.streetExitEntering && S.player.x >= 53.0 && S.player.x <= 57.5 && S.player.z <= -0.85) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.streetExitEntering = true;
+      S.streetExitTimer = 0.85;
+      resetInputs();
+      S.player.state = 'idle';
+      S.player.vx = 0; S.player.vz = 0;
+      sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
   } else if (!S.waveActive && S.currentWave < WAVES.length && S.player.x >= WAVES[S.currentWave].triggerX) {
     triggerWave(S.currentWave);
   } else if (S.waveActive && S.enemies.length === 0) {
@@ -416,6 +483,19 @@ function gameLoop(now) {
         spawnFlyingPapers(e.x, 1.0, e.z, 5);
         S.score += 400; S.hitstopTimer = 0.065; S.shakeTime = 0.16; S.shakeMag = 0.18;
         hit = true; break;
+      }
+    }
+    if (!hit && S.currentScene === 'street' && S.streetCars) {
+      for (const car of S.streetCars) {
+        if (car.phase !== 'parked') continue;
+        if (Math.abs(car.x - pr.x) < 1.75 && Math.abs(car.z - pr.z) < 1.15) {
+          car.hp -= 38; car.shakeTimer = 0.2;
+          spawnHitSpark(pr.x, 1.0, car.z, 1.3);
+          spawnComicPopup('CLANG!', car.x, 2.0, car.z, 'smash');
+          sfx.hitHeavy();
+          if (car.hp <= 0) explodePoliceCar(car);
+          hit = true; break;
+        }
       }
     }
     if (hit || pr.life <= 0) { entitiesGroup.remove(pr.mesh); projectiles.splice(i, 1); }
@@ -492,6 +572,12 @@ function gameLoop(now) {
     } else if (v.type === 'arc') {
       v.mesh.scale.setScalar(1 + (1 - pct) * 0.65);
       if (v.mesh.material.transparent) v.mesh.material.opacity = pct;
+    } else if (v.type === 'fireball') {
+      v.mesh.position.x += v.vx * dt;
+      v.mesh.position.y += v.vy * dt;
+      v.mesh.position.z += v.vz * dt;
+      v.mesh.scale.setScalar(1 + (1 - pct) * 1.45);
+      v.mesh.material.opacity = pct;
     } else if (v.type === 'paper') {
       v.vy -= 6.5 * dt;
       v.mesh.position.x += v.vx * dt;

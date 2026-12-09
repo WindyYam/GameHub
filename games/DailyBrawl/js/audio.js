@@ -43,6 +43,7 @@ class ArcadeAudio {
   // Which track plays for the current stage
   currentTrack() {
     if (S.currentScene === 'office') return (S.currentWave >= 3 && S.waveActive) ? 'boss' : 'office';
+    if (S.currentScene === 'street') return 'street';
     if (S.currentScene === 'lobby') return 'lobby';
     return 'apartment';
   }
@@ -120,6 +121,21 @@ class ArcadeAudio {
            17, N, 16, N, 14, N, 12, N, 14, N, N, N, N, N, N, N]
         ],
         leadType: 'sine', leadVol: 0.09, padType: 'triangle', padVol: 0.035, chompType: 'sine'
+      },
+      // City Street arcade funk-rock: upbeat strutting bass & bright brassy lead
+      street: {
+        bpm: 116, swing: 0.06, root: 55,
+        chords: [[0, 3, 7, 10], [-2, 2, 5, 9], [-4, 0, 3, 7], [-5, -1, 2, 7]], // Gm7 F6 Eb^7 D7sus
+        chordRoots: [0, -2, -4, -5],
+        bass: [0, N, 0, 12, N, 7, 10, N, 0, N, 7, N, 12, 10, 7, N],
+        kick: '1..0..1...1.0.1.', snare: '....1.......1...', hat: '1.1.1.1.1.1.1.1.', openhat: '..1.......1...1.',
+        lead: [
+          [19, N, 22, N, 24, 22, 19, N, 17, N, 19, N, 14, N, N, N,
+           19, N, 22, N, 26, N, 24, N, 22, N, 19, N, 17, N, N, N,
+           24, N, 24, 22, 19, N, 22, N, 17, N, 19, N, 15, N, 14, N,
+           12, N, 14, N, 15, N, 17, N, 19, N, N, N, N, N, N, N]
+        ],
+        leadType: 'triangle', leadVol: 0.075, padType: 'triangle', padVol: 0.038, chompType: 'sawtooth'
       },
       // Corporate crunch: driving minor 8ths, punchy synth stabs
       office: {
@@ -263,6 +279,16 @@ class ArcadeAudio {
   elevatorDing() {
     this.playTone(988, 988, 0.18, 'triangle', 0.16, 0);
     this.playTone(1318, 1318, 0.34, 'sine', 0.18, 0.12);
+  }
+  siren() {
+    this.playTone(680, 960, 0.14, 'triangle', 0.11, 0);
+    this.playTone(960, 620, 0.16, 'triangle', 0.11, 0.14);
+  }
+  explosion() {
+    this.playNoise(0.55, 340, 0.55, 'lowpass');
+    this.playNoise(0.32, 900, 0.35, 'bandpass');
+    this.playTone(140, 28, 0.45, 'sawtooth', 0.32, 0);
+    this.playTone(95, 24, 0.52, 'sine', 0.34, 0.02);
   }
   victory()   { [523, 659, 784, 1046, 784, 1046].forEach((n, i) => this.playTone(n, n * 1.01, i === 5 ? 0.38 : 0.11, 'square', 0.15, i * 0.13)); }
 }

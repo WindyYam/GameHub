@@ -31,6 +31,12 @@
     lobbyExitOpened: false,
     lobbyExitEntering: false,
     lobbyExitTimer: 0,
+    streetWave: 0,
+    streetWaveActive: false,
+    streetExitOpened: false,
+    streetExitEntering: false,
+    streetExitTimer: 0,
+    streetCars: [],
     player: null,
     enemies: [],
     currentWave: 0,
@@ -391,6 +397,9 @@
   const lobbyEnvGroup = new THREE.Group();
   lobbyEnvGroup.visible = false;
   envGroup.add(lobbyEnvGroup);
+  const streetEnvGroup = new THREE.Group();
+  streetEnvGroup.visible = false;
+  envGroup.add(streetEnvGroup);
 
   Object.assign(DB, {
     LANE_MIN_Z,
@@ -409,6 +418,7 @@
     officeEnvGroup,
     apartmentEnvGroup,
     lobbyEnvGroup,
+    streetEnvGroup,
     entitiesGroup,
     tryLockNativeLandscape,
     createStylizedMat,

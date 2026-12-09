@@ -121,6 +121,18 @@ function buildWeaponMesh(type) {
     );
     cup.position.y = 0.56; addHullOutline(cup, true);
     g.add(stick, cup);
+  } else if (type === 'policerod') {
+    // Classic side-handle police tonfa / nightstick rod!
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.78, 10), mDark);
+    shaft.position.y = 0.25; addHullOutline(shaft, true);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.16, 10), createStylizedMat(0x161a22));
+    grip.position.y = -0.02; addHullOutline(grip, true);
+    const sideHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.17, 8), mDark);
+    sideHandle.rotation.z = Math.PI / 2;
+    sideHandle.position.set(0.08, 0.08, 0); addHullOutline(sideHandle, true);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.07, 10), createStylizedMat(0xcfd8e3, { specStrength: 0.6 }));
+    tip.position.y = 0.62; addHullOutline(tip, true);
+    g.add(shaft, grip, sideHandle, tip);
   } else {
     const isShock = type === 'shockbaton';
     const shaftMat = isShock
@@ -193,6 +205,120 @@ function buildFoodMesh() {
   cupLid.position.set(0.24, 0.08, -0.02);
 
   g.add(box, lid, donut, cup, sleeve, cupLid);
+  return g;
+}
+
+// Street Hotdog "FOOD" Takeout Box Pickup (matching the comic street screenshot!)
+function buildHotdogMesh() {
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(
+    new THREE.BoxGeometry(0.72, 0.22, 0.48),
+    [
+      createStylizedMat(0xfaf0dc), createStylizedMat(0xfaf0dc),
+      createStylizedMat(0xe8d4b4), createStylizedMat(0xe0caa6),
+      createStylizedMat(0xffffff, { map: foodBoxTex }), createStylizedMat(0xfaf0dc)
+    ]
+  );
+  addComicEdges(box, 20);
+  const lid = makeEnvBox(0.72, 0.04, 0.44, 0xfaf0dc);
+  lid.position.set(0, 0.26, -0.32); lid.rotation.x = -0.92;
+  const bun = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.13, 0.24), createStylizedMat(0xe6a856, { shadowTint: 0x9c6424 }));
+  bun.position.set(0, 0.14, 0.02); addHullOutline(bun, true);
+  const sausage = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.56, 10), createStylizedMat(0xc6462e, { shadowTint: 0x761e12, specStrength: 0.35 }));
+  sausage.rotation.z = Math.PI / 2; sausage.position.set(0, 0.20, 0.02); addHullOutline(sausage, true);
+  const mustard = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.025, 0.045), createStylizedMat(0xffd54f));
+  mustard.position.set(0, 0.26, 0.02);
+  g.add(box, lid, bun, sausage, mustard);
+  return g;
+}
+
+// Stylized 3D Comic Police Patrol Cruiser (destructible with explosion!)
+const policeDoorTex = makeCanvasTex(256, 128, (ctx, w, h) => {
+  ctx.fillStyle = '#f5f8fc'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#141c2c'; ctx.fillRect(0, 0, w, 14); ctx.fillRect(0, h - 16, w, 16);
+  ctx.fillStyle = '#182c4e';
+  ctx.font = 'bold 42px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('POLICE', w * 0.52, 62);
+  // Gold star shield
+  ctx.fillStyle = '#ffd54f'; ctx.strokeStyle = '#141822'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(46, 56, 20, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#1c3b70'; ctx.fillRect(14, 82, w - 28, 12);
+});
+
+function buildPoliceCarMesh() {
+  const g = new THREE.Group();
+  const shadow = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
+  shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02;
+  shadow.scale.set(2.4, 1.45, 1);
+  g.add(shadow);
+
+  const mBlack = createStylizedMat(0x1b2333, { shadowTint: 0x0b1018, specStrength: 0.36 });
+  const mWhite = createStylizedMat(0xf4f7fc, { shadowTint: 0x9aa8bc, specStrength: 0.28 });
+  const mDoor  = createStylizedMat(0xffffff, { map: policeDoorTex, shadowTint: 0x8ea0b8, specStrength: 0.28 });
+  const mGlass = createStylizedMat(0x6eb6e8, { shadowTint: 0x2b5a84, specStrength: 0.65 });
+  const mBumper = createStylizedMat(0x9fb0c2, { specStrength: 0.55 });
+  const mTire = createStylizedMat(0x14171e, { shadowTint: 0x080a0e, specStrength: 0.2 });
+
+  // Lower chassis (black hood & trunk, white center doors)
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.52, 1.48), mBlack);
+  hood.position.set(-1.05, 0.50, 0); hood.castShadow = true; addComicEdges(hood, 20);
+  const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.54, 1.48), mBlack);
+  trunk.position.set(1.12, 0.51, 0); trunk.castShadow = true; addComicEdges(trunk, 20);
+  const midBody = new THREE.Mesh(
+    new THREE.BoxGeometry(1.30, 0.54, 1.50),
+    [mBlack, mBlack, mWhite, mBlack, mDoor, mDoor]
+  );
+  midBody.position.set(0.06, 0.51, 0); midBody.castShadow = true; addComicEdges(midBody, 20);
+
+  // Upper cabin & windshield/windows
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(1.42, 0.44, 1.32),
+    [mGlass, mGlass, mWhite, mWhite, mGlass, mGlass]
+  );
+  cabin.position.set(0.08, 0.98, 0); cabin.castShadow = true; addComicEdges(cabin, 20);
+
+  // Bumpers, grille & headlights (facing -X by default; rotate Y=PI if driving +X)
+  const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.56), mBumper);
+  frontBumper.position.set(-1.62, 0.30, 0); addComicEdges(frontBumper, 20);
+  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.56), mBumper);
+  rearBumper.position.set(1.58, 0.30, 0); addComicEdges(rearBumper, 20);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.84), mBumper);
+  grille.position.set(-1.60, 0.52, 0); addComicEdges(grille, 20);
+
+  [-0.50, 0.50].forEach((hz) => {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.22), new THREE.MeshBasicMaterial({ color: 0xfff59d }));
+    hl.position.set(-1.61, 0.56, hz);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.22), new THREE.MeshBasicMaterial({ color: 0xff3d3d }));
+    tl.position.set(1.57, 0.58, hz);
+    g.add(hl, tl);
+  });
+
+  // Roof red & blue flashing siren lightbar
+  const barBase = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.96), mBlack);
+  barBase.position.set(0.08, 1.23, 0); addComicEdges(barBase, 20);
+  const lightR = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.12, 0.38), new THREE.MeshBasicMaterial({ color: 0xff2222 }));
+  lightR.position.set(0.08, 1.30, -0.24);
+  const lightB = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.12, 0.38), new THREE.MeshBasicMaterial({ color: 0x2299ff }));
+  lightB.position.set(0.08, 1.30, 0.24);
+
+  // 4 Wheels
+  const wheels = [];
+  [[-1.02, -0.74], [-1.02, 0.74], [1.02, -0.74], [1.02, 0.74]].forEach(([wx, wz]) => {
+    const wg = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.30, 0.18, 16), mTire);
+    tire.rotation.x = Math.PI / 2; addHullOutline(tire, true);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.20, 12), mBumper);
+    rim.rotation.x = Math.PI / 2;
+    wg.add(tire, rim);
+    wg.position.set(wx, 0.30, wz);
+    wheels.push(wg);
+    g.add(wg);
+  });
+
+  g.add(hood, trunk, midBody, cabin, frontBumper, rearBumper, grille, barBase, lightR, lightB);
+  g.userData.wheels = wheels;
+  g.userData.lightR = lightR;
+  g.userData.lightB = lightB;
   return g;
 }
 
@@ -361,11 +487,46 @@ function spawnProp(type, x, z) {
     const tape1 = makeEnvBox(0.76, 0.04, 0.10, 0xeee2c4); tape1.position.y = 0.48;
     const b2 = makeEnvBox(0.52, 0.36, 0.44, 0xd4a874, { shadowTint: 0x8e683c }); b2.position.set(0.05, 0.66, -0.04); b2.rotation.y = 0.18;
     g.add(b1, tape1, b2);
+  } else if (type === 'crate') {
+    const c1 = makeEnvBox(0.76, 0.54, 0.62, 0xc89a64, { shadowTint: 0x825e36 }); c1.position.y = 0.27;
+    const t1 = makeEnvBox(0.78, 0.04, 0.12, 0xeee2c4); t1.position.y = 0.54;
+    const c2 = makeEnvBox(0.54, 0.40, 0.46, 0xd4a874, { shadowTint: 0x8e683c }); c2.position.set(-0.04, 0.74, 0.04); c2.rotation.y = -0.16;
+    g.add(c1, t1, c2);
+  } else if (type === 'trashbin') {
+    const body = makeLathePart([
+      [0.25, 0.0], [0.30, 0.80], [0.32, 0.86], [0.27, 0.86]
+    ], 12, createStylizedMat(0x708090, { shadowTint: 0x384452, specStrength: 0.42 }), true);
+    const lid = makeLathePart([
+      [0.32, 0.84], [0.32, 0.92], [0.10, 0.98]
+    ], 12, createStylizedMat(0x526272, { specStrength: 0.45 }), true);
+    g.add(body, lid);
+  } else if (type === 'marketbox') {
+    const wood = makeEnvBox(0.86, 0.44, 0.58, 0xb87e46, { shadowTint: 0x6e441e }); wood.position.y = 0.22;
+    const rim = makeEnvBox(0.90, 0.08, 0.62, 0x9c6632); rim.position.y = 0.44;
+    for (let i = 0; i < 4; i++) {
+      const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), createStylizedMat(i % 2 === 0 ? 0xe53935 : 0xff9800));
+      fruit.position.set(-0.26 + i * 0.17, 0.52, (i % 2 === 0 ? 0.08 : -0.08));
+      addHullOutline(fruit, true);
+      g.add(fruit);
+    }
+    g.add(wood, rim);
   } else if (type === 'mopbucket') {
     const tub = makeLathePart([[0.24, 0.0], [0.32, 0.46], [0.34, 0.52], [0.28, 0.52]], 12, createStylizedMat(0xf5c828, { shadowTint: 0xa68010 }), true);
     const wringer = makeEnvBox(0.24, 0.26, 0.24, 0xd4a418); wringer.position.set(0.12, 0.60, 0);
     const handle = makeEnvBox(0.05, 0.42, 0.05, 0x455668); handle.position.set(0.22, 0.78, 0.08);
     g.add(tub, wringer, handle);
+  } else if (type === 'policerod') {
+    // Classic side-handle police tonfa / nightstick rod!
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.78, 10), mDark);
+    shaft.position.y = 0.25; addHullOutline(shaft, true);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.16, 10), createStylizedMat(0x161a22));
+    grip.position.y = -0.02; addHullOutline(grip, true);
+    const sideHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.17, 8), mDark);
+    sideHandle.rotation.z = Math.PI / 2;
+    sideHandle.position.set(0.08, 0.08, 0); addHullOutline(sideHandle, true);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.07, 10), createStylizedMat(0xcfd8e3, { specStrength: 0.6 }));
+    tip.position.y = 0.62; addHullOutline(tip, true);
+    g.add(shaft, grip, sideHandle, tip);
   } else {
     // Ultra-Detailed Metal Filing Cabinet with brushed steel drawers, labels, dark cavity & spilling folders!
     const cab = makeEnvBox(0.80, 1.34, 0.72, 0x8998a8, { shadowTint: 0x4b5c6e, specStrength: 0.28, envAO: 0.82 });
@@ -399,15 +560,17 @@ function spawnProp(type, x, z) {
   g.position.set(x, 0, z);
   entitiesGroup.add(g);
   const dropPool = type === 'cooler' ? 'food'
-    : (type === 'plant' || type === 'parcel' ? 'food'
+    : (type === 'plant' || type === 'parcel' || type === 'crate' || type === 'marketbox' ? (Math.random() < 0.5 ? 'hotdog' : 'food')
+    : (type === 'trashbin' ? (Math.random() < 0.5 ? 'hotdog' : 'policerod')
     : (type === 'mopbucket' ? 'mop'
-    : (type === 'bin' ? 'plunger' : 'stapler')));
+    : (type === 'bin' ? 'plunger' : 'stapler'))));
   props.push({ type, x, z, hp: 35, group: g, shakeTimer: 0, drop: dropPool });
 }
 
 function spawnPickup(type, x, z, dropPhys = null) {
-  const mesh = type === 'food' ? buildFoodMesh() : buildWeaponMesh(type);
-  const category = type === 'food' ? 'food' : (type === 'stapler' ? 'throwable' : 'weapon');
+  const isFood = type === 'food' || type === 'hotdog';
+  const mesh = type === 'hotdog' ? buildHotdogMesh() : (type === 'food' ? buildFoodMesh() : buildWeaponMesh(type));
+  const category = isFood ? 'food' : (type === 'stapler' ? 'throwable' : 'weapon');
   if (type === 'ebike') {
     mesh.rotation.y = Math.PI * 0.42;
     mesh.position.set(0, 0.04, 0);
@@ -574,6 +737,50 @@ function spawnCeilingDust(x, y, z, count = 10) {
   }
 }
 
+function spawnExplosion(x, y, z) {
+  // Expanding bright comic fireballs + smoke clouds + car metal debris!
+  const cols = [0xfff59d, 0xffab00, 0xff5722, 0x383e48];
+  for (let i = 0; i < 12; i++) {
+    const isSmoke = i >= 8;
+    const rad = isSmoke ? (0.45 + Math.random() * 0.25) : (0.35 + Math.random() * 0.30);
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(rad, 10, 8),
+      new THREE.MeshBasicMaterial({ color: cols[i % cols.length], transparent: true, opacity: 0.95 })
+    );
+    ball.position.set(x + (Math.random() - 0.5) * 1.6, y + Math.random() * 0.8, z + (Math.random() - 0.5) * 0.9);
+    entitiesGroup.add(ball);
+    vfxList.push({
+      type: 'fireball', mesh: ball,
+      vx: (Math.random() - 0.5) * 3.4, vy: 1.2 + Math.random() * 3.2, vz: (Math.random() - 0.5) * 2.2,
+      life: isSmoke ? 0.85 : 0.45, maxLife: isSmoke ? 0.85 : 0.45
+    });
+  }
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 1.15, 22),
+    new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2; ring.position.set(x, 0.06, z);
+  entitiesGroup.add(ring);
+  vfxList.push({ type: 'arc', mesh: ring, life: 0.35, maxLife: 0.35 });
+
+  const partCols = [0x1b2333, 0xf4f7fc, 0x9fb0c2, 0xff3d3d, 0x2299ff];
+  for (let i = 0; i < 14; i++) {
+    const part = makeEnvBox(0.24 + Math.random() * 0.26, 0.14 + Math.random() * 0.16, 0.18, partCols[i % partCols.length]);
+    part.position.set(x + (Math.random() - 0.5) * 1.8, y + 0.4 + Math.random() * 0.6, z + (Math.random() - 0.5) * 0.8);
+    entitiesGroup.add(part);
+    vfxList.push({
+      type: 'debris', mesh: part,
+      vx: (Math.random() - 0.5) * 10.5, vy: 4.5 + Math.random() * 6.5, vz: (Math.random() - 0.5) * 5.2,
+      rx: (Math.random() - 0.5) * 16, ry: (Math.random() - 0.5) * 16, rz: (Math.random() - 0.5) * 16,
+      life: 1.1 + Math.random() * 0.4, maxLife: 1.5
+    });
+  }
+  DB.sfx.explosion();
+  S.shakeTime = 0.38;
+  S.shakeMag = 0.34;
+  spawnComicPopup('KABOOM!', x, y + 2.0, z, 'smash');
+}
+
 // Crisp Canvas2D Comic Sound Text Plane (drawn in Pass 2 BEHIND all characters so it NEVER blocks gameplay!)
 function makeComicTextTex(text, cls = '') {
   const isHeal = cls === 'heal';
@@ -716,6 +923,8 @@ function renderFrame() {
     buildWeaponMesh,
     buildElectricBikeMesh,
     buildFoodMesh,
+    buildHotdogMesh,
+    buildPoliceCarMesh,
     spawnProp,
     spawnPickup,
     spawnHitSpark,
@@ -724,6 +933,7 @@ function renderFrame() {
     spawnFlyingPapers,
     spawnGlassShards,
     spawnCeilingDust,
+    spawnExplosion,
     makeComicTextTex,
     clearComicTexts,
     spawnComicPopup,

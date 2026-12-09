@@ -312,13 +312,15 @@ class SculptedFighterRig {
       pajama:   { skin: 0xeec09d, skinShad: 0xcf9474, shirt: 0xffffff, pants: 0xffffff, shoe: 0x45709c, hair: 0x5c402c, rim: 0xffe8c2 },
       brute:    { skin: 0xe8b38d, skinShad: 0xc68b67, shirt: 0xffffff, pants: 0xffffff, shoe: 0xe6edf4, hair: 0x3a2417, rim: 0xffcfa8 },
       janitor:  { skin: 0xedb995, skinShad: 0xc68864, shirt: 0xffffff, pants: 0xffffff, shoe: 0x382820, hair: 0x4f3524, rim: 0xeeff8a },
-      delivery: { skin: 0xf0be99, skinShad: 0xca8a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0xc62828, hair: 0xd82c2c, rim: 0xffb8a8 }
+      delivery: { skin: 0xf0be99, skinShad: 0xca8a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0xc62828, hair: 0xd82c2c, rim: 0xffb8a8 },
+      fatty:    { skin: 0xf3c19b, skinShad: 0xcb8d68, shirt: 0xffffff, pants: 0xffffff, shoe: 0x3a2a24, hair: 0x3a2417, rim: 0xffd2a8 },
+      police:   { skin: 0xf1be98, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161a22, hair: 0x1b2944, rim: 0x80d8ff }
     }[archetype];
 
-    const bulk = (archetype === 'heavy' || archetype === 'brute')
+    const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'heavy' || archetype === 'brute')
       ? 1.26
       : (archetype === 'boss' ? 1.22 : (archetype === 'granny' ? 0.94 : (archetype === 'tactical' ? 1.10 : 1.04)));
-    const jawBulk = (archetype === 'heavy' || archetype === 'brute')
+    const jawBulk = archetype === 'fatty' ? 1.30 : (archetype === 'heavy' || archetype === 'brute')
       ? 1.18
       : (archetype === 'boss' ? 1.14 : (archetype === 'granny' ? 0.94 : 1.02));
 
@@ -372,7 +374,7 @@ class SculptedFighterRig {
     addHullOutline(buckle, true);
     this.pelvis.add(buckle);
 
-    if (archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss') {
+    if (archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police') {
       [-1, 1].forEach((side) => {
         const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.105, 0.072), mDark);
         pouch.position.set(side * 0.195 * bulk, 0.08, 0.04);
@@ -386,7 +388,7 @@ class SculptedFighterRig {
     this.torso.position.y = 0.11;
     this.pelvis.add(this.torso);
 
-    const isHeavy = archetype === 'heavy';
+    const isHeavy = archetype === 'heavy' || archetype === 'fatty';
     const torsoGeo = makeLoftedGeo([
       { y: 0.00, rx: 0.184 * bulk, rz: (isHeavy ? 0.145 : 0.118) * bulk, sq: 0.42, frontFlat: 0.12 },
       // Subtle bloused dress-shirt / uniform overhang above belt
@@ -403,6 +405,16 @@ class SculptedFighterRig {
     chestMesh.castShadow = true;
     addHullOutline(chestMesh, false);
     this.torso.add(chestMesh);
+
+    // Fatty: big round belly bulging over the belt
+    if (archetype === 'fatty') {
+      const belly = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 14), mShirt);
+      belly.scale.set(1.45, 1.05, 1.0);
+      belly.position.set(0, 0.10, 0.17);
+      belly.castShadow = true;
+      addHullOutline(belly, true);
+      this.torso.add(belly);
+    }
 
     // Character-specific torso details
     this.tieSegs = [];
@@ -479,7 +491,7 @@ class SculptedFighterRig {
       radio.add(ant);
       this.torso.add(radio);
       this.chestProps = [{ obj: radio, x: 0.175 * bulk, ry: 0.25 }];
-    } else if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss') {
+    } else if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police') {
       const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, 0.022, 6), mMetal);
       badge.rotation.x = Math.PI / 2;
       badge.position.set(-0.135 * bulk, 0.41, 0.162 * bulk);
@@ -632,7 +644,7 @@ class SculptedFighterRig {
         sp.position.set(...lk.p); sp.rotation.set(...lk.r);
         addHullOutline(sp, true); this.head.add(sp);
       });
-    } else if (archetype === 'brute') {
+    } else if (archetype === 'brute' || archetype === 'fatty') {
       // Short receding dark hairline cap & thick sideburns
       const brCap = new THREE.Mesh(new THREE.SphereGeometry(0.122, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48), mHair);
       brCap.scale.set(jawBulk, 0.92, 1.06);
@@ -714,7 +726,7 @@ class SculptedFighterRig {
     }
 
     // ---- TAILORED TROUSER LEGS (angular cloth drape + flared hem cuff + sculpted shoes/boots!) ----
-    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss';
+    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police';
     this.legL = this.buildSculptedLeg(-0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.legR = this.buildSculptedLeg(0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.pelvis.add(this.legL.hip, this.legR.hip);
