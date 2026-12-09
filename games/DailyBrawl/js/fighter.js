@@ -226,7 +226,8 @@ class Fighter {
       this.stateTimer = this.attackDuration;
       this.vx = 0;
       this.vz = 0;
-      spawnSmearArc(this.x, 1.32, this.z, this.facing, (this.isWeaponSwing || this.attackStep >= 3) ? 0xffb74d : 0xfff59d);
+      if (this.attackStep === 4) spawnDustRing(this.x, this.z);
+      spawnSmearArc(this.x, this.attackStep === 4 ? 1.48 : 1.32, this.z, this.facing, (this.isWeaponSwing || this.attackStep >= 3) ? 0xffb74d : 0xfff59d);
     } else {
       const ENEMY_DUR = {
         delivery: 0.28, tactical: 0.32, police: 0.33, guard: 0.34, janitor: 0.36,
@@ -1673,18 +1674,21 @@ class Fighter {
           }, 0.86, mirror);
         }
       } else if (this.attackStep === 1) {
-        // Hit 1: Lightning Step-In Lead Jab
-        const snap = Math.min(1, atkP / 0.26);
+        // Hit 1: Snappy Step-In Lead Jab (tight guard -> explosive snap -> crisp recoil)
+        const ext = atkP < 0.12
+          ? 0
+          : (atkP < 0.42 ? Math.min(1, (atkP - 0.12) / 0.16) : Math.max(0.22, 1 - ((atkP - 0.42) / 0.58) * 0.78));
         this.rig.applyPose({
-          pelvisY: 1.01,
-          pelvisYRot: 0.14 * snap,
-          torsoX: 0.20, torsoY: 0.28 * snap,
-          headX: 0.05, headY: camLookHeadY * 0.85,
-          armLX: -1.58 * snap - 0.50 * (1 - snap), armLZ: 0.04, foreLX: -0.02,
-          armRX: -0.88, armRZ: 0.22, foreRX: -2.02,
-          legLX: -0.56, legLZ: -0.16, kneeLX: 0.58,
-          legRX: 0.48,  legRZ: 0.18,  kneeRX: 0.34
-        }, 0.68, mirror);
+          pelvisY: 1.00 - 0.02 * ext,
+          pelvisYRot: -0.08 + 0.30 * ext,
+          torsoX: 0.12 + 0.14 * ext,
+          torsoY: -0.06 + 0.42 * ext,
+          headX: 0.04, headY: camLookHeadY * 0.85,
+          armLX: -0.78 - 0.84 * ext, armLY: 0.14 - 0.28 * ext, armLZ: -0.14 + 0.16 * ext, foreLX: -1.82 + 1.78 * ext,
+          armRX: -0.96, armRY: -0.14, armRZ: 0.18, foreRX: -2.04,
+          legLX: -0.44 - 0.16 * ext, legLZ: -0.16, kneeLX: 0.48 + 0.14 * ext,
+          legRX: 0.44 + 0.08 * ext,  legRZ: 0.18,  kneeRX: 0.34
+        }, 0.78, mirror);
       } else if (this.attackStep === 2) {
         // Hit 2: Explosive Hip-Torque Cross
         const snap = Math.min(1, atkP / 0.26);
@@ -1712,19 +1716,23 @@ class Fighter {
           legRX: 0.42, kneeRX: 0.34
         }, 0.60, mirror);
       } else {
-        // Hit 4: Whipping High Martial Arts Side Kick (chamber -> full extension!)
-        const ch = Math.max(0, 1 - atkP / 0.18);
+        // Hit 4: Mighty Power Side-Kick Finisher (deep lean, bent planted pivot leg, tight fighting fists, chest-high thrust!)
+        const turn = Math.min(1, atkP / 0.16);
+        const ext = atkP < 0.14
+          ? 0
+          : (atkP < 0.68 ? Math.min(1, (atkP - 0.14) / 0.14) : Math.max(0.22, 1 - ((atkP - 0.68) / 0.32) * 0.78));
         this.rig.applyPose({
-          pelvisY: 1.07,
-          pelvisYRot: -0.52,
-          bodyX: -0.26 * (1 - ch),
-          torsoX: -0.30, torsoY: -0.32, torsoZ: 0.14,
-          headX: 0.18, headY: camLookHeadY * 0.95,
-          legRX: -1.78 + ch * 0.55, legRY: 1.05, legRZ: 0.18, kneeRX: 0.03 + ch * 1.48, footRX: 0.34,
-          legLX: 0.22,  legLZ: -0.16, kneeLX: 0.26,
-          armLX: -1.52, armLY: 0.12, armLZ: -0.22, foreLX: -0.10,
-          armRX: 0.24,  armRZ: 0.72, foreRX: -1.85
-        }, 0.62, mirror);
+          bodyX: 0,
+          pelvisY: 1.08,
+          pelvisYRot: -0.92 * turn,
+          pelvisZ: 0.44 * ext,
+          torsoX: 0.04, torsoY: 0.10 * turn, torsoZ: 0.20 * ext,
+          headX: 0.08 * ext, headY: 0.46 * turn, headZ: -0.28 * ext,
+          legRX: -0.18 * ext - 1.25 * (1 - ext), legRY: 0.08 * turn, legRZ: 1.64 * ext + 0.22 * (1 - ext), kneeRX: 1.94 - 1.90 * ext, footRX: 0.24 * ext, footRZ: -0.26 * ext,
+          legLX: -0.16 * ext, legLY: 0.22 * turn, legLZ: -0.34 * ext - 0.08, kneeLX: 0.40 * ext + 0.22 * (1 - ext),
+          armLX: -0.74, armLY: 0.16, armLZ: -0.26, foreLX: -1.96,
+          armRX: -0.52 * ext - 0.85 * (1 - ext), armRY: -0.18, armRZ: 0.44 * ext + 0.16, foreRX: -1.88
+        }, 0.82, mirror);
       }
       return;
     }
@@ -1774,35 +1782,40 @@ class Fighter {
 
       this.runDustTimer = 0;
       if (this.isPlayer) {
-        // Cool confident martial-artist / action-hero walk (upright swagger, loose ready guard!)
-        this.walkCycle += dt * (8.6 * Math.max(0.65, speedRatio));
+        // Combat battle-stance walk: lowered kung-fu/boxing crouch, raised fighting guard fists pumping smoothly with footwork!
+        this.walkCycle += dt * (9.2 * Math.max(0.65, speedRatio));
         const s = Math.sin(this.walkCycle);
         const c = Math.cos(this.walkCycle);
         this.rig.applyPose({
-          pelvisY: 1.07 + Math.abs(s) * 0.028,
-          pelvisYRot: -0.14 + s * 0.07,
-          torsoX: 0.06,
-          torsoY: -0.16 + s * 0.14,
-          torsoZ: c * 0.035,
-          headX: -0.02, headY: camLookHeadY * 0.95,
-          armLX: -0.66 - s * 0.22, armLY: 0.20,  armLZ: -0.18, foreLX: -1.10 - s * 0.10,
-          armRX: -0.24 + s * 0.28, armRY: -0.14, armRZ: 0.22,  foreRX: -0.92 + s * 0.12,
-          legLX: s * 0.50,  legLZ: -0.07, kneeLX: Math.max(0.10, -s * 0.42 + 0.16),
-          legRX: -s * 0.50, legRZ: 0.07,  kneeRX: Math.max(0.10, s * 0.42 + 0.16)
-        }, 0.44, mirror);
+          pelvisY: 1.03 + Math.abs(c) * 0.032,
+          pelvisYRot: -0.20 + s * 0.08,
+          torsoX: 0.15,
+          torsoY: -0.06 + s * 0.14,
+          torsoZ: -0.02 + c * 0.03,
+          headX: 0.04, headY: camLookHeadY * 0.88,
+          armLX: -0.76 - s * 0.24, armLY: 0.18, armLZ: -0.18,
+          foreLX: -1.78 - Math.max(0, -s) * 0.18,
+          armRX: (this.hasStapler ? -1.00 : -1.08) + s * 0.26, armRY: -0.16, armRZ: 0.18,
+          foreRX: (this.hasStapler ? -1.32 : -1.44) - Math.max(0, s) * 0.18,
+          legLX: s * 0.48 - 0.06,  legLZ: -0.12, kneeLX: Math.max(0.22, 0.34 - c * 0.38 + Math.max(0, s) * 0.10), footLX: -s * 0.12,
+          legRX: -s * 0.48 - 0.06, legRZ: 0.12,  kneeRX: Math.max(0.22, 0.34 + c * 0.38 + Math.max(0, -s) * 0.10), footRX: s * 0.12
+        }, 0.50, mirror);
       } else {
-        this.walkCycle += dt * 10.2;
+        this.walkCycle += dt * 9.8;
         const s = Math.sin(this.walkCycle);
+        const c = Math.cos(this.walkCycle);
         this.rig.applyPose({
-          pelvisY: 1.06 + Math.abs(s) * 0.05,
-          torsoX: 0.18,
-          torsoY: s * 0.18,
-          headX: -0.08, headY: camLookHeadY * 0.80,
-          armLX: -s * 0.72 - 0.12, armLZ: -0.18, foreLX: -1.05,
-          armRX: s * 0.72 - 0.12,  armRZ: 0.18,  foreRX: -1.05,
-          legLX: s * 0.72,  legLZ: -0.06, kneeLX: Math.max(0.12, -s * 0.70 + 0.18),
-          legRX: -s * 0.72, legRZ: 0.06,  kneeRX: Math.max(0.12, s * 0.70 + 0.18)
-        }, 0.36, mirror);
+          pelvisY: 1.00 + Math.abs(c) * 0.035,
+          pelvisYRot: -s * 0.08,
+          torsoX: 0.16,
+          torsoY: 0.10 + s * 0.14,
+          torsoZ: c * 0.03,
+          headX: -0.06, headY: camLookHeadY * 0.82,
+          armLX: -0.45 - s * 0.26, armLZ: -0.24, foreLX: -1.15 - Math.max(0, -s) * 0.18,
+          armRX: -0.62 + s * 0.26, armRZ: 0.28,  foreRX: -0.88 - Math.max(0, s) * 0.18,
+          legLX: s * 0.50,  legLZ: -0.10, kneeLX: Math.max(0.20, 0.30 - c * 0.38 + Math.max(0, s) * 0.10),
+          legRX: -s * 0.50, legRZ: 0.10,  kneeRX: Math.max(0.20, 0.30 + c * 0.38 + Math.max(0, -s) * 0.10)
+        }, 0.44, mirror);
       }
       return;
     }
