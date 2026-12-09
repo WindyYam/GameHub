@@ -454,7 +454,12 @@ class Fighter {
     const tz = this.throwDirZ;
     e.hp = Math.max(0, e.hp - 24);
     e.state = e.hp <= 0 ? 'dead' : 'knockdown';
-    e.stateTimer = 1.15;
+    e.kdPhase = e.state === 'knockdown' ? 'fly' : null;
+    e.kdTimer = 0;
+    e.stateTimer = e.state === 'knockdown' ? 99 : 1.15;
+    e.runAtk = null;
+    e.smashPhase = null;
+    e.isRunning = false;
     e.wallPhase = 'none';
     e.wallTimer = 0;
     e.airTumble = 0;
@@ -760,6 +765,8 @@ class Fighter {
           this.deadRemoveTimer += dt;
         } else {
           this.wallPhase = 'none';
+          this.kdPhase = null;
+          this.kdTimer = 0;
           this.state = 'idle';
           this.stateTimer = 0;
           this.invulnTimer = 0.5;
