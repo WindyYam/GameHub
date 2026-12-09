@@ -1,0 +1,890 @@
+// ===========================================================================
+// WAVE PROGRESSION, APARTMENT INTRO, COMBAT RESOLUTION & HUD
+// ===========================================================================
+(function (DB) {
+  'use strict';
+  const S = DB.state;
+  const {
+    ALARM_DURATION, WAKEUP_DURATION, keys, analogStick,
+    sfx, skyBgColor, officeEnvGroup, apartmentEnvGroup, lobbyEnvGroup, entitiesGroup, comicTextGroup,
+    props, pickups, projectiles, vfxList,
+    makeEnvBox, makeComicTextTex, clearComicTexts,
+    spawnProp, spawnPickup, spawnHitSpark, spawnDustRing, spawnFlyingPapers, spawnComicPopup,
+    drawPortrait, drawMiniLifeIcon, tryLockNativeLandscape,
+    Fighter, alarmClockBasePos, alarmClockGroup, alarmBellHammer,
+    punchingBagPivot, punchingBagState, exitDoor, divFrontWallData, elevatorDoorL, elevatorDoorR,
+    corridorDoors, corridorWindows, officeDoors, officeWindows,
+    lobbyElevDoorL, lobbyElevDoorR, lobbyWindows, lobbyDoors,
+  } = DB;
+
+const CORRIDOR_WAVES = [
+  {
+    triggerX: 21.4, lockX: 27.5, title: 'ROUND 1: APARTMENT CORRIDOR',
+    enemies: [
+      { type: 'granny', x: 29.8, z: -0.35, mode: 'door', doorIdx: 0 },
+      { type: 'pajama', x: 24.4, z: 0.45, mode: 'window', winIdx: 0 },
+      { type: 'brute',  x: 31.8, z: -0.05, mode: 'offscreen', startX: 36.2 }
+    ]
+  },
+  {
+    triggerX: 36.0, lockX: 43.0, title: 'ROUND 1: APARTMENT CORRIDOR',
+    enemies: [
+      { type: 'pajama', x: 40.9, z: -0.55, mode: 'door', doorIdx: 2 },
+      { type: 'brute',  x: 42.9, z: 0.55, mode: 'door', doorIdx: 3 },
+      { type: 'granny', x: 35.0, z: 0.25, mode: 'offscreen', startX: 33.4 },
+      { type: 'pajama', x: 45.8, z: 0.05, mode: 'window', winIdx: 2 }
+    ]
+  },
+  {
+    triggerX: 50.0, lockX: 58.8, title: 'ROUND 1: APARTMENT CORRIDOR',
+    enemies: [
+      { type: 'brute',  x: 56.4, z: 0.0, mode: 'window', winIdx: 3 },
+      { type: 'granny', x: 62.0, z: -0.55, mode: 'door', doorIdx: 6 },
+      { type: 'brute',  x: 51.0, z: 0.85, mode: 'offscreen', startX: 49.0 },
+      { type: 'pajama', x: 59.5, z: 0.45, mode: 'ceiling' }
+    ]
+  }
+];
+
+const LOBBY_WAVES = [
+  {
+    triggerX: 1.5, lockX: 8.5, title: 'ROUND 1: GROUND FLOOR LOBBY',
+    enemies: [
+      { type: 'guard',   x: 9.5,  z: 0.15,  mode: 'offscreen', startX: 15.2 },
+      { type: 'janitor', x: 11.4, z: -0.45, mode: 'offscreen', startX: 16.5 },
+      { type: 'guard',   x: 16.5, z: 0.55,  mode: 'window', winIdx: 0 }
+    ]
+  },
+  {
+    triggerX: 18.5, lockX: 26.0, title: 'ROUND 1: GROUND FLOOR LOBBY',
+    enemies: [
+      { type: 'delivery', x: 25.0, z: 0.10, mode: 'ebike', startX: 35.0 },
+      { type: 'guard',    x: 27.5, z: -0.6, mode: 'window', winIdx: 5 },
+      { type: 'janitor',  x: 22.0, z: 0.75, mode: 'offscreen', startX: 17.0 },
+      { type: 'guard',    x: 29.0, z: 0.25, mode: 'ceiling' }
+    ]
+  },
+  {
+    triggerX: 37.0, lockX: 46.0, title: 'ROUND 1: GROUND FLOOR LOBBY',
+    enemies: [
+      { type: 'delivery', x: 45.0, z: 0.20, mode: 'ebike', startX: 54.0 },
+      { type: 'janitor',  x: 44.5, z: -0.5, mode: 'window', winIdx: 12 },
+      { type: 'guard',    x: 47.0, z: 0.55, mode: 'window', winIdx: 14 },
+      { type: 'heavy',    x: 49.5, z: -0.1, mode: 'offscreen', startX: 54.2 }
+    ]
+  }
+];
+
+const WAVES = [
+  {
+    triggerX: 1.5, lockX: 6.2, title: 'ROUND 2: THE CUBICLE MAZE',
+    enemies: [
+      { type: 'guard',    x: 6.4, z: 0.1, mode: 'offscreen', startX: 14.5 },
+      { type: 'heavy',    x: 9.2, z: 0.65, mode: 'window', winIdx: 0 },
+      { type: 'tactical', x: 2.2, z: -0.75, mode: 'ceiling' }
+    ]
+  },
+  {
+    triggerX: 18, lockX: 20, title: 'ROUND 3: COPY ROOM',
+    enemies: [
+      { type: 'tactical', x: 25.5, z: -0.6, mode: 'ceiling' },
+      { type: 'heavy',    x: 27.6, z: 0.7, mode: 'window', winIdx: 6 },
+      { type: 'guard',    x: 17.8, z: 0.2, mode: 'door', doorIdx: 1 }
+    ]
+  },
+  {
+    triggerX: 33, lockX: 35, title: 'ROUND 4: HR CORRIDOR',
+    enemies: [
+      { type: 'tactical', x: 40.5, z: -0.8, mode: 'ceiling' },
+      { type: 'tactical', x: 43.0, z: 0.8, mode: 'window', winIdx: 10 },
+      { type: 'heavy',    x: 29.0, z: 0.0, mode: 'offscreen', startX: 26.2 },
+      { type: 'guard',    x: 35.3, z: 0.2, mode: 'door', doorIdx: 2 }
+    ]
+  },
+  {
+    triggerX: 46, lockX: 48, title: 'FINAL: BOSS SUITE',
+    enemies: [
+      { type: 'boss',     x: 54.5, z: 0.0, mode: 'offscreen', startX: 56.8 },
+      { type: 'guard',    x: 52.8, z: -0.8, mode: 'door', doorIdx: 3 },
+      { type: 'tactical', x: 45.2, z: 0.9, mode: 'ceiling' }
+    ]
+  }
+];
+
+
+
+function resetInputs() {
+  keys.left = false; keys.right = false; keys.up = false; keys.down = false; keys.run = false;
+  analogStick.x = 0; analogStick.y = 0; analogStick.active = false; analogStick.pointerId = null;
+  S.touchRunActive = false; S.runPointerId = null;
+  const joyZoneEl = document.getElementById('joystick-zone');
+  const joyKnobEl = document.getElementById('joystick-knob');
+  const runBtnEl = document.querySelector('.act-btn.run');
+  if (joyZoneEl) joyZoneEl.classList.remove('active');
+  if (joyKnobEl) joyKnobEl.style.transform = 'translate(0px, 0px)';
+  if (runBtnEl) runBtnEl.classList.remove('is-active');
+}
+
+function clearWorld() {
+  if (S.player) entitiesGroup.remove(S.player.rig.root);
+  S.enemies.forEach((e) => entitiesGroup.remove(e.rig.root));
+  props.forEach((p) => entitiesGroup.remove(p.group));
+  pickups.forEach((p) => entitiesGroup.remove(p.group));
+  projectiles.forEach((p) => entitiesGroup.remove(p.mesh));
+  clearComicTexts();
+  vfxList.forEach((v) => entitiesGroup.remove(v.mesh));
+  S.enemies = []; props.length = 0; pickups.length = 0; projectiles.length = 0; vfxList.length = 0;
+  S.lastHitEnemy = null;
+}
+
+function resetApartmentEntities() {
+  exitDoor.hp = exitDoor.maxHp;
+  exitDoor.destroyed = false;
+  exitDoor.shakeTimer = 0;
+  exitDoor.group.visible = true;
+  exitDoor.group.position.set(0, 0, 0);
+  exitDoor.group.rotation.set(0, 0, 0);
+  exitDoor.cracks.forEach((c) => { c.visible = false; });
+
+  alarmClockGroup.position.set(alarmClockBasePos.x, alarmClockBasePos.y, alarmClockBasePos.z);
+  alarmClockGroup.rotation.set(0, 0.25, 0);
+  alarmBellHammer.rotation.z = 0;
+
+  punchingBagState.angle = 0;
+  punchingBagState.vel = 0;
+  punchingBagPivot.rotation.z = 0;
+
+  if (elevatorDoorL && elevatorDoorR) {
+    elevatorDoorL.position.x = -0.42;
+    elevatorDoorR.position.x = 0.42;
+  }
+
+  if (divFrontWallData) {
+    divFrontWallData.alpha = 1.0;
+    divFrontWallData.mats.forEach((m) => { m.uniforms.uAlpha.value = 1.0; m.depthWrite = true; });
+    divFrontWallData.lineMats.forEach((lm) => { lm.opacity = 1.0; });
+  }
+  if (corridorDoors) {
+    corridorDoors.forEach((d) => { d.openTimer = 0; d.pivot.rotation.y = 0; });
+  }
+  if (corridorWindows) {
+    corridorWindows.forEach((w) => {
+      w.broken = false;
+      if (w.glass) w.glass.visible = true;
+      if (w.brokenGroup) w.brokenGroup.visible = false;
+    });
+  }
+}
+
+function spawnDoorDebris(x, y, z) {
+  const cols = [0x8b8a82, 0x6c6b64, 0xd4a644, 0xe8dcc0, 0x56463a];
+  for (let i = 0; i < 14; i++) {
+    const w = 0.18 + Math.random() * 0.24;
+    const h = 0.14 + Math.random() * 0.22;
+    const chunk = makeEnvBox(w, h, 0.08, cols[i % cols.length]);
+    chunk.position.set(x + (Math.random() - 0.5) * 0.4, y + (Math.random() - 0.5) * 1.4, z + (Math.random() - 0.5) * 0.7);
+    entitiesGroup.add(chunk);
+    vfxList.push({
+      type: 'debris',
+      mesh: chunk,
+      vx: 2.2 + Math.random() * 4.5,
+      vy: 2.5 + Math.random() * 4.2,
+      vz: (Math.random() - 0.5) * 3.6,
+      rx: (Math.random() - 0.5) * 14,
+      ry: (Math.random() - 0.5) * 14,
+      rz: (Math.random() - 0.5) * 14,
+      life: 1.05 + Math.random() * 0.35,
+      maxLife: 1.4
+    });
+  }
+}
+
+function enterLobbyScene() {
+  S.currentScene = 'lobby';
+  S.introPhase = 'none';
+  S.elevatorEntering = false;
+  S.elevatorOpened = false;
+  apartmentEnvGroup.visible = false;
+  officeEnvGroup.visible = false;
+  lobbyEnvGroup.visible = true;
+  skyBgColor.setHex(0xd6ebfc);
+
+  clearWorld();
+  if (lobbyWindows) {
+    lobbyWindows.forEach((w) => {
+      w.broken = false;
+      if (w.glass) w.glass.visible = true;
+      if (w.brokenGroup) w.brokenGroup.visible = false;
+    });
+  }
+  if (lobbyElevDoorL && lobbyElevDoorR) {
+    lobbyElevDoorL.position.x = -1.20;
+    lobbyElevDoorR.position.x = 1.20;
+  }
+
+  S.worldMinX = -0.2;
+  S.worldMaxX = 56.2;
+  S.lobbyWave = 0;
+  S.lobbyWaveActive = false;
+  S.lobbyElevEnterTimer = 0.85;
+  S.lobbyElevDoorProgress = 1.0;
+  S.lobbyExitOpened = false;
+  S.lobbyExitEntering = false;
+  S.lobbyExitTimer = 0;
+  S.camX = 5.0;
+  S.camLockMaxX = LOBBY_WAVES[0].lockX;
+
+  const prevHp = S.player ? S.player.hp : 120;
+  const prevSp = S.player ? S.player.sp : 100;
+  const prevWeapon = S.player ? S.player.weaponType : null;
+  const prevDur = S.player ? S.player.weaponDurability : 0;
+  S.player = new Fighter('jack', -1.0, -0.35, true);
+  S.player.hp = Math.max(55, prevHp);
+  S.player.sp = prevSp;
+  if (prevWeapon && prevDur > 0) S.player.equipWeapon(prevWeapon, prevDur);
+
+  // Lobby breakable props & healing snacks along the extended marble hall
+  spawnProp('parcel', 11.2, -1.15);
+  spawnProp('mopbucket', 16.5, 1.15);
+  spawnProp('plant', 23.0, -1.25);
+  spawnProp('parcel', 31.5, 1.10);
+  spawnProp('mopbucket', 39.0, -1.25);
+  spawnProp('parcel', 47.0, 1.15);
+  spawnPickup('food', 20.5, 0.25);
+  spawnPickup('food', 38.0, 0.35);
+
+  document.getElementById('hud-stage').textContent = 'ROUND 1: GROUND FLOOR LOBBY';
+  document.getElementById('objective-hud').style.opacity = '1';
+  document.getElementById('objective-text').textContent = 'CLEAR LOBBY!';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+
+  triggerLobbyWave(0);
+  spawnComicPopup('GROUND FLOOR!', 3.6, 2.5, 0.2, 'smash');
+  sfx.elevatorDing();
+  updateHUD();
+  updateComboUI();
+}
+
+function enterOfficeScene() {
+  S.currentScene = 'office';
+  S.introPhase = 'none';
+  S.elevatorEntering = false;
+  S.elevatorOpened = false;
+  S.lobbyExitEntering = false;
+  apartmentEnvGroup.visible = false;
+  lobbyEnvGroup.visible = false;
+  officeEnvGroup.visible = true;
+  skyBgColor.setHex(0x9ec4dc);
+
+  clearWorld();
+  if (officeDoors) {
+    officeDoors.forEach((d) => { d.openTimer = 0; d.pivot.rotation.y = 0; });
+  }
+  if (officeWindows) {
+    officeWindows.forEach((w) => {
+      w.broken = false;
+      if (w.glass) w.glass.visible = true;
+      if (w.brokenGroup) w.brokenGroup.visible = false;
+    });
+  }
+  S.worldMinX = -2;
+  S.worldMaxX = 56;
+  S.currentWave = 0;
+  S.waveActive = false;
+  S.camX = 5.2;
+  S.camLockMaxX = WAVES[0].lockX;
+
+  const prevHp = S.player ? S.player.hp : 120;
+  const prevSp = S.player ? S.player.sp : 100;
+  S.player = new Fighter('jack', 3.8, 0.2, true);
+  S.player.hp = Math.max(40, prevHp);
+  S.player.sp = prevSp;
+
+  spawnProp('cooler', -0.4, -0.75);
+  spawnProp('cabinet', 0.9, -1.25);
+  spawnProp('cabinet', 18.0, 1.15);
+  spawnProp('cooler', 30.5, -1.35);
+  spawnProp('cabinet', 40.0, 1.2);
+  spawnProp('cooler', 50.5, -1.3);
+
+  spawnPickup('food', 2.4, 1.35);
+  spawnPickup('stapler', 4.9, 1.65);
+
+  document.getElementById('objective-hud').style.opacity = '0';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+
+  triggerWave(0);
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  spawnComicPopup('ROUND 2!', 4.2, 2.6, 0.2, 'smash');
+  sfx.goChime();
+  updateHUD();
+  updateComboUI();
+}
+
+function startNewGame() {
+  sfx.init();
+  tryLockNativeLandscape();
+  resetInputs();
+  clearWorld();
+  if (officeDoors) {
+    officeDoors.forEach((d) => { d.openTimer = 0; d.pivot.rotation.y = 0; });
+  }
+  if (officeWindows) {
+    officeWindows.forEach((w) => {
+      w.broken = false;
+      if (w.glass) w.glass.visible = true;
+      if (w.brokenGroup) w.brokenGroup.visible = false;
+    });
+  }
+  resetApartmentEntities();
+
+  S.score = 0; S.lives = 3; S.credits = 2; S.stageTimer = 99; S.timerAccum = 0;
+  S.comboCount = 0; S.maxCombo = 0; S.currentWave = 0; S.waveActive = false;
+  S.corridorEntered = false; S.corridorWave = 0; S.corridorWaveActive = false;
+  S.elevatorOpened = false; S.elevatorOpenProgress = 0; S.elevatorEntering = false; S.elevatorEnterTimer = 0;
+
+  S.currentScene = 'apartment';
+  apartmentEnvGroup.visible = true;
+  lobbyEnvGroup.visible = false;
+  officeEnvGroup.visible = false;
+  skyBgColor.setHex(0xcbe2f0);
+  S.worldMinX = 0.4;
+  S.worldMaxX = 68.5;
+  S.camX = 4.6;
+  S.camLockMaxX = 16.0;
+
+  // Breakable hallway props & corridor pickups waiting outside Door 301
+  spawnProp('plant', 25.0, -1.25);
+  spawnProp('bin', 33.8, 1.15);
+  spawnProp('plant', 42.6, -1.35);
+  spawnProp('bin', 53.5, 1.05);
+  spawnProp('plant', 61.8, -1.25);
+  spawnPickup('plunger', 24.4, 0.85);
+  spawnPickup('food', 39.5, 0.45);
+
+  // Start Jack sleeping on his bed; alarm clock rings, vibrates & jumps!
+  S.player = new Fighter('jack', 2.98, -1.78, true);
+  S.player.y = 0.66;
+  S.player.rig.shadow.visible = false;
+  if (S.player.rig.hat) S.player.rig.hat.visible = false;
+  S.player.rig.root.position.set(2.98, 0, -1.78);
+  S.player.rig.body.position.y = 0.66;
+  S.player.rig.body.rotation.set(-1.52, Math.PI * 0.5, 0.24);
+  S.player.rig.applyPose({
+    bodyX: -1.52, bodyZ: 0.24,
+    pelvisY: 1.06,
+    torsoX: 0.06,
+    headX: 0.14, headY: -0.20,
+    armLX: -2.15, armLZ: -0.35, foreLX: -1.25,
+    armRX: -0.45, armRZ: 0.35, foreRX: -1.25,
+    legLX: -0.18, kneeLX: 0.34,
+    legRX: -0.58, kneeRX: 1.05
+  }, 1.0, false);
+
+  S.introPhase = 'alarm';
+  S.introTimer = ALARM_DURATION;
+  S.alarmSfxTimer = 0.05;
+  S.zzzPopupTimer = 0.05;
+
+  drawPortrait('portrait-player', 'jack');
+  drawMiniLifeIcon();
+  document.getElementById('hud-stage').textContent = "ROUND 1: JACK'S APARTMENT";
+  document.getElementById('objective-hud').style.opacity = '1';
+  document.getElementById('objective-text').textContent = 'WAKE UP!';
+  document.getElementById('door-hp-wrap').classList.remove('active');
+  document.getElementById('go-indicator').classList.remove('active');
+  hideAllScreens();
+  S.gameState = 'playing';
+
+  updateHUD();
+  updateComboUI();
+}
+
+function useContinue() {
+  if (S.credits <= 0) { startNewGame(); return; }
+  resetInputs();
+  S.credits--; S.lives = 3; S.stageTimer = 99;
+  S.player.hp = S.player.maxHp; S.player.sp = S.player.maxSp;
+  S.player.state = 'idle'; S.player.invulnTimer = 2.0; S.player.rig.root.visible = true;
+  hideAllScreens(); S.gameState = 'playing'; updateHUD();
+}
+
+function hideAllScreens() {
+  ['screen-title', 'screen-pause', 'screen-gameover', 'screen-victory'].forEach((id) => {
+    document.getElementById(id).classList.add('hidden');
+  });
+}
+
+function spawnWaveEnemy(spec, sceneMode) {
+  const f = new Fighter(spec.type, spec.x, spec.z, false);
+  const doors = sceneMode === 'office' ? officeDoors : (sceneMode === 'lobby' ? lobbyDoors : corridorDoors);
+  const wins = sceneMode === 'office' ? officeWindows : (sceneMode === 'lobby' ? lobbyWindows : corridorWindows);
+  const opts = {
+    startX: spec.startX,
+    startY: sceneMode === 'office' ? 1.24 : 0,
+    door: (spec.mode === 'door' && doors) ? (doors[spec.doorIdx] || doors[0]) : null,
+    win: (spec.mode === 'window' && wins) ? (wins[spec.winIdx] || wins[0]) : null,
+  };
+  f.startEntrance(spec.mode || 'offscreen', spec.x, spec.z, opts);
+  S.enemies.push(f);
+}
+
+function triggerCorridorWave(idx) {
+  S.corridorWaveActive = true;
+  const w = CORRIDOR_WAVES[idx];
+  S.camLockMaxX = w.lockX;
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('objective-text').textContent = 'CLEAR CORRIDOR!';
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((e) => spawnWaveEnemy(e, 'apartment'));
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  updateHUD();
+}
+
+function triggerLobbyWave(idx) {
+  S.lobbyWaveActive = true;
+  const w = LOBBY_WAVES[idx];
+  S.camLockMaxX = w.lockX;
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('objective-text').textContent = 'CLEAR LOBBY!';
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((e) => spawnWaveEnemy(e, 'lobby'));
+  if (S.enemies.length > 0) S.lastHitEnemy = S.enemies[0];
+  updateHUD();
+}
+
+function triggerWave(idx) {
+  S.waveActive = true;
+  const w = WAVES[idx];
+  document.getElementById('hud-stage').textContent = w.title;
+  document.getElementById('go-indicator').classList.remove('active');
+  w.enemies.forEach((e) => spawnWaveEnemy(e, 'office'));
+}
+
+function formatScoreHTML(val) {
+  const s = String(val).padStart(7, '0');
+  const m = s.match(/^(0+)(.*)$/);
+  if (!m || !m[2]) return `<span class="zeros">${s.slice(0, 6)}</span>${s.slice(6)}`;
+  return `<span class="zeros">${m[1]}</span>${m[2]}`;
+}
+
+function updateHUD() {
+  if (!S.player) return;
+  document.getElementById('hud-score').innerHTML = formatScoreHTML(S.score);
+  document.getElementById('player-hp-fill').style.width = `${(S.player.hp / S.player.maxHp) * 100}%`;
+  document.getElementById('player-sp-fill').style.width = `${(S.player.sp / S.player.maxSp) * 100}%`;
+  document.getElementById('hud-lives').textContent = `x${S.lives}`;
+  document.getElementById('hud-timer').textContent = String(Math.max(0, S.stageTimer)).padStart(2, '0');
+  document.getElementById('hud-credit').textContent = `CREDIT 0${S.credits}`;
+  drawPortrait('portrait-player', 'jack', S.player.rig.currentExpr || 'idle');
+
+  const enemyHud = document.getElementById('enemy-hud');
+  const objHud = document.getElementById('objective-hud');
+  if (S.currentScene === 'apartment' && !S.corridorEntered) {
+    enemyHud.style.opacity = '0';
+    objHud.style.opacity = '1';
+  } else if (S.lastHitEnemy && S.lastHitEnemy.hp >= 0 && S.enemies.length > 0) {
+    objHud.style.opacity = '0';
+    enemyHud.style.opacity = '1';
+    document.getElementById('enemy-name').textContent = S.lastHitEnemy.displayName;
+    document.getElementById('enemy-hp-fill').style.width = `${(S.lastHitEnemy.hp / S.lastHitEnemy.maxHp) * 100}%`;
+    drawPortrait('portrait-enemy', S.lastHitEnemy.archetype, S.lastHitEnemy.rig.currentExpr || 'idle');
+  } else if (S.currentScene === 'apartment') {
+    enemyHud.style.opacity = '0';
+    objHud.style.opacity = '1';
+  } else {
+    objHud.style.opacity = '0';
+    enemyHud.style.opacity = '0';
+  }
+}
+
+function updateComboUI() {
+  const box = document.getElementById('combo-box');
+  if (box) box.classList.remove('show');
+  if (S.comboCount >= 2) {
+    if (!S.comboTextMesh) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: makeComicTextTex(`${S.comboCount} HITS!`, 'combo'),
+        transparent: true,
+        depthTest: false,
+        depthWrite: false
+      });
+      S.comboTextMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 2.15 * (192 / 512)), mat);
+      comicTextGroup.add(S.comboTextMesh);
+      S.comboTextValue = S.comboCount;
+    } else if (S.comboTextValue !== S.comboCount) {
+      if (S.comboTextMesh.material.map) S.comboTextMesh.material.map.dispose();
+      S.comboTextMesh.material.map = makeComicTextTex(`${S.comboCount} HITS!`, 'combo');
+      S.comboTextMesh.material.needsUpdate = true;
+      S.comboTextValue = S.comboCount;
+    }
+    S.comboTextMesh.visible = true;
+  } else if (S.comboTextMesh) {
+    S.comboTextMesh.visible = false;
+  }
+}
+
+function checkPlayerAttacks() {
+  if (!S.player) return;
+  if ((S.player.state === 'attack' || S.player.state === 'special') && !S.player.attackHitDone) {
+    const isSpecial = S.player.state === 'special';
+    const isRunKick = !isSpecial && Boolean(S.player.isRunKick);
+    const hasMeleeWeapon = !isSpecial && !S.player.isJumpKick && !isRunKick && (S.player.isWeaponSwing || Boolean(S.player.weaponType));
+    const isBikeWeapon = hasMeleeWeapon && S.player.weaponType === 'ebike';
+    const isHeavy = isSpecial || S.player.attackStep >= 4 || hasMeleeWeapon || isRunKick;
+    const isComboFinisher = !isSpecial && !S.player.isJumpKick && !isRunKick && S.player.attackStep === 4;
+    const knockScale = isRunKick
+      ? 2.85
+      : (isBikeWeapon ? 2.35 : (hasMeleeWeapon ? 2.0 : (isComboFinisher ? 2.0 : (S.player.isJumpKick ? 1.25 : 1.0))));
+    const reachX = (isSpecial ? 2.45 : (isRunKick ? 2.35 : (S.player.attackStep === 4 ? 2.15 : 1.85))) + (isBikeWeapon ? 0.85 : (hasMeleeWeapon ? 0.45 : 0));
+    const reachZ = isSpecial ? 1.3 : (isBikeWeapon ? 1.15 : (isRunKick ? 1.05 : 0.95));
+    const dmg = (isSpecial ? 34 : (isRunKick ? 32 : (S.player.attackStep === 4 ? 28 : (S.player.attackStep === 3 ? 18 : 13)))) + (isBikeWeapon ? 16 : (hasMeleeWeapon ? 7 : 0));
+    let hitSomething = false;
+    const runKickVictims = isRunKick ? [] : null;
+    const registerComboHit = () => {
+      hitSomething = true;
+      S.comboCount++;
+      S.maxCombo = Math.max(S.maxCombo, S.comboCount);
+      S.comboResetTimer = 2.2;
+    };
+
+    S.enemies.forEach((e) => {
+      if (e.state === 'dead' || e.state === 'grabbed' || e.state === 'entering') return;
+      const dx = e.x - S.player.x;
+      const dz = Math.abs(e.z - S.player.z);
+      const inFront = isSpecial || (dx * S.player.facing > -0.35 && Math.abs(dx) < reachX);
+      if (inFront && Math.abs(dx) < reachX && dz < reachZ) {
+        e.takeDamage(dmg, dx >= 0 ? 1 : -1, isHeavy, S.player, knockScale, isRunKick);
+        if (runKickVictims) runKickVictims.push(e);
+        S.score += isHeavy ? 280 : 120;
+        registerComboHit();
+        spawnHitSpark((S.player.x + e.x) * 0.52, 1.32, e.z, isHeavy ? 1.45 : 0.95);
+        if (isHeavy) spawnHitSpark((S.player.x + e.x) * 0.62, 1.56, e.z + 0.08, 0.95);
+        spawnFlyingPapers(e.x, 1.0, e.z, isHeavy ? 6 : 2);
+        if (e.hp <= 0) spawnComicPopup('K.O.!', e.x, 2.55, e.z, 'smash');
+        else if (isHeavy) spawnComicPopup('SMASH!', (S.player.x + e.x) * 0.55, 2.5, e.z, 'smash');
+        else if (S.comboCount % 2 === 0) spawnComicPopup('POW!', e.x, 2.35, e.z, '');
+      }
+    });
+    if (runKickVictims && runKickVictims.length > 1) {
+      for (let rv = 0; rv < runKickVictims.length; rv++) {
+        const victim = runKickVictims[rv];
+        if (!victim.thrownHitSet) victim.thrownHitSet = new Set();
+        for (let ov = 0; ov < runKickVictims.length; ov++) {
+          if (ov !== rv) victim.thrownHitSet.add(runKickVictims[ov]);
+        }
+      }
+    }
+
+    for (let i = props.length - 1; i >= 0; i--) {
+      const p = props[i];
+      const dx = p.x - S.player.x;
+      if (dx * S.player.facing > -0.3 && Math.abs(dx) < reachX && Math.abs(p.z - S.player.z) < 0.95) {
+        p.hp -= dmg; p.shakeTimer = 0.16;
+        registerComboHit();
+        sfx.hitLight();
+        spawnHitSpark(p.x, 1.05, p.z, 0.95);
+        if (p.hp <= 0) {
+          sfx.hitHeavy();
+          spawnFlyingPapers(p.x, 0.8, p.z, 8);
+          spawnComicPopup('SMASH!', p.x, 2.1, p.z, 'smash');
+          spawnPickup(p.drop, p.x, p.z);
+          entitiesGroup.remove(p.group);
+          props.splice(i, 1);
+          S.score += 300;
+        }
+      }
+    }
+
+    if (S.currentScene === 'apartment') {
+      // Interactive punching bag in apartment gym corner
+      const bdx = punchingBagState.x - S.player.x;
+      const bdz = Math.abs(punchingBagState.z - S.player.z);
+      if ((isSpecial || bdx * S.player.facing > -0.35) && Math.abs(bdx) < reachX + 0.45 && bdz < 1.35) {
+        punchingBagState.vel += S.player.facing * (isHeavy ? 9.5 : 6.2);
+        registerComboHit();
+        sfx.hitLight();
+        spawnHitSpark(punchingBagState.x, 1.55, punchingBagState.z + 0.25, 0.95);
+        spawnComicPopup('THUD!', punchingBagState.x, 2.55, punchingBagState.z, '');
+        S.score += 50;
+      }
+
+      // Destructible Apartment Exit Door 301!
+      if (!exitDoor.destroyed) {
+        const ddx = exitDoor.x - S.player.x;
+        const ddz = Math.abs(exitDoor.z - S.player.z);
+        if ((isSpecial || S.player.facing > 0) && ddx > -0.4 && ddx < reachX + 0.7 && ddz < 1.75) {
+          exitDoor.hp = Math.max(0, exitDoor.hp - dmg);
+          exitDoor.shakeTimer = 0.18;
+          registerComboHit();
+          spawnHitSpark(19.55, 1.35, exitDoor.z, isHeavy ? 1.35 : 1.0);
+          const pct = exitDoor.hp / exitDoor.maxHp;
+          exitDoor.cracks[0].visible = pct < 0.80;
+          exitDoor.cracks[1].visible = pct < 0.55;
+          exitDoor.cracks[2].visible = pct < 0.30;
+          document.getElementById('door-hp-wrap').classList.add('active');
+          document.getElementById('door-hp-fill').style.width = `${pct * 100}%`;
+
+          if (exitDoor.hp > 0) {
+            sfx.hitLight();
+            spawnComicPopup(isHeavy ? 'CRACK!' : 'BAM!', 19.3, 2.35, 0.15, isHeavy ? 'smash' : '');
+          } else {
+            exitDoor.destroyed = true;
+            exitDoor.group.visible = false;
+            S.camLockMaxX = Math.max(S.camLockMaxX, CORRIDOR_WAVES[0].lockX);
+            sfx.doorBreak();
+            sfx.goChime();
+            S.score += 500;
+            spawnDoorDebris(exitDoor.x, 1.35, exitDoor.z);
+            spawnComicPopup('SMASH!', 19.55, 2.45, 0.15, 'smash');
+            document.getElementById('objective-text').textContent = 'EXIT APARTMENT!';
+            document.getElementById('door-hp-wrap').classList.remove('active');
+            document.getElementById('go-indicator').classList.add('active');
+          }
+        }
+      }
+    }
+
+    if (hitSomething) {
+      if (hasMeleeWeapon) {
+        S.player.weaponDurability--;
+        if (S.player.weaponDurability <= 0) S.player.equipWeapon(null);
+      }
+      if (!isSpecial && !S.player.isJumpKick && !isRunKick) {
+        S.player.comboHitConfirmed = true;
+        S.player.comboWindow = hasMeleeWeapon ? 0.90 : 0.62;
+      }
+      if (isRunKick) {
+        S.player.vx *= 0.42;
+      }
+      S.player.attackHitDone = true;
+      S.player.hitExprTimer = 0.48;
+      S.hitstopTimer = hasMeleeWeapon ? 0.028 : (isHeavy ? 0.075 : 0.045);
+      S.shakeTime = isHeavy ? 0.18 : 0.08;
+      S.shakeMag = isHeavy ? 0.20 : 0.09;
+      updateComboUI();
+      updateHUD();
+    }
+  }
+}
+
+function updateEnemyAI(e, dt) {
+  if (e.state === 'hurt' || e.state === 'knockdown' || e.state === 'dead' || e.state === 'attack' || e.state === 'grabbed' || e.state === 'entering' || e.wallPhase !== 'none') {
+    if (e.state === 'attack' && !e.attackHitDone && e.stateTimer < 0.18) {
+      const dx = S.player.x - e.x;
+      const reach = e.archetype === 'boss' ? 2.1 : (e.weaponType ? 1.82 : 1.55);
+      if (dx * e.facing > -0.2 && Math.abs(dx) < reach && Math.abs(S.player.z - e.z) < 0.78 && S.player.y < 1.1) {
+        const baseDmg = e.archetype === 'boss' ? 22 : ((e.archetype === 'heavy' || e.archetype === 'brute') ? 16 : 11);
+        const dealtDmg = e.weaponType ? baseDmg : Math.max(8, baseDmg - 4);
+        S.player.takeDamage(dealtDmg, dx >= 0 ? 1 : -1, e.archetype === 'boss');
+        e.attackHitDone = true;
+        e.hitExprTimer = 0.45;
+        spawnHitSpark(S.player.x, 1.3, S.player.z, 0.95);
+        S.shakeTime = 0.12; S.shakeMag = 0.14;
+      }
+    }
+    return;
+  }
+
+  if (e.onBike) {
+    // Delivery Guy zooms across the lane on electric bike, then dismounts leaving bike as grabbable weapon!
+    const dir = e.bikeRideDir || e.facing;
+    e.facing = dir;
+    e.vx = dir * 7.6;
+    e.vz = Math.max(-2.2, Math.min(2.2, (S.player.z - e.z) * 1.8));
+    if (e.bikeRideTimer > 1.85) {
+      e.vx = 0; e.vz = 0;
+      e.dismountBike(false);
+    }
+    return;
+  }
+
+  // Random weapon pickup AI when enemy is currently unarmed
+  if (!e.weaponType) {
+    if (e.targetPickup && !pickups.includes(e.targetPickup)) e.targetPickup = null;
+    e.pickupCheckTimer -= dt;
+    if (!e.targetPickup && e.pickupCheckTimer <= 0) {
+      e.pickupCheckTimer = 0.45 + Math.random() * 0.45;
+      let nearest = null;
+      let bestDist = 7.5;
+      for (let i = 0; i < pickups.length; i++) {
+        const p = pickups[i];
+        if (p.category !== 'weapon' || !p.grounded || p.pickupCooldown > 0) continue;
+        const d = Math.hypot(p.x - e.x, p.z - e.z);
+        if (d < bestDist) { bestDist = d; nearest = p; }
+      }
+      if (nearest && Math.random() < 0.65) e.targetPickup = nearest;
+    }
+
+    if (e.targetPickup) {
+      const tp = e.targetPickup;
+      const mx = tp.x - e.x;
+      const mz = tp.z - e.z;
+      const dist = Math.hypot(mx, mz);
+      if (dist < 0.92) {
+        const idx = pickups.indexOf(tp);
+        if (idx !== -1) {
+          entitiesGroup.remove(tp.group);
+          pickups.splice(idx, 1);
+          e.equipWeapon(tp.type, 999);
+          sfx.pickup();
+          spawnComicPopup('ARMED!', e.x, 2.35, e.z, '');
+        }
+        e.targetPickup = null;
+        e.vx = 0; e.vz = 0;
+        return;
+      }
+      e.facing = mx >= 0 ? 1 : -1;
+      e.vx = (mx / dist) * (e.speed * 1.15);
+      e.vz = (mz / dist) * (e.speed * 0.85);
+      return;
+    }
+  } else {
+    e.targetPickup = null;
+  }
+
+  const dx = S.player.x - e.x;
+  const dz = S.player.z - e.z;
+  e.facing = dx >= 0 ? 1 : -1;
+  const desired = e.archetype === 'boss' ? 1.7 : (e.weaponType ? 1.55 : 1.38);
+  e.aiCooldown -= dt;
+
+  if (Math.abs(dx) > desired || Math.abs(dz) > 0.45) {
+    const tx = S.player.x - e.facing * (desired - 0.15);
+    const mx = tx - e.x, mz = S.player.z - e.z;
+    const d = Math.hypot(mx, mz) || 1;
+    e.vx = (mx / d) * e.speed;
+    e.vz = (mz / d) * (e.speed * 0.72);
+  } else {
+    e.vx = 0; e.vz = 0;
+    if (e.aiCooldown <= 0 && S.player.state !== 'dead') {
+      e.startAttack();
+      e.aiCooldown = e.archetype === 'tactical' ? 0.85 : (e.archetype === 'boss' ? 0.88 : 1.25);
+    }
+  }
+}
+
+function updateApartmentIntro(dt, now) {
+  if (S.introPhase === 'alarm') {
+    S.introTimer -= dt;
+    S.alarmSfxTimer -= dt;
+    S.zzzPopupTimer -= dt;
+    if (S.alarmSfxTimer <= 0) {
+      S.alarmSfxTimer = 0.44;
+      sfx.alarmRing();
+      spawnComicPopup('RING!', alarmClockBasePos.x + 0.15, 1.85, alarmClockBasePos.z, '');
+    }
+    if (S.zzzPopupTimer <= 0) {
+      S.zzzPopupTimer = 0.72;
+      spawnComicPopup('Zzz...', 1.75, 1.95, -1.78, 'heal', 680);
+    }
+
+    // Vibrate & jump the red twin-bell alarm clock!
+    const t = now * 0.001;
+    const jumpH = Math.abs(Math.sin(t * 14.5)) * 0.36;
+    alarmClockGroup.position.set(
+      alarmClockBasePos.x + Math.sin(t * 88) * 0.038,
+      alarmClockBasePos.y + jumpH,
+      alarmClockBasePos.z + Math.cos(t * 72) * 0.02
+    );
+    alarmClockGroup.rotation.set(
+      Math.cos(t * 64) * 0.16,
+      0.25 + Math.sin(t * 48) * 0.14,
+      Math.sin(t * 92) * 0.28
+    );
+    alarmBellHammer.rotation.z = Math.sin(t * 98) * 0.55;
+
+    // Pose Jack lying asleep on his bed (head left on pillow, feet right)
+    S.player.x = 2.98; S.player.y = 0.66; S.player.z = -1.78;
+    S.player.rig.root.position.set(2.98, 0, -1.78);
+    S.player.rig.body.position.y = 0.66;
+    S.player.rig.body.rotation.y = Math.PI * 0.5;
+    S.player.rig.setExpression('idle');
+    S.player.rig.applyPose({
+      bodyX: -1.52, bodyZ: 0.24,
+      pelvisY: 1.06,
+      torsoX: 0.06,
+      headX: 0.14, headY: -0.20,
+      armLX: -2.15, armLZ: -0.35, foreLX: -1.25,
+      armRX: -0.45, armRZ: 0.35, foreRX: -1.25,
+      legLX: -0.18, kneeLX: 0.34,
+      legRX: -0.58, kneeRX: 1.05
+    }, 0.88, false);
+
+    if (S.introTimer <= 0) {
+      S.introPhase = 'wakeup';
+      S.introTimer = WAKEUP_DURATION;
+      alarmClockGroup.position.set(alarmClockBasePos.x, alarmClockBasePos.y, alarmClockBasePos.z);
+      alarmClockGroup.rotation.set(0, 0.25, 0);
+      alarmBellHammer.rotation.z = 0;
+      if (S.player.rig.hat) S.player.rig.hat.visible = true;
+      sfx.jump();
+      spawnComicPopup('WAKE UP!', 2.25, 2.35, -1.2, 'smash');
+    }
+    return;
+  }
+
+  if (S.introPhase === 'wakeup') {
+    S.introTimer -= dt;
+    const p = Math.min(1, Math.max(0, 1 - S.introTimer / WAKEUP_DURATION));
+    S.player.x = 2.98 + p * 0.12;
+    S.player.z = -1.78 + p * 1.98;
+    S.player.y = 0.66 * (1 - p) + Math.sin(p * Math.PI) * 1.85;
+    S.player.facing = 1;
+
+    S.player.rig.root.position.set(S.player.x, 0, S.player.z);
+    S.player.rig.body.position.y = S.player.y;
+    const rotDecay = 1 - Math.min(1, p * 1.45);
+    S.player.rig.body.rotation.y = Math.PI * 0.5 + (Math.PI * 0.36 - Math.PI * 0.5) * p;
+    S.player.rig.setExpression('fight');
+    S.player.rig.applyPose({
+      bodyX: -1.52 * rotDecay, bodyZ: 0.24 * rotDecay,
+      pelvisY: 1.12,
+      torsoX: 0.16, headY: -0.28,
+      legLX: -0.82, kneeLX: 1.18,
+      legRX: 0.30, kneeRX: 0.72,
+      armLX: -1.15, armLZ: -0.42, foreLX: -1.05,
+      armRX: 0.32, armRZ: 0.45, foreRX: -0.95
+    }, 0.55, false);
+
+    if (S.introTimer <= 0) {
+      S.introPhase = 'none';
+      S.player.y = 0;
+      S.player.vy = 0;
+      S.player.state = 'idle';
+      S.player.rig.body.position.y = 0;
+      S.player.rig.body.rotation.set(0, Math.PI * 0.36, 0);
+      S.player.rig.shadow.visible = true;
+      spawnDustRing(S.player.x, S.player.z);
+      document.getElementById('objective-text').textContent = 'BREAK DOOR 301!';
+      document.getElementById('go-indicator').classList.add('active');
+      sfx.goChime();
+    }
+  }
+}
+
+  Object.assign(DB, {
+    WAVES,
+    CORRIDOR_WAVES,
+    LOBBY_WAVES,
+    resetInputs,
+    clearWorld,
+    resetApartmentEntities,
+    spawnDoorDebris,
+    enterLobbyScene,
+    enterOfficeScene,
+    startNewGame,
+    useContinue,
+    hideAllScreens,
+    triggerCorridorWave,
+    triggerLobbyWave,
+    triggerWave,
+    updateHUD,
+    updateComboUI,
+    checkPlayerAttacks,
+    updateEnemyAI,
+    updateApartmentIntro,
+  });
+})(window.DailyBrawl);

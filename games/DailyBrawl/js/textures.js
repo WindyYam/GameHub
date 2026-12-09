@@ -1,0 +1,918 @@
+// ===========================================================================
+// PROCEDURAL CANVAS2D CHARACTER FACES, UNIFORMS & HUD PORTRAITS
+// ===========================================================================
+(function (DB) {
+  'use strict';
+  const { makeCanvasTex, roundRect } = DB;
+
+// Realistic Comic-Book 5-Expression Face Textures (Loomis proportions mapped seamlessly to sculpted head!)
+// Expressions: 'idle' | 'fight' | 'hit' | 'hurt' | 'defeated'
+function makeFaceTexture(archetype, expr = 'idle') {
+  return makeCanvasTex(512, 512, (ctx) => {
+    const skinMap = {
+      jack: '#f3c19b',
+      guard: '#f0bd97',
+      tactical: '#9b643c',
+      heavy: '#ecb790',
+      boss: '#e9b28a',
+      granny: '#f4c7a8',
+      pajama: '#ecc09d',
+      brute: '#e8b38d',
+      janitor: '#edb995',
+      delivery: '#f0be99'
+    };
+    const shadowMap = {
+      jack: '#cf8e67',
+      guard: '#ca8964',
+      tactical: '#6e4021',
+      heavy: '#c4835f',
+      boss: '#be7d59',
+      granny: '#cf9678',
+      pajama: '#c58d6c',
+      brute: '#bf805d',
+      janitor: '#c68864',
+      delivery: '#ca8a64'
+    };
+    const skin = skinMap[archetype] || '#f3c19b';
+    const shadow = shadowMap[archetype] || '#cf8e67';
+
+    ctx.fillStyle = skin;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Realistic craniofacial contour shading (temples, cheekbones, hollow under-cheek, brow shadow, chin cleft)
+    ctx.fillStyle = shadow;
+    ctx.globalAlpha = 0.24;
+    // Temple & jaw side planes
+    ctx.fillRect(0, 0, 74, 512);
+    ctx.fillRect(438, 0, 74, 512);
+    // Under-cheekbone contour
+    ctx.beginPath(); ctx.moveTo(118, 286); ctx.lineTo(175, 314); ctx.lineTo(146, 368); ctx.lineTo(106, 336); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(394, 286); ctx.lineTo(337, 314); ctx.lineTo(366, 368); ctx.lineTo(406, 336); ctx.closePath(); ctx.fill();
+    // Eye socket shadow under brow ridge
+    ctx.beginPath(); ctx.ellipse(180, 224, 52, 20, 0.08, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(332, 224, 52, 20, -0.08, 0, Math.PI * 2); ctx.fill();
+    // Nose side shadow & under-lip shadow
+    ctx.beginPath(); ctx.moveTo(256, 226); ctx.lineTo(276, 306); ctx.lineTo(248, 310); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(256, 412, 34, 12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1.0;
+
+    // Tactical trimmed beard & jawline stubble / Pajama neighbor scruff
+    if (archetype === 'tactical') {
+      ctx.fillStyle = '#1b181c';
+      ctx.beginPath();
+      ctx.moveTo(118, 318);
+      ctx.quadraticCurveTo(140, 444, 256, 466);
+      ctx.quadraticCurveTo(372, 444, 394, 318);
+      ctx.lineTo(362, 326);
+      ctx.quadraticCurveTo(340, 396, 256, 410);
+      ctx.quadraticCurveTo(172, 396, 150, 326);
+      ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(182, 356); ctx.quadraticCurveTo(256, 338, 330, 356);
+      ctx.lineTo(336, 376); ctx.quadraticCurveTo(256, 364, 176, 376);
+      ctx.closePath(); ctx.fill();
+    } else if (archetype === 'pajama') {
+      ctx.fillStyle = 'rgba(72, 58, 48, 0.34)';
+      ctx.beginPath();
+      ctx.moveTo(132, 332);
+      ctx.quadraticCurveTo(156, 446, 256, 462);
+      ctx.quadraticCurveTo(356, 446, 380, 332);
+      ctx.lineTo(344, 352);
+      ctx.quadraticCurveTo(256, 344, 168, 352);
+      ctx.closePath(); ctx.fill();
+    } else if (archetype === 'granny') {
+      // Rosy blush & smile-line wrinkles
+      ctx.fillStyle = 'rgba(225, 110, 115, 0.25)';
+      ctx.beginPath(); ctx.ellipse(152, 294, 28, 16, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(360, 294, 28, 16, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Bruise / scuff marks when hurt or defeated!
+    if (expr === 'hurt' || expr === 'defeated') {
+      ctx.fillStyle = expr === 'defeated' ? 'rgba(138, 52, 82, 0.42)' : 'rgba(176, 62, 68, 0.28)';
+      ctx.beginPath(); ctx.ellipse(158, 296, 34, 18, -0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#6c222a'; ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(142, 292); ctx.lineTo(164, 298);
+      ctx.moveTo(148, 302); ctx.lineTo(172, 306);
+      ctx.stroke();
+      if (expr === 'defeated') {
+        // Second bruise on opposite brow/cheek
+        ctx.fillStyle = 'rgba(120, 48, 86, 0.45)';
+        ctx.beginPath(); ctx.ellipse(348, 286, 30, 16, 0.2, 0, Math.PI * 2); ctx.fill();
+      }
+      // Comic blue sweat droplet on temple when hurt!
+      if (expr === 'hurt') {
+        ctx.fillStyle = '#7ce2ff'; ctx.strokeStyle = '#141822'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(392, 162); ctx.quadraticCurveTo(412, 198, 392, 206); ctx.quadraticCurveTo(372, 198, 392, 162); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      }
+    }
+
+    ctx.strokeStyle = '#141822';
+    ctx.lineWidth = 8;
+
+    // ---- EYES & EYEBROWS (at realistic vertical midpoint: y ~ 236) ----
+    if (archetype === 'boss') {
+      // Commander reflective sunglasses (cracked slightly when defeated!)
+      ctx.fillStyle = '#141926';
+      roundRect(ctx, 118, 212, 118, 56, 10); ctx.fill(); ctx.stroke();
+      roundRect(ctx, 276, 212, 118, 56, 10); ctx.fill(); ctx.stroke();
+      ctx.fillRect(232, 228, 48, 12);
+      ctx.fillStyle = '#6ce2ff';
+      ctx.beginPath(); ctx.moveTo(132, 260); ctx.lineTo(160, 218); ctx.lineTo(182, 218); ctx.lineTo(154, 260); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(290, 260); ctx.lineTo(318, 218); ctx.lineTo(340, 218); ctx.lineTo(312, 260); ctx.closePath(); ctx.fill();
+      if (expr === 'defeated') {
+        ctx.strokeStyle = '#e0f7ff'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(148, 218); ctx.lineTo(176, 246); ctx.lineTo(168, 264); ctx.stroke();
+      }
+    } else if (expr === 'hurt') {
+      // Intense realistic pain: tightly squeezed wincing eyes + crow's feet + distressed upturned brows!
+      ctx.lineWidth = 11;
+      ctx.beginPath();
+      ctx.moveTo(134, 224); ctx.lineTo(212, 244); ctx.lineTo(134, 260);
+      ctx.moveTo(378, 224); ctx.lineTo(300, 244); ctx.lineTo(378, 260);
+      ctx.stroke();
+      // Crow's-feet squeeze lines
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(124, 236); ctx.lineTo(144, 242); ctx.moveTo(388, 236); ctx.lineTo(368, 242);
+      ctx.stroke();
+      // Pained upturned inner brows
+      ctx.strokeStyle = archetype === 'jack' ? '#4a2614' : '#181b22';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(126, 212); ctx.lineTo(216, 192);
+      ctx.moveTo(386, 212); ctx.lineTo(296, 192);
+      ctx.stroke();
+    } else if (expr === 'defeated') {
+      // Knocked-out / defeated eyes: dazed heavy-lidded X / rolled-back KO eyes!
+      ctx.lineWidth = 11;
+      ctx.strokeStyle = '#141822';
+      ctx.beginPath();
+      // Crisp comic KO X-eyes with bruised under-eye bags
+      ctx.moveTo(144, 222); ctx.lineTo(206, 262); ctx.moveTo(206, 222); ctx.lineTo(144, 262);
+      ctx.moveTo(306, 222); ctx.lineTo(368, 262); ctx.moveTo(368, 222); ctx.lineTo(306, 262);
+      ctx.stroke();
+      // Droopy defeated brows
+      ctx.strokeStyle = archetype === 'jack' ? '#4a2614' : '#181b22';
+      ctx.lineWidth = 13;
+      ctx.beginPath();
+      ctx.moveTo(130, 206); ctx.lineTo(212, 194);
+      ctx.moveTo(382, 206); ctx.lineTo(300, 194);
+      ctx.stroke();
+    } else {
+      // Realistic sharp comic eyes (proportions tailored for realistic face!)
+      const eyeH = (expr === 'fight' || expr === 'hit') ? 24 : 28;
+      ctx.fillStyle = '#ffffff';
+      ctx.lineWidth = 7.5;
+      // Left eye
+      ctx.beginPath();
+      ctx.moveTo(132, 228); ctx.lineTo(216, 234); ctx.lineTo(210, 234 + eyeH); ctx.lineTo(140, 232 + eyeH);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // Right eye
+      ctx.beginPath();
+      ctx.moveTo(380, 228); ctx.lineTo(296, 234); ctx.lineTo(302, 234 + eyeH); ctx.lineTo(372, 232 + eyeH);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      // Irises & focused pupils
+      ctx.fillStyle = archetype === 'jack' ? '#42291c' : '#1c2636';
+      ctx.beginPath(); ctx.arc(178, 245, 13.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(334, 245, 13.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#10141e';
+      ctx.beginPath(); ctx.arc(179, 245, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(335, 245, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(172, 240, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(328, 240, 4.5, 0, Math.PI * 2); ctx.fill();
+
+      // Crisp upper eyelid ink line
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(126, 226); ctx.lineTo(220, 234);
+      ctx.moveTo(386, 226); ctx.lineTo(292, 234);
+      ctx.stroke();
+
+      // Realistic expressive eyebrows (angled sharper during 'fight' and 'hit'!)
+      ctx.strokeStyle = archetype === 'jack' ? '#4a2614' : '#181b22';
+      ctx.lineWidth = 15;
+      if (expr === 'hit') {
+        // Fierce confident smirk-brow (one cocked slightly higher, intense focus!)
+        ctx.beginPath();
+        ctx.moveTo(122, 198); ctx.lineTo(220, 218);
+        ctx.moveTo(390, 188); ctx.lineTo(292, 214);
+        ctx.stroke();
+      } else {
+        const drop = expr === 'fight' ? 24 : 13;
+        ctx.beginPath();
+        ctx.moveTo(124, 196); ctx.lineTo(222, 204 + drop);
+        ctx.moveTo(388, 196); ctx.lineTo(290, 204 + drop);
+        ctx.stroke();
+      }
+      // Brow tension furrow lines
+      ctx.strokeStyle = '#141822'; ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(246, 210); ctx.lineTo(246, 232);
+      ctx.moveTo(266, 210); ctx.lineTo(266, 232);
+      ctx.stroke();
+    }
+
+    // Sculpted comic nose bridge & nostrils (clean minimal comic ink — 3D mesh provides volume!)
+    ctx.strokeStyle = '#141822';
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.moveTo(256, 266); ctx.lineTo(262, 304); ctx.lineTo(246, 310);
+    ctx.stroke();
+
+    // Round comic wire-rimmed glasses for Granny neighbor!
+    if (archetype === 'granny') {
+      ctx.strokeStyle = '#242936';
+      ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.arc(176, 244, 46, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(336, 244, 46, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(222, 242); ctx.lineTo(290, 242); ctx.stroke();
+    }
+
+    // ---- MOUTH & MUSTACHE (5 distinct emotional expressions!) ----
+    ctx.strokeStyle = '#141822';
+    ctx.lineWidth = 7.5;
+    if (archetype === 'heavy' || archetype === 'boss') {
+      // Open mouth sits neatly below the bold handlebar mustache when shouting / hurt / KO!
+      if (expr === 'hurt' || expr === 'fight' || expr === 'defeated') {
+        ctx.fillStyle = '#6c1a20';
+        roundRect(ctx, 212, 376, 88, expr === 'defeated' ? 32 : 38, 12); ctx.fill(); ctx.stroke();
+        if (expr === 'fight' || expr === 'hurt') {
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(220, 378, 72, 13);
+        }
+      }
+      // Bold iconic comic handlebar mustache (thick & expressive!)
+      ctx.fillStyle = archetype === 'boss' ? '#454e59' : '#4a2c1d';
+      ctx.beginPath();
+      ctx.moveTo(156, 376);
+      ctx.quadraticCurveTo(186, 330, 256, 342);
+      ctx.quadraticCurveTo(326, 330, 356, 376);
+      ctx.quadraticCurveTo(314, 388, 256, 370);
+      ctx.quadraticCurveTo(198, 388, 156, 376);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    } else if (expr === 'fight') {
+      // Fierce open battle-cry / shouting mouth!
+      ctx.fillStyle = '#751b22';
+      ctx.beginPath();
+      ctx.moveTo(194, 360);
+      ctx.quadraticCurveTo(256, 346, 318, 360);
+      ctx.quadraticCurveTo(324, 416, 256, 418);
+      ctx.quadraticCurveTo(188, 416, 194, 360);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(204, 362, 104, 16);
+      ctx.fillRect(212, 400, 88, 12);
+      ctx.fillStyle = '#d9525a';
+      ctx.beginPath(); ctx.ellipse(256, 394, 32, 10, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.stroke();
+    } else if (expr === 'hit') {
+      // Fierce confident triumphant battle-grin when landing a big hit!
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(192, 370);
+      ctx.quadraticCurveTo(258, 360, 326, 350);
+      ctx.quadraticCurveTo(318, 394, 256, 398);
+      ctx.quadraticCurveTo(204, 396, 192, 370);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(200, 378); ctx.quadraticCurveTo(260, 376, 318, 366); ctx.stroke();
+    } else if (expr === 'hurt') {
+      // Agonized pain grimace (clenched bared teeth + wide strained mouth!)
+      ctx.fillStyle = '#681920';
+      ctx.beginPath();
+      ctx.moveTo(186, 374);
+      ctx.quadraticCurveTo(256, 348, 326, 374);
+      ctx.quadraticCurveTo(322, 422, 256, 420);
+      ctx.quadraticCurveTo(190, 422, 186, 374);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(202, 370, 108, 17);
+      ctx.fillRect(208, 400, 96, 14);
+      ctx.strokeRect(202, 370, 108, 17);
+    } else if (expr === 'defeated') {
+      // Slack dazed KO groan mouth!
+      ctx.fillStyle = '#5c1920';
+      ctx.beginPath();
+      ctx.ellipse(256, 392, 40, 22, 0.08, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#d9626c';
+      ctx.beginPath(); ctx.ellipse(268, 406, 22, 12, 0.25, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    } else {
+      // Realistic focused / determined closed mouth line + subtle lower lip shadow
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(208, 376);
+      ctx.quadraticCurveTo(256, 372, 304, 374);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = shadow;
+      ctx.beginPath(); ctx.moveTo(234, 392); ctx.lineTo(278, 392); ctx.stroke();
+    }
+  });
+}
+
+const faceTexCache = {};
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery'].forEach((a) => {
+  faceTexCache[a] = {
+    idle:     makeFaceTexture(a, 'idle'),
+    fight:    makeFaceTexture(a, 'fight'),
+    hit:      makeFaceTexture(a, 'hit'),
+    hurt:     makeFaceTexture(a, 'hurt'),
+    defeated: makeFaceTexture(a, 'defeated')
+  };
+});
+
+// Detailed Comic Torso Uniform / Shirt Textures (with crisp inked folds, stitching & patches!)
+function makeTorsoTexture(archetype) {
+  return makeCanvasTex(512, 512, (ctx, w, h) => {
+    if (archetype === 'jack') {
+      ctx.fillStyle = '#f6f8fc';
+      ctx.fillRect(0, 0, w, h);
+      // Subtle shaded underside near waist tuck
+      const wg = ctx.createLinearGradient(0, 340, 0, 512);
+      wg.addColorStop(0, 'rgba(90, 108, 134, 0)');
+      wg.addColorStop(1, 'rgba(65, 82, 108, 0.24)');
+      ctx.fillStyle = wg; ctx.fillRect(0, 340, w, 172);
+      // Center button placket at u = 0.5 (x = 256)
+      ctx.strokeStyle = '#202634';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(246, 40); ctx.lineTo(246, 500); ctx.moveTo(266, 40); ctx.lineTo(266, 500); ctx.stroke();
+      for (let y = 130; y <= 440; y += 72) {
+        ctx.fillStyle = '#d4dde8';
+        ctx.beginPath(); ctx.arc(256, y, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      // Left chest pocket with crisp dark stitching
+      ctx.strokeStyle = '#252d3c';
+      ctx.lineWidth = 4.5;
+      ctx.strokeRect(290, 175, 58, 66);
+      // Bold comic cloth fold & muscle tension lines
+      ctx.strokeStyle = '#4c5c74';
+      ctx.lineWidth = 4.5;
+      [
+        [184, 412, 236, 366], [328, 412, 276, 366],
+        [152, 290, 214, 248], [360, 290, 298, 248],
+        [196, 456, 240, 428], [316, 456, 272, 428],
+        [170, 195, 224, 178], [342, 195, 288, 178]
+      ].forEach(([x1, y1, x2, y2]) => {
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      });
+      // Subtle battle-scuff dust mark near shoulder (like design image!)
+      ctx.fillStyle = 'rgba(130, 100, 74, 0.24)';
+      ctx.beginPath(); ctx.ellipse(320, 118, 26, 12, 0.25, 0, Math.PI * 2); ctx.fill();
+    } else if (archetype === 'granny') {
+      // Warm oatmeal-tan knitted cardigan over cream blouse + pearl brooch
+      ctx.fillStyle = '#c9ae8c'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f5eedc';
+      ctx.beginPath(); ctx.moveTo(200, 40); ctx.lineTo(312, 40); ctx.lineTo(276, 480); ctx.lineTo(236, 480); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#4a3828'; ctx.lineWidth = 5; ctx.stroke();
+      // Cozy ribbed sweater knit lines & buttons
+      ctx.strokeStyle = 'rgba(92, 68, 46, 0.32)'; ctx.lineWidth = 4;
+      for (let y = 70; y < h - 40; y += 44) {
+        ctx.beginPath(); ctx.moveTo(60, y); ctx.lineTo(210, y + 12); ctx.moveTo(302, y + 12); ctx.lineTo(452, y); ctx.stroke();
+      }
+      ctx.fillStyle = '#6c4f38';
+      for (let y = 160; y <= 400; y += 78) { ctx.beginPath(); ctx.arc(224, y, 7, 0, Math.PI * 2); ctx.fill(); }
+    } else if (archetype === 'pajama') {
+      // Unbuttoned beige bathrobe open over chest & blue striped pajama shirt trim
+      ctx.fillStyle = '#c8af8c'; ctx.fillRect(0, 0, w, h);
+      // Exposed chest V-opening
+      ctx.fillStyle = '#ecc09d';
+      ctx.beginPath(); ctx.moveTo(192, 32); ctx.lineTo(320, 32); ctx.lineTo(278, 390); ctx.lineTo(234, 390); ctx.closePath(); ctx.fill();
+      // Bathrobe shawl lapel folds & tied belt sash
+      ctx.strokeStyle = '#3c2e22'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(192, 32); ctx.lineTo(234, 390); ctx.moveTo(320, 32); ctx.lineTo(278, 390); ctx.stroke();
+      ctx.fillStyle = '#b49872'; ctx.fillRect(0, 390, w, 46); ctx.strokeRect(0, 390, w, 46);
+    } else if (archetype === 'brute') {
+      // Muscular bare shoulders & ribbed white athletic tank top!
+      ctx.fillStyle = '#e8b38d'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f4f6f9';
+      ctx.beginPath();
+      ctx.moveTo(116, 48); ctx.lineTo(196, 48); ctx.quadraticCurveTo(256, 132, 316, 48); ctx.lineTo(396, 48);
+      ctx.quadraticCurveTo(372, 180, 440, 210); ctx.lineTo(440, h); ctx.lineTo(72, h); ctx.lineTo(72, 210);
+      ctx.quadraticCurveTo(140, 180, 116, 48);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#202634'; ctx.lineWidth = 5; ctx.stroke();
+      // Vertical cotton rib texture & pectoral fold lines
+      ctx.strokeStyle = 'rgba(82, 98, 120, 0.24)'; ctx.lineWidth = 3;
+      for (let rx = 140; rx <= 372; rx += 28) { ctx.beginPath(); ctx.moveTo(rx, 130); ctx.lineTo(rx, h - 20); ctx.stroke(); }
+      ctx.strokeStyle = '#5c6b7c'; ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(164, 240); ctx.quadraticCurveTo(212, 266, 248, 250);
+      ctx.moveTo(348, 240); ctx.quadraticCurveTo(300, 266, 264, 250); ctx.stroke();
+    } else if (archetype === 'janitor') {
+      // Blue work shirt + bright neon high-vis safety vest matching reference!
+      ctx.fillStyle = '#3d6ea8'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#d9ef32';
+      ctx.fillRect(102, 58, 134, 410);
+      ctx.fillRect(276, 58, 134, 410);
+      ctx.fillStyle = '#202834';
+      ctx.fillRect(244, 58, 24, 410);
+      ctx.strokeStyle = '#18202c'; ctx.lineWidth = 5;
+      ctx.strokeRect(102, 58, 134, 410); ctx.strokeRect(276, 58, 134, 410);
+      // Horizontal silver reflective safety bands
+      ctx.fillStyle = '#e8f0f6';
+      ctx.fillRect(102, 290, 308, 34); ctx.strokeRect(102, 290, 308, 34);
+      ctx.fillRect(102, 372, 308, 34); ctx.strokeRect(102, 372, 308, 34);
+    } else if (archetype === 'delivery') {
+      // Red & navy express courier zip polo with white stripe + brown satchel strap!
+      ctx.fillStyle = '#243a62'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#d82c2c';
+      ctx.fillRect(70, 56, 372, 220);
+      ctx.fillStyle = '#f5f7fa';
+      ctx.fillRect(70, 268, 372, 24);
+      ctx.strokeStyle = '#141a24'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(256, 56); ctx.lineTo(256, 360); ctx.stroke();
+      // Diagonal courier satchel strap
+      ctx.fillStyle = '#7c4e28';
+      ctx.beginPath(); ctx.moveTo(118, 40); ctx.lineTo(164, 40); ctx.lineTo(400, 480); ctx.lineTo(350, 480); ctx.closePath(); ctx.fill(); ctx.stroke();
+      // Express chest patch
+      ctx.fillStyle = '#ffd54f'; ctx.fillRect(284, 146, 68, 34); ctx.strokeRect(284, 146, 68, 34);
+    } else if (archetype === 'tactical') {
+      // Dark navy under-shirt + High-vis Neon Yellow-Green Diamond-Mesh Tactical Vest!
+      ctx.fillStyle = '#202e44';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#d0ef28';
+      ctx.fillRect(0, 56, w, 405);
+      // Fine hi-vis safety mesh diamond texture
+      ctx.strokeStyle = 'rgba(92, 118, 16, 0.28)';
+      ctx.lineWidth = 2;
+      for (let x = -h; x < w + h; x += 18) {
+        ctx.beginPath(); ctx.moveTo(x, 56); ctx.lineTo(x + 405, 461); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + 405, 56); ctx.lineTo(x, 461); ctx.stroke();
+      }
+      // Heavy dark tactical webbing & trim
+      ctx.fillStyle = '#18202c';
+      ctx.fillRect(0, 52, w, 18);
+      ctx.fillRect(0, 444, w, 26);
+      ctx.fillRect(106, 68, 26, 380);
+      ctx.fillRect(380, 68, 26, 380);
+      // Crisp gleaming silver-white horizontal & vertical reflective strips!
+      const drawReflective = (x, y, rw, rh) => {
+        ctx.fillStyle = '#dfe9f2'; ctx.fillRect(x, y, rw, rh);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(x, y + 4, rw, 8);
+        ctx.strokeStyle = '#141924'; ctx.lineWidth = 5; ctx.strokeRect(x, y, rw, rh);
+      };
+      drawReflective(0, 280, w, 36);
+      drawReflective(0, 362, w, 36);
+      drawReflective(184, 68, 30, 376);
+      drawReflective(298, 68, 30, 376);
+      drawReflective(40, 68, 28, 376);
+      drawReflective(444, 68, 28, 376);
+      // Center heavy zipper & tactical chest pouches with buckles
+      ctx.strokeStyle = '#121620'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(256, 52); ctx.lineTo(256, 468); ctx.stroke();
+      [170, 282].forEach((px) => {
+        ctx.fillStyle = '#222d3c'; ctx.fillRect(px, 162, 60, 76); ctx.strokeRect(px, 162, 60, 76);
+        ctx.fillStyle = '#38485c'; ctx.fillRect(px + 6, 168, 48, 22); ctx.strokeRect(px + 6, 168, 48, 22);
+      });
+    } else {
+      // Security Guard / Heavy / Boss Crisp Detailed Navy Uniform Shirt
+      const baseCol = archetype === 'boss' ? '#192b52' : '#2f5992';
+      ctx.fillStyle = baseCol;
+      ctx.fillRect(0, 0, w, h);
+      // Subtle comic torso shading & fabric folds
+      ctx.strokeStyle = '#172844'; ctx.lineWidth = 4.5;
+      [[158, 368, 226, 336], [354, 368, 286, 336], [164, 424, 230, 396], [348, 424, 282, 396]].forEach(([x1, y1, x2, y2]) => {
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      });
+      // Center dark tie & placket with crisp highlight
+      ctx.strokeStyle = '#121622'; ctx.lineWidth = 5;
+      ctx.fillStyle = '#182234';
+      ctx.beginPath();
+      ctx.moveTo(244, 60); ctx.lineTo(268, 60); ctx.lineTo(274, 410); ctx.lineTo(256, 452); ctx.lineTo(238, 410);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = '#384b68'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(252, 82); ctx.lineTo(250, 390); ctx.stroke();
+      // Buttoned chest pockets with pointed flaps & gold buttons
+      ctx.strokeStyle = '#121622'; ctx.lineWidth = 5;
+      [170, 284].forEach((px) => {
+        ctx.fillStyle = archetype === 'boss' ? '#13203e' : '#26497a';
+        ctx.fillRect(px, 198, 58, 76);
+        ctx.strokeRect(px, 198, 58, 76);
+        ctx.beginPath(); ctx.moveTo(px, 198); ctx.lineTo(px + 29, 226); ctx.lineTo(px + 58, 198); ctx.stroke();
+        ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(px + 29, 219, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      });
+      // Crisp "SECURITY" patch above left chest pocket
+      ctx.fillStyle = '#141e30'; ctx.fillRect(278, 150, 76, 28); ctx.strokeRect(278, 150, 76, 28);
+      ctx.fillStyle = '#ffe066'; ctx.font = 'bold 14px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('SECURITY', 316, 169);
+      // Gleaming gold shield badge on right chest
+      ctx.fillStyle = '#ffd54f';
+      ctx.beginPath();
+      ctx.moveTo(199, 142); ctx.lineTo(218, 154); ctx.lineTo(214, 184); ctx.lineTo(199, 195); ctx.lineTo(184, 184); ctx.lineTo(180, 154);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff59d'; ctx.beginPath(); ctx.arc(199, 167, 7, 0, Math.PI * 2); ctx.fill();
+      // Back "SECURITY" print
+      ctx.fillStyle = '#ffe066'; ctx.font = 'bold 28px "Chakra Petch", sans-serif';
+      ctx.fillText('SECURITY', 32, 195); ctx.fillText('SECURITY', 480, 195);
+    }
+  });
+}
+
+// Comic Trouser Crease & Seam Texture + Guard Shoulder Patch Sleeve Texture!
+function makePantsTexture(baseHex, stripeHex) {
+  return makeCanvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = baseHex; ctx.fillRect(0, 0, w, h);
+    // Subtle woven fabric texture
+    for (let i = 0; i < 400; i++) {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(10,14,22,0.10)';
+      ctx.fillRect((i * 41) % w, (i * 79) % h, 2, 4);
+    }
+    // Crisp inked vertical trouser pleat & side seam stripe!
+    ctx.strokeStyle = stripeHex; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(64, 0); ctx.lineTo(64, h); ctx.moveTo(192, 0); ctx.lineTo(192, h); ctx.stroke();
+    // Knee / thigh comic fold hatching lines
+    ctx.strokeStyle = 'rgba(14, 18, 28, 0.42)'; ctx.lineWidth = 4;
+    [[30, 86, 88, 72], [150, 92, 210, 76], [42, 178, 96, 166], [162, 184, 218, 170]].forEach(([x1, y1, x2, y2]) => {
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    });
+  });
+}
+
+function makeSleeveTexture(archetype) {
+  return makeCanvasTex(256, 256, (ctx, w, h) => {
+    const col = archetype === 'jack'
+      ? '#f5f7fb'
+      : (archetype === 'granny' ? '#c9ae8c' : (archetype === 'pajama' ? '#c8af8c' : (archetype === 'brute' ? '#e8b38d' : (archetype === 'janitor' ? '#3d6ea8' : (archetype === 'delivery' ? '#d82c2c' : (archetype === 'tactical' ? '#24344c' : (archetype === 'boss' ? '#192b52' : '#2f5992')))))));
+    ctx.fillStyle = col; ctx.fillRect(0, 0, w, h);
+    // Inked cloth crease lines around sleeve
+    ctx.strokeStyle = archetype === 'jack' ? '#6d7e96' : (archetype === 'brute' ? '#b87e58' : '#141d2e'); ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(20, 180); ctx.lineTo(110, 164); ctx.moveTo(140, 166); ctx.lineTo(235, 182); ctx.stroke();
+    // Gold-trimmed Security Shoulder Emblem Patch on Guard/Heavy/Boss sleeves!
+    if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss') {
+      [64, 192].forEach((cx) => {
+        ctx.fillStyle = '#182338';
+        ctx.beginPath();
+        ctx.moveTo(cx, 62); ctx.lineTo(cx + 28, 76); ctx.lineTo(cx + 22, 128); ctx.lineTo(cx, 142); ctx.lineTo(cx - 22, 128); ctx.lineTo(cx - 28, 76);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 6; ctx.stroke();
+        ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(cx, 98, 9, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+  });
+}
+
+const torsoTexCache = {};
+const pantsTexCache = {};
+const sleeveTexCache = {};
+const pantsCols = {
+  jack: ['#525864', '#2e333c'],
+  guard: ['#243754', '#141e30'],
+  tactical: ['#222e3e', '#121822'],
+  heavy: ['#21324c', '#131d2e'],
+  boss: ['#192238', '#0d1220'],
+  granny: ['#6c4b6e', '#462c48'],
+  pajama: ['#8fb8df', '#f4f8fc'],
+  brute: ['#828b96', '#4a525c'],
+  janitor: ['#485462', '#262e38'],
+  delivery: ['#22385c', '#121e34']
+};
+['jack', 'guard', 'tactical', 'heavy', 'boss', 'granny', 'pajama', 'brute', 'janitor', 'delivery'].forEach((a) => {
+  torsoTexCache[a] = makeTorsoTexture(a);
+  pantsTexCache[a] = makePantsTexture(pantsCols[a][0], pantsCols[a][1]);
+  sleeveTexCache[a] = makeSleeveTexture(a);
+});
+
+// High-Craft Reactive Comic Portraits for HUD (reacts to idle / fight / hit / hurt / defeated!)
+const portraitCacheKey = {};
+function drawPortrait(canvasId, type, expr = 'idle') {
+  const key = `${type}:${expr}`;
+  if (portraitCacheKey[canvasId] === key) return;
+  portraitCacheKey[canvasId] = key;
+
+  const c = document.getElementById(canvasId);
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  // Dynamic arcade portrait backdrop matching expression state!
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  if (expr === 'defeated') { bg.addColorStop(0, '#3e4756'); bg.addColorStop(1, '#181c24'); }
+  else if (expr === 'hurt') { bg.addColorStop(0, '#d84336'); bg.addColorStop(1, '#581212'); }
+  else if (expr === 'hit') { bg.addColorStop(0, '#ffb732'); bg.addColorStop(1, '#c84b14'); }
+  else if (type === 'jack') { bg.addColorStop(0, '#78b8e8'); bg.addColorStop(1, '#2f5887'); }
+  else if (type === 'boss') { bg.addColorStop(0, '#c94326'); bg.addColorStop(1, '#4a140d'); }
+  else if (type === 'tactical') { bg.addColorStop(0, '#5d7382'); bg.addColorStop(1, '#24313d'); }
+  else { bg.addColorStop(0, '#69849e'); bg.addColorStop(1, '#2d4158'); }
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+  // Action speed lines during fight / hit / hurt
+  ctx.fillStyle = (expr === 'fight' || expr === 'hit') ? 'rgba(255,248,180,0.22)' : 'rgba(255,255,255,0.12)';
+  ctx.beginPath(); ctx.moveTo(0, 24); ctx.lineTo(w, 0); ctx.lineTo(w, 28); ctx.lineTo(0, 56); ctx.closePath(); ctx.fill();
+  if (expr === 'hit' || expr === 'fight') {
+    ctx.beginPath(); ctx.moveTo(0, 74); ctx.lineTo(w, 42); ctx.lineTo(w, 58); ctx.lineTo(0, 94); ctx.closePath(); ctx.fill();
+  }
+
+  const ink = '#141822';
+  ctx.strokeStyle = ink;
+
+  // Shoulders & Uniform / Shirt
+  ctx.lineWidth = 4;
+  const shirtCol = type === 'jack'
+    ? '#f5f8fc'
+    : (type === 'granny' ? '#c9ae8c' : (type === 'pajama' ? '#c8af8c' : (type === 'brute' ? '#e8b38d' : (type === 'janitor' ? '#d9ef32' : (type === 'delivery' ? '#d82c2c' : (type === 'tactical' ? '#d4f034' : (type === 'boss' ? '#1c2f57' : '#315991')))))));
+  ctx.fillStyle = shirtCol;
+  ctx.beginPath();
+  ctx.moveTo(6, h); ctx.quadraticCurveTo(14, 94, 42, 88); ctx.lineTo(86, 88); ctx.quadraticCurveTo(114, 94, 122, h);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // Shirt collar & tie
+  if (type === 'jack') {
+    ctx.fillStyle = '#dde5ef';
+    ctx.beginPath(); ctx.moveTo(42, 88); ctx.lineTo(64, 110); ctx.lineTo(86, 88); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#e52b2b';
+    ctx.beginPath(); ctx.moveTo(57, 102); ctx.lineTo(71, 102); ctx.lineTo(74, h); ctx.lineTo(54, h); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'brute') {
+    ctx.fillStyle = '#f4f6f9';
+    ctx.beginPath(); ctx.moveTo(30, 88); ctx.lineTo(44, 88); ctx.quadraticCurveTo(64, 114, 84, 88); ctx.lineTo(98, 88); ctx.lineTo(98, h); ctx.lineTo(30, h); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'granny') {
+    ctx.fillStyle = '#f5eedc';
+    ctx.beginPath(); ctx.moveTo(48, 88); ctx.lineTo(64, 114); ctx.lineTo(80, 88); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'pajama') {
+    ctx.fillStyle = '#ecc09d';
+    ctx.beginPath(); ctx.moveTo(48, 88); ctx.lineTo(64, 120); ctx.lineTo(80, 88); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'granny') {
+    // Silver hair & colorful curlers + wire glasses on portrait!
+    ctx.strokeStyle = '#181e28'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(50, 54, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(78, 54, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#d4dbe4';
+    ctx.beginPath(); ctx.arc(42, 28, 13, 0, Math.PI * 2); ctx.arc(64, 22, 15, 0, Math.PI * 2); ctx.arc(86, 28, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ff80ab';
+    roundRect(ctx, 40, 14, 14, 10, 4); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#4fc3f7';
+    roundRect(ctx, 70, 14, 14, 10, 4); ctx.fill(); ctx.stroke();
+  } else if (type === 'pajama') {
+    // Messy tousled bedhead spikes
+    ctx.fillStyle = '#5c402c';
+    ctx.beginPath();
+    ctx.moveTo(30, 42); ctx.lineTo(24, 20); ctx.lineTo(44, 24); ctx.lineTo(56, 8); ctx.lineTo(68, 22);
+    ctx.lineTo(86, 10); ctx.lineTo(98, 24); ctx.lineTo(100, 42); ctx.quadraticCurveTo(64, 30, 30, 42);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'brute') {
+    // Short dark receding hairline
+    ctx.fillStyle = '#3c2618';
+    ctx.beginPath();
+    ctx.moveTo(34, 42); ctx.quadraticCurveTo(38, 16, 64, 18); ctx.quadraticCurveTo(90, 16, 94, 42);
+    ctx.quadraticCurveTo(78, 30, 64, 35); ctx.quadraticCurveTo(50, 30, 34, 42);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'janitor') {
+    ctx.fillStyle = '#3d6ea8'; ctx.fillRect(48, 88, 32, 40); ctx.strokeRect(48, 88, 32, 40);
+  } else if (type === 'delivery') {
+    ctx.fillStyle = '#243a62'; ctx.fillRect(46, 88, 36, 40); ctx.strokeRect(46, 88, 36, 40);
+  } else if (type === 'tactical') {
+    ctx.fillStyle = '#24344c';
+    ctx.fillRect(46, 88, 36, 40); ctx.strokeRect(46, 88, 36, 40);
+  } else {
+    ctx.fillStyle = '#1b2538';
+    ctx.beginPath(); ctx.moveTo(58, 96); ctx.lineTo(70, 96); ctx.lineTo(72, h); ctx.lineTo(56, h); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath(); ctx.arc(92, 112, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  // Neck with shadow
+  const skin = type === 'tactical' ? '#9b643c' : '#f2be97';
+  const skinShad = type === 'tactical' ? '#704122' : '#cf8e66';
+  ctx.fillStyle = skin;
+  roundRect(ctx, 49, 70, 30, 28, 8); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = skinShad;
+  ctx.beginPath(); ctx.moveTo(49, 76); ctx.lineTo(79, 76); ctx.lineTo(79, 89); ctx.lineTo(49, 84); ctx.closePath(); ctx.fill();
+
+  // Ears
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.ellipse(34, 58, 6.5, 10.5, -0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(94, 58, 6.5, 10.5, 0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+  // Sculpted Realistic Heroic Comic Head (sharp angular jaw & chin!)
+  ctx.fillStyle = skin;
+  ctx.beginPath();
+  ctx.moveTo(36, 42);
+  ctx.quadraticCurveTo(36, 18, 64, 18);
+  ctx.quadraticCurveTo(92, 18, 92, 42);
+  ctx.lineTo(90, 65);
+  ctx.lineTo(76, 84);
+  ctx.lineTo(64, 89);
+  ctx.lineTo(52, 84);
+  ctx.lineTo(38, 65);
+  ctx.closePath();
+  ctx.fill();
+
+  // Cel shadow on left side of face
+  ctx.fillStyle = skinShad;
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  ctx.moveTo(36, 42); ctx.lineTo(47, 42); ctx.lineTo(48, 74); ctx.lineTo(64, 88); ctx.lineTo(52, 84); ctx.lineTo(38, 65);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1.0;
+  ctx.stroke();
+
+  // Tactical beard
+  if (type === 'tactical') {
+    ctx.fillStyle = '#1b1a1f';
+    ctx.beginPath();
+    ctx.moveTo(39, 64); ctx.lineTo(52, 84); ctx.lineTo(64, 89); ctx.lineTo(76, 84); ctx.lineTo(89, 64);
+    ctx.lineTo(83, 72); ctx.lineTo(64, 79); ctx.lineTo(45, 72); ctx.closePath(); ctx.fill();
+  }
+
+  // Bruise & sweat drop on portrait when hurt or defeated!
+  if (expr === 'hurt' || expr === 'defeated') {
+    ctx.fillStyle = 'rgba(138, 42, 68, 0.42)';
+    ctx.beginPath(); ctx.ellipse(47, 65, 8, 4.5, -0.2, 0, Math.PI * 2); ctx.fill();
+    if (expr === 'hurt') {
+      ctx.fillStyle = '#7ce2ff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(86, 40); ctx.quadraticCurveTo(91, 49, 86, 51); ctx.quadraticCurveTo(81, 49, 86, 40); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    }
+  }
+
+  // Eyes & Brows reactive to 5 expressions!
+  if (type === 'boss') {
+    ctx.fillStyle = '#141926';
+    roundRect(ctx, 40, 48, 22, 13, 3); ctx.fill(); ctx.stroke();
+    roundRect(ctx, 66, 48, 22, 13, 3); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#6ce2ff';
+    ctx.fillRect(45, 51, 8, 4); ctx.fillRect(71, 51, 8, 4);
+  } else if (expr === 'hurt') {
+    ctx.strokeStyle = ink; ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(42, 49); ctx.lineTo(57, 54); ctx.lineTo(42, 58);
+    ctx.moveTo(86, 49); ctx.lineTo(71, 54); ctx.lineTo(86, 58);
+    ctx.stroke();
+    ctx.strokeStyle = type === 'jack' ? '#4a2614' : '#181c26'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(40, 47); ctx.lineTo(59, 43); ctx.moveTo(88, 47); ctx.lineTo(69, 43); ctx.stroke();
+  } else if (expr === 'defeated') {
+    ctx.strokeStyle = ink; ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(44, 48); ctx.lineTo(56, 58); ctx.moveTo(56, 48); ctx.lineTo(44, 58);
+    ctx.moveTo(72, 48); ctx.lineTo(84, 58); ctx.moveTo(84, 48); ctx.lineTo(72, 58);
+    ctx.stroke();
+  } else {
+    ctx.lineWidth = 2.4;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(41, 49); ctx.lineTo(59, 51); ctx.lineTo(57, 57); ctx.lineTo(43, 56); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(87, 49); ctx.lineTo(69, 51); ctx.lineTo(71, 57); ctx.lineTo(85, 56); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#151924';
+    ctx.beginPath(); ctx.arc(52, 53.5, 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(76, 53.5, 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(50, 51.5, 2, 2); ctx.fillRect(74, 51.5, 2, 2);
+    ctx.lineWidth = 4.4;
+    ctx.strokeStyle = type === 'jack' ? '#4a2614' : '#181c26';
+    const bDrop = (expr === 'fight' || expr === 'hit') ? 3 : 0;
+    ctx.beginPath();
+    ctx.moveTo(39, 44); ctx.lineTo(60, 49 + bDrop);
+    ctx.moveTo(89, expr === 'hit' ? 41 : 44); ctx.lineTo(68, 49 + bDrop);
+    ctx.stroke();
+  }
+
+  // Nose & Reactive Mouth / Mustache
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(64, 54); ctx.lineTo(67, 64); ctx.lineTo(61, 66); ctx.stroke();
+
+  if (type === 'heavy' || type === 'boss') {
+    ctx.fillStyle = type === 'boss' ? '#454e59' : '#4a2c1d';
+    ctx.beginPath();
+    ctx.moveTo(48, 75); ctx.quadraticCurveTo(64, 67, 80, 75); ctx.quadraticCurveTo(64, 79, 48, 75);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (expr === 'fight') {
+    ctx.fillStyle = '#751b22';
+    roundRect(ctx, 53, 71, 22, 11, 4); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(56, 72, 16, 4);
+  } else if (expr === 'hit') {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(52, 74); ctx.quadraticCurveTo(66, 72, 78, 69); ctx.quadraticCurveTo(75, 79, 64, 80); ctx.quadraticCurveTo(54, 79, 52, 74); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  } else if (expr === 'hurt') {
+    ctx.fillStyle = '#ffffff';
+    roundRect(ctx, 52, 72, 24, 9, 3); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(53, 76.5); ctx.lineTo(75, 76.5); ctx.stroke();
+  } else if (expr === 'defeated') {
+    ctx.fillStyle = '#5c1920';
+    ctx.beginPath(); ctx.ellipse(64, 77, 8, 5, 0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  } else {
+    ctx.lineWidth = 2.8;
+    ctx.beginPath(); ctx.moveTo(54, 75); ctx.quadraticCurveTo(64, 73, 74, 74); ctx.stroke();
+  }
+
+  // Hair + Stylish Charcoal/Crimson Fedora Hat (Jack) or Peaked Cap / Helmet (Enemies)
+  ctx.lineWidth = 3.4;
+  if (type === 'jack') {
+    // Tousled brown comic hair framing temples under the hat brim
+    ctx.fillStyle = '#6e3d22';
+    ctx.beginPath();
+    ctx.moveTo(32, 54); ctx.lineTo(31, 36); ctx.lineTo(44, 34); ctx.lineTo(39, 46);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(96, 54); ctx.lineTo(97, 36); ctx.lineTo(84, 34); ctx.lineTo(89, 46);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    // Pinched-crown charcoal fedora hat!
+    ctx.fillStyle = '#38414f';
+    ctx.beginPath();
+    ctx.moveTo(27, 34); ctx.lineTo(35, 11); ctx.lineTo(54, 15); ctx.lineTo(64, 10);
+    ctx.lineTo(74, 15); ctx.lineTo(93, 11); ctx.lineTo(101, 34);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Crimson ribbon hatband matching Jack's red tie
+    ctx.fillStyle = '#d92626';
+    ctx.fillRect(29, 25, 70, 9);
+    ctx.strokeRect(29, 25, 70, 9);
+    // Curved stylish fedora brim
+    ctx.fillStyle = '#2d3542';
+    ctx.beginPath();
+    ctx.moveTo(14, 38); ctx.quadraticCurveTo(64, 28, 114, 38);
+    ctx.quadraticCurveTo(64, 44, 14, 38);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'granny') {
+    // Silver hair & colorful curlers + wire glasses on portrait!
+    ctx.strokeStyle = '#181e28'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(50, 54, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(78, 54, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#d4dbe4';
+    ctx.beginPath(); ctx.arc(42, 28, 13, 0, Math.PI * 2); ctx.arc(64, 22, 15, 0, Math.PI * 2); ctx.arc(86, 28, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ff80ab';
+    roundRect(ctx, 40, 14, 14, 10, 4); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#4fc3f7';
+    roundRect(ctx, 70, 14, 14, 10, 4); ctx.fill(); ctx.stroke();
+  } else if (type === 'pajama') {
+    // Messy tousled bedhead spikes
+    ctx.fillStyle = '#5c402c';
+    ctx.beginPath();
+    ctx.moveTo(30, 42); ctx.lineTo(24, 20); ctx.lineTo(44, 24); ctx.lineTo(56, 8); ctx.lineTo(68, 22);
+    ctx.lineTo(86, 10); ctx.lineTo(98, 24); ctx.lineTo(100, 42); ctx.quadraticCurveTo(64, 30, 30, 42);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'brute') {
+    // Short dark receding hairline
+    ctx.fillStyle = '#3c2618';
+    ctx.beginPath();
+    ctx.moveTo(34, 42); ctx.quadraticCurveTo(38, 16, 64, 18); ctx.quadraticCurveTo(90, 16, 94, 42);
+    ctx.quadraticCurveTo(78, 30, 64, 35); ctx.quadraticCurveTo(50, 30, 34, 42);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'janitor') {
+    ctx.fillStyle = '#4f3524';
+    ctx.beginPath();
+    ctx.moveTo(32, 42); ctx.quadraticCurveTo(36, 16, 64, 18); ctx.quadraticCurveTo(92, 16, 96, 42);
+    ctx.quadraticCurveTo(78, 30, 64, 34); ctx.quadraticCurveTo(50, 30, 32, 42);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else if (type === 'delivery') {
+    // Red express courier baseball cap!
+    ctx.fillStyle = '#d82c2c';
+    ctx.beginPath();
+    ctx.moveTo(28, 38); ctx.quadraticCurveTo(34, 12, 64, 12); ctx.quadraticCurveTo(94, 12, 100, 38);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#b41e1e';
+    ctx.beginPath(); ctx.ellipse(68, 38, 38, 8, 0.05, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(56, 18, 16, 12); ctx.strokeRect(56, 18, 16, 12);
+  } else if (type === 'tactical') {
+    ctx.fillStyle = '#263445';
+    ctx.beginPath();
+    ctx.moveTo(28, 44); ctx.quadraticCurveTo(30, 10, 64, 10); ctx.quadraticCurveTo(98, 10, 100, 44);
+    ctx.lineTo(92, 36); ctx.lineTo(36, 36); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#4c627a';
+    ctx.beginPath(); ctx.ellipse(54, 20, 14, 5, -0.2, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.fillStyle = '#223a60';
+    ctx.beginPath();
+    ctx.moveTo(24, 35); ctx.lineTo(30, 12); ctx.lineTo(98, 12); ctx.lineTo(104, 35);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#151a24';
+    ctx.beginPath(); ctx.ellipse(64, 37, 36, 8, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath();
+    ctx.moveTo(64, 16); ctx.lineTo(72, 22); ctx.lineTo(69, 31); ctx.lineTo(59, 31); ctx.lineTo(56, 22);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+}
+
+function drawMiniLifeIcon() {
+  const c = document.getElementById('life-mini');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 32, 32);
+  ctx.strokeStyle = '#121620'; ctx.lineWidth = 2.2;
+  ctx.fillStyle = '#f2be97';
+  roundRect(ctx, 6, 10, 20, 18, 5); ctx.fill(); ctx.stroke();
+  // Mini charcoal & red-band fedora hat on life icon!
+  ctx.fillStyle = '#38414f';
+  ctx.beginPath(); ctx.moveTo(5, 11); ctx.lineTo(8, 3); ctx.lineTo(24, 3); ctx.lineTo(27, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#d92626'; ctx.fillRect(6, 8, 20, 3);
+  ctx.fillStyle = '#2a323e'; ctx.fillRect(2, 10, 28, 3.5); ctx.strokeRect(2, 10, 28, 3.5);
+  ctx.fillStyle = '#121620';
+  ctx.fillRect(10, 16, 3, 3.5); ctx.fillRect(19, 16, 3, 3.5);
+  ctx.beginPath(); ctx.moveTo(12, 23); ctx.lineTo(20, 23); ctx.stroke();
+}
+
+  DB.faceTexCache = faceTexCache;
+  DB.torsoTexCache = torsoTexCache;
+  DB.pantsTexCache = pantsTexCache;
+  DB.sleeveTexCache = sleeveTexCache;
+  DB.drawPortrait = drawPortrait;
+  DB.drawMiniLifeIcon = drawMiniLifeIcon;
+})(window.DailyBrawl);
