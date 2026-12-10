@@ -20,6 +20,7 @@
   const trainOutsideScrollGroup = new THREE.Group();
   const trainStrapPivots = [];
   const trainGangwayDoors = []; // { x, doorL, doorR, goLamp, leafW, open: false }
+  const trainWindows = [];
   trainEnvGroup.add(trainOutsideScrollGroup, trainCabGroup);
 
   function boxAt(w, h, d, x, y, z, mat, withEdges = true) {
@@ -136,15 +137,31 @@
     });
   });
 
-  const adPosterTex = makeCanvasTex(256, 96, (ctx, w, h) => {
+  const adPosters = [
+    ['RIVERSIDE', 'WALK THE LOOP', '#326354', '#f1c25c', (ctx) => {
+      ctx.beginPath(); ctx.arc(50, 39, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(23, 58, 54, 5); ctx.fillRect(31, 68, 38, 4);
+    }],
+    ['NIGHT MARKET', 'FRIDAY & SATURDAY', '#69364f', '#ffbd76', (ctx) => {
+      ctx.beginPath(); ctx.ellipse(50, 48, 18, 21, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(44, 19, 12, 7); ctx.fillRect(44, 69, 12, 8);
+    }],
+    ['CITY LIBRARY', 'OPEN LATE', '#2d5276', '#e3e7ef', (ctx) => {
+      ctx.beginPath();
+      ctx.moveTo(25, 28); ctx.quadraticCurveTo(40, 28, 48, 36); ctx.lineTo(48, 68);
+      ctx.quadraticCurveTo(38, 60, 25, 60); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(75, 28); ctx.quadraticCurveTo(60, 28, 52, 36); ctx.lineTo(52, 68);
+      ctx.quadraticCurveTo(62, 60, 75, 60); ctx.closePath(); ctx.fill();
+    }]
+  ].map(([title, subtitle, accent, icon, drawIcon]) => makeCanvasTex(256, 96, (ctx, w, h) => {
     ctx.fillStyle = '#efe8d6'; ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 5; ctx.strokeRect(3, 3, w - 6, h - 6);
-    ctx.fillStyle = '#0d6b64'; ctx.fillRect(14, 14, 72, 68);
-    ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(50, 48, 20, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#dc2626'; ctx.fillRect(98, 16, 140, 16);
-    ctx.fillStyle = '#283548';
-    ctx.fillRect(98, 42, 124, 8); ctx.fillRect(98, 56, 96, 8); ctx.fillRect(98, 70, 74, 7);
-  });
+    ctx.fillStyle = accent; ctx.fillRect(14, 14, 72, 68);
+    ctx.fillStyle = icon; drawIcon(ctx);
+    ctx.fillStyle = accent; ctx.font = 'bold 20px sans-serif'; ctx.fillText(title, 97, 43, 144);
+    ctx.fillStyle = '#283548'; ctx.font = 'bold 12px sans-serif'; ctx.fillText(subtitle, 98, 64, 140);
+  }));
 
   // Rounded-corner window trim mask (dark rubber seal inside brushed steel frame!)
   const winSealTex = makeCanvasTex(256, 128, (ctx, w, h) => {
@@ -258,7 +275,7 @@
   const consoleSteelMat = createStylizedMat(0x283446, { shadowTint: 0x101620, specStrength: 0.42, envAO: 0.6 });
   const trainFloorMat = createStylizedMat(0x9098a4, { map: trainFloorTex, shadowTint: 0x363e4a, specStrength: 0.10, envAO: 0.86 });
   const routeMapMat = createStylizedMat(0xffffff, { map: routeMapTex, specStrength: 0.10 });
-  const posterMat = createStylizedMat(0xffffff, { map: adPosterTex, specStrength: 0.10 });
+  const posterMats = adPosters.map((map) => new THREE.MeshBasicMaterial({ map }));
 
   const glassTex = windowGlassTex || makeCanvasTex(128, 128, (ctx, w, h) => {
     ctx.fillStyle = 'rgba(180, 224, 248, 0.14)';
@@ -279,6 +296,48 @@
     side: THREE.DoubleSide
   });
   const winSealMat = new THREE.MeshBasicMaterial({ map: winSealTex, transparent: true, depthWrite: false });
+  const brokenGlassMat = new THREE.MeshBasicMaterial({
+    color: 0xbcecff,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+
+  function buildBrokenGlassGroup(width, height) {
+    const halfW = width * 0.5 - 0.04;
+    const halfH = height * 0.5 - 0.04;
+    const vertices = [];
+    const addTriangle = (a, b, c) => {
+      vertices.push(a[0], a[1], 0, b[0], b[1], 0, c[0], c[1], 0);
+    };
+
+    for (let i = 0; i < 4; i++) {
+      const x0 = -halfW + i * width * 0.25;
+      const x1 = x0 + width * 0.25;
+      const mid = (x0 + x1) * 0.5 + (i % 2 === 0 ? -0.12 : 0.12);
+      const depth = 0.28 + (i % 2) * 0.12;
+      addTriangle([x0, halfH], [x1, halfH], [mid, halfH - depth]);
+      addTriangle([x0, -halfH], [mid, -halfH + depth], [x1, -halfH]);
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const y0 = -halfH + i * height / 3;
+      const y1 = y0 + height / 3;
+      const mid = (y0 + y1) * 0.5 + (i % 2 === 0 ? -0.08 : 0.08);
+      addTriangle([-halfW, y0], [-halfW + 0.34, mid], [-halfW, y1]);
+      addTriangle([halfW, y0], [halfW, y1], [halfW - 0.34, mid]);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    geometry.computeVertexNormals();
+    const shards = new THREE.Mesh(geometry, brokenGlassMat);
+    shards.renderOrder = 3;
+    const group = new THREE.Group();
+    group.add(shards);
+    return group;
+  }
 
   function buildSeatRow(cx, cz, faceFront = true, isLowForeground = false) {
     const g = new THREE.Group();
@@ -490,10 +549,14 @@
       glass.position.set(wx, (WIN_B + WIN_T) * 0.5, Z_BACK);
       const sealMask = new THREE.Mesh(new THREE.PlaneGeometry(winW + 0.04, WIN_H + 0.04), winSealMat);
       sealMask.position.set(wx, (WIN_B + WIN_T) * 0.5, Z_BACK + 0.015);
-      trainCabGroup.add(glass, sealMask);
+      const brokenGroup = buildBrokenGlassGroup(winW, WIN_H);
+      brokenGroup.position.set(wx, (WIN_B + WIN_T) * 0.5, Z_BACK + 0.03);
+      brokenGroup.visible = false;
+      trainCabGroup.add(glass, sealMask, brokenGroup);
+      trainWindows.push({ x: wx, glass, sealMask, brokenGroup, broken: false });
 
       // Ad poster tucked neatly along upper header above each window + cushioned bench below!
-      trainCabGroup.add(boxAt(2.55, 0.64, 0.04, wx, 4.72, Z_BACK + 0.15, posterMat));
+      trainCabGroup.add(boxAt(2.55, 0.72, 0.04, wx, 4.72, Z_BACK + 0.15, posterMats[(c + wi) % posterMats.length]));
       trainCabGroup.add(buildSeatRow(wx, -3.55, true, false));
     }
 
@@ -570,6 +633,18 @@
     boxAt(2.6, 3.2, 0.55, CAB_START + 11.4, 1.6, Z_BACK + 0.36, breakerMat),
     boxAt(0.32, 0.88, 0.28, CAB_START + 9.4, 1.55, Z_BACK + 0.24, createStylizedMat(0xe52c2c))
   );
+  const cabPlaqueTex = makeCanvasTex(256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#263445'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#e5a83a'; ctx.lineWidth = 4; ctx.strokeRect(3, 3, w - 6, h - 6);
+    ctx.fillStyle = '#ffe2a0'; ctx.font = 'bold 23px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('DRIVER CAB 04', w / 2, 40);
+  });
+  const cabPlaque = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.95, 0.44),
+    new THREE.MeshBasicMaterial({ map: cabPlaqueTex })
+  );
+  cabPlaque.position.set(CAB_START + 11.4, 3.54, Z_BACK + 0.14);
+  trainCabGroup.add(cabPlaque);
 
   // Locomotive Front Nose & Conductor Control Desk at Right End (X = 110.2 .. 113.2)
   const noseX = 111.4;
@@ -635,6 +710,7 @@
     trainOutsideScrollGroup,
     trainStrapPivots,
     trainGangwayDoors,
+    trainWindows,
     TRAIN_TRACK_TILE: TRACK_TILE
   });
 })(window.DailyBrawl);

@@ -66,8 +66,6 @@
     score: 0,
     lives: 3,
     credits: 2,
-    stageTimer: 99,
-    timerAccum: 0,
     comboCount: 0,
     maxCombo: 0,
     comboResetTimer: 0,
@@ -95,6 +93,7 @@
   const LANE_MIN_Z = -1.75;
   const LANE_MAX_Z = 3.65;
   const INK_HEX = 0x161a24;
+  const REFLECTION_GROUND_COLOR = new THREE.Color(0x59636f);
 
   const gameContainer = document.getElementById('game-container');
   const canvas = document.getElementById('game-canvas');
@@ -209,6 +208,9 @@
     uniform float uRimStrength;
     uniform float uSpecStrength;
     uniform float uSpecPower;
+    uniform float uReflectionStrength;
+    uniform vec3 uSkyColor;
+    uniform vec3 uGroundColor;
     uniform float uFlash;
     uniform float uEmissive;
     uniform float uEnvAO;
@@ -253,12 +255,25 @@
         vec3 H = normalize(L + V);
         float spec = pow(max(dot(N, H), 0.0), uSpecPower);
         float specBand = smoothstep(0.50, 0.57, spec);
-        col += vec3(1.0, 0.98, 0.92) * specBand * uSpecStrength;
+        float softSpec = pow(max(dot(N, H), 0.0), max(3.0, uSpecPower * 0.32));
+        col += vec3(1.0, 0.98, 0.92) * (specBand + softSpec * 0.16) * uSpecStrength;
+      }
+
+      float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+      if (uReflectionStrength > 0.01) {
+        vec3 R = reflect(-V, N);
+        float skyBlend = smoothstep(-0.18, 0.52, R.y);
+        vec3 skyReflection = uSkyColor * (0.82 + 0.18 * max(R.y, 0.0));
+        vec3 groundReflection = uGroundColor * (0.76 + 0.24 * max(dot(R, -L), 0.0));
+        float sunReflection = pow(max(dot(R, L), 0.0), 18.0);
+        skyReflection += vec3(1.0, 0.93, 0.76) * sunReflection * 0.16;
+        vec3 environmentReflection = mix(groundReflection, skyReflection, skyBlend);
+        float reflectionFactor = 0.28 + 0.72 * fresnel;
+        col = mix(col, environmentReflection, reflectionFactor * uReflectionStrength);
       }
 
       // Crisp Fresnel rim light along lit silhouettes
       if (uRimStrength > 0.01) {
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
         float rimBand = smoothstep(0.46, 0.56, fresnel) * smoothstep(-0.15, 0.45, NdotL + 0.25);
         col += uRimColor * rimBand * uRimStrength;
       }
@@ -316,8 +331,11 @@
         uShadowTint:   { value: new THREE.Color(opts.shadowTint || 0x556787) },
         uRimColor:     { value: new THREE.Color(opts.rimColor || 0xfff0cc) },
         uRimStrength:  { value: opts.rimStrength !== undefined ? opts.rimStrength : 0.28 },
-        uSpecStrength: { value: opts.specStrength !== undefined ? opts.specStrength : 0.18 },
+        uSpecStrength: { value: opts.specStrength !== undefined ? opts.specStrength : 0.28 },
         uSpecPower:    { value: opts.specPower || 24.0 },
+        uReflectionStrength: { value: opts.reflectionStrength !== undefined ? opts.reflectionStrength : 0.20 },
+        uSkyColor:     { value: skyBgColor },
+        uGroundColor:  { value: REFLECTION_GROUND_COLOR },
         uFlash:        { value: 0.0 },
         uEmissive:     { value: opts.emissive || 0.0 },
         uEnvAO:        { value: opts.envAO !== undefined ? opts.envAO : 0.0 },

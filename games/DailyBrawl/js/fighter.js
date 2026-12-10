@@ -79,8 +79,10 @@ class Fighter {
     this.spawnMode = 'none';
     this.entrancePhase = 0;
     this.entranceTimer = 0;
+    this.entrancePhaseTimer = 0;
     this.entranceDoor = null;
     this.entranceWindow = null;
+    this.entranceManhole = null;
     this.entranceBrokeCeiling = false;
     this.entranceTargetX = x;
     this.entranceTargetZ = z;
@@ -106,6 +108,7 @@ class Fighter {
     this.runAtkCheckTimer = 0.25 + Math.random() * 0.35;
     this.kdPhase = null;
     this.kdTimer = 0;
+    this.bossHeavyHitCount = 0;
     this.runDustTimer = 0;
     this.hasStapler = false;
     this.weaponType = null;
@@ -114,6 +117,10 @@ class Fighter {
     this.pickupCheckTimer = 0.25 + Math.random() * 0.45;
     this.aiCooldown = 1.05 + Math.random() * 0.55;
     this.deadRemoveTimer = 0;
+    this.trapPhase = null;
+    this.trapFallDepth = 0;
+    this.trapCooldown = 0;
+    this.trapSafeManhole = null;
 
     if (stats.weapon) this.equipWeapon(stats.weapon, 999);
   }
@@ -158,6 +165,7 @@ class Fighter {
     }
     for (let i = pickups.length - 1; i >= 0; i--) {
       const p = pickups[i];
+      if (p.category === 'weapon' && this.weaponType) continue;
       if (!p.grounded) continue;
       if (Math.hypot(p.x - this.x, p.z - this.z) < 1.35 && this.isGrounded()) {
         sfx.pickup();
@@ -169,7 +177,6 @@ class Fighter {
           if (this.rig.heldStapler) this.rig.heldStapler.visible = true;
           spawnComicPopup('STAPLER!', this.x, 2.35, this.z, '');
         } else {
-          if (this.weaponType) this.dropWeapon(-this.facing);
           this.equipWeapon(p.type, 5);
           spawnComicPopup(p.type === 'ebike' ? 'E-BIKE!' : `${p.type.toUpperCase()}!`, this.x, 2.35, this.z, p.type === 'ebike' ? 'smash' : '');
         }
@@ -355,6 +362,7 @@ class Fighter {
     this.isJumpKick = false;
     this.isRunKick = false;
     this.state = 'special';
+    if (this.weaponType) this.dropWeapon(-this.facing);
     this.stateTimer = 0.62;
     this.invulnTimer = 0.68;
     this.attackHitDone = false;
@@ -405,10 +413,12 @@ class Fighter {
     this.state = 'entering';
     this.entrancePhase = 0;
     this.entranceTimer = 0;
+    this.entrancePhaseTimer = 0;
     this.entranceTargetX = targetX;
     this.entranceTargetZ = targetZ;
     this.entranceDoor = opts.door || null;
     this.entranceWindow = opts.win || null;
+    this.entranceManhole = opts.manhole || null;
     this.entranceBrokeCeiling = false;
     this.invulnTimer = 0.4;
 
@@ -452,6 +462,16 @@ class Fighter {
       this.y = 1.25;
       this.z = -4.82;
       this.facing = 1;
+    } else if (mode === 'manhole' && this.entranceManhole) {
+      this.x = this.entranceManhole.x;
+      this.y = -0.82;
+      this.z = this.entranceManhole.z;
+      this.vx = 0;
+      this.vy = 0;
+      this.vz = 0;
+      this.facing = targetX >= (S.player ? S.player.x : targetX) ? -1 : 1;
+      this.trapSafeManhole = this.entranceManhole;
+      this.trapCooldown = 2.4;
     } else if (mode === 'ceiling') {
       this.x = targetX;
       this.z = targetZ;
@@ -471,6 +491,78 @@ class Fighter {
     }
     this.rig.root.position.set(this.x, 0, this.z);
     this.rig.body.position.y = this.y;
+  }
+
+  updateManholeTrap(dt) {
+    this.vx = 0;
+    this.vz = 0;
+    if (this.trapPhase === 'sink') {
+      this.vy -= 26 * dt;
+      this.y += this.vy * dt;
+      if (this.y <= -this.trapFallDepth) {
+        this.y = -this.trapFallDepth;
+        this.hp = Math.max(0, this.hp - 18);
+        this.flashTimer = 0.18;
+        this.rig.setFlash(1.0);
+        this.invulnTimer = 1.0;
+        this.state = 'knockdown';
+        this.deadRemoveTimer = 0;
+        this.kdPhase = null;
+        this.trapPhase = 'bounce';
+        this.vy = Math.sqrt(44 * (this.trapFallDepth + 1));
+        sfx.hitHeavy();
+        spawnHitSpark(this.x, 0.25, this.z, 1.15);
+        spawnComicPopup('FALL!', this.x, 2.1, this.z, 'smash');
+        S.shakeTime = 0.12;
+        S.shakeMag = 0.13;
+        DB.updateHUD();
+      }
+    } else if (this.trapPhase === 'bounce') {
+      this.y += this.vy * dt;
+      this.vy -= 22 * dt;
+      if (this.y <= 0 && this.vy < 0) {
+        this.y = 0;
+        this.vy = 0;
+        this.trapPhase = null;
+        this.state = this.hp <= 0 ? 'dead' : 'idle';
+        this.deadRemoveTimer = 0;
+        this.stateTimer = 0;
+        this.invulnTimer = Math.max(this.invulnTimer, 0.25);
+        this.rig.shadow.visible = true;
+        spawnDustRing(this.x, this.z);
+      }
+    }
+  }
+
+  checkManholeTrap() {
+    if (S.currentScene !== 'street' || this.trapPhase || this.onBike ||
+        this.wallPhase !== 'none' || this.state === 'entering' || this.state === 'dead' ||
+        this.state === 'grabbed' || this.state === 'throw' || this.invulnTimer > 0) return;
+
+    if (this.trapSafeManhole) {
+      const safe = this.trapSafeManhole;
+      if (Math.abs(this.x - safe.x) < 0.72 && Math.abs(this.z - safe.z) < 0.72) return;
+      this.trapSafeManhole = null;
+    }
+    if (this.trapCooldown > 0 || !this.isGrounded()) return;
+
+    for (const manhole of DB.streetManholes || []) {
+      const trapRadius = manhole.radius * 0.9;
+      if (!manhole.open || Math.abs(this.x - manhole.x) >= trapRadius || Math.abs(this.z - manhole.z) >= trapRadius) continue;
+      this.trapSafeManhole = manhole;
+      this.trapPhase = 'sink';
+      this.trapFallDepth = Math.max(2.6, this.rig.scale * 2.6);
+      this.state = 'knockdown';
+      this.kdPhase = null;
+      this.vy = 0;
+      this.y = 0;
+      this.rig.shadow.visible = false;
+      this.isRunning = false;
+      this.isJumpKick = false;
+      this.isRunKick = false;
+      sfx.whoosh();
+      break;
+    }
   }
 
   throwGrabbedEnemy(dirX, dirZ) {
@@ -572,12 +664,18 @@ class Fighter {
 
   takeDamage(dmg, knockDir, isHeavy = false, attacker = null, knockScale = 1.0, launchAsProjectile = false) {
     if (this.invulnTimer > 0 || this.state === 'dead' || this.state === 'entering') return;
-    this.runAtk = null;
-    this.smashPhase = null;
-    this.runLatched = false;
-    this.isRunning = false;
-    this.isJumpKick = false;
-    this.isRunKick = false;
+    const isBoss = this.archetype === 'boss' || this.archetype === 'trainBoss';
+    const hitWasHeavy = isHeavy;
+    const bossAttackLocked = !this.isPlayer && isBoss && this.state === 'attack' &&
+      attacker && attacker.isPlayer && this.hp > dmg;
+    if (!bossAttackLocked) {
+      this.runAtk = null;
+      this.smashPhase = null;
+      this.runLatched = false;
+      this.isRunning = false;
+      this.isJumpKick = false;
+      this.isRunKick = false;
+    }
     if (this.isPlayer && (this.state === 'grab' || this.state === 'throw')) this.releaseGrab();
     if (this.onBike) {
       this.dismountBike(true);
@@ -585,15 +683,21 @@ class Fighter {
       knockScale = Math.max(knockScale, 1.35);
     }
     this.hp = Math.max(0, this.hp - dmg);
+    const bossResistsKnockdown = isBoss && isHeavy && this.hp > 0 && ++this.bossHeavyHitCount < 3;
+    if (isBoss && isHeavy && !bossResistsKnockdown) this.bossHeavyHitCount = 0;
+    if (bossResistsKnockdown) {
+      isHeavy = false;
+      launchAsProjectile = false;
+    }
     this.flashTimer = 0.14;
     this.rig.setFlash(1.0);
-    if (knockDir !== 0) {
+    if (!bossAttackLocked && knockDir !== 0) {
       // Orient body toward incoming impact so knockdown/KO falls and lies in the knockDir direction
       this.facing = knockDir > 0 ? -1 : 1;
     }
 
     // Drop held weapon to the ground when struck (guaranteed on heavy/KO, probabilistic on light hits!)
-    if (this.weaponType) {
+    if (!bossAttackLocked && this.weaponType) {
       if (!this.isPlayer && (isHeavy || this.hp <= 0 || Math.random() < 0.45)) {
         this.dropWeapon(knockDir || -this.facing);
         this.pickupCheckTimer = 1.6 + Math.random() * 0.9;
@@ -602,45 +706,51 @@ class Fighter {
       }
     }
 
-    if (isHeavy || this.hp <= 0) {
-      this.state = this.hp <= 0 ? 'dead' : 'knockdown';
-      this.kdPhase = this.state === 'knockdown' ? 'fly' : null;
-      this.kdTimer = 0;
-      this.stateTimer = this.state === 'knockdown' ? 99 : (launchAsProjectile ? 1.35 : 1.0);
-      this.wallPhase = 'none';
-      this.wallTimer = 0;
-      this.airTumble = 0;
-      if (launchAsProjectile) {
-        this.isThrownProjectile = true;
-        this.isRunKickLaunch = true;
-        this.thrownHitSet = new Set();
+    if (!bossAttackLocked) {
+      if (isHeavy || this.hp <= 0) {
+        this.state = this.hp <= 0 ? 'dead' : 'knockdown';
+        this.kdPhase = this.state === 'knockdown' ? 'fly' : null;
+        this.kdTimer = 0;
+        this.stateTimer = this.state === 'knockdown' ? 99 : (launchAsProjectile ? 1.35 : 1.0);
+        this.wallPhase = 'none';
+        this.wallTimer = 0;
+        this.airTumble = 0;
+        if (launchAsProjectile) {
+          this.isThrownProjectile = true;
+          this.isRunKickLaunch = true;
+          this.thrownHitSet = new Set();
+        } else {
+          this.isThrownProjectile = false;
+          this.isRunKickLaunch = false;
+        }
+        const maxDeg = launchAsProjectile ? (Math.PI / 10) : (Math.PI / 4); // Tight forward arc for run kick vs +-45 deg cone
+        const zBias = attacker ? Math.max(-0.5, Math.min(0.5, (this.z - attacker.z) * 0.45)) : 0;
+        const ang = launchAsProjectile
+          ? Math.max(-maxDeg, Math.min(maxDeg, zBias * 0.45 + (Math.random() * 2 - 1) * (Math.PI / 18)))
+          : Math.max(-maxDeg, Math.min(maxDeg, (Math.random() * 2 - 1) * maxDeg + zBias * 0.45));
+        const speedXZ = launchAsProjectile ? 16.5 : ((this.isPlayer ? 7.8 : 5.6) * knockScale);
+        this.vx = knockDir * Math.cos(ang) * speedXZ;
+        this.vz = Math.sin(ang) * speedXZ;
+        this.vy = launchAsProjectile
+          ? 8.6
+          : (this.isPlayer
+            ? (6.6 + Math.max(0, knockScale - 1) * 2.4)
+            : ((knockScale < 0.9 ? 3.8 : 5.0) + Math.max(0, knockScale - 1) * 1.3));
+        this.y = Math.max(this.y, 0.05);
+        sfx.hitHeavy();
+        if (this.hp <= 0) sfx.ko();
       } else {
+        this.state = 'hurt';
+        this.stateTimer = 0.28;
         this.isThrownProjectile = false;
         this.isRunKickLaunch = false;
+        this.vx = this.isPlayer ? knockDir * 2.2 : 0;
+        this.vz = 0;
+        sfx.hitLight();
       }
-      const maxDeg = launchAsProjectile ? (Math.PI / 10) : (Math.PI / 4); // Tight forward arc for run kick vs +-45 deg cone
-      const zBias = attacker ? Math.max(-0.5, Math.min(0.5, (this.z - attacker.z) * 0.45)) : 0;
-      const ang = launchAsProjectile
-        ? Math.max(-maxDeg, Math.min(maxDeg, zBias * 0.45 + (Math.random() * 2 - 1) * (Math.PI / 18)))
-        : Math.max(-maxDeg, Math.min(maxDeg, (Math.random() * 2 - 1) * maxDeg + zBias * 0.45));
-      const speedXZ = launchAsProjectile ? 16.5 : ((this.isPlayer ? 7.8 : 5.6) * knockScale);
-      this.vx = knockDir * Math.cos(ang) * speedXZ;
-      this.vz = Math.sin(ang) * speedXZ;
-      this.vy = launchAsProjectile
-        ? 8.6
-        : (this.isPlayer
-          ? (6.6 + Math.max(0, knockScale - 1) * 2.4)
-          : ((knockScale < 0.9 ? 3.8 : 5.0) + Math.max(0, knockScale - 1) * 1.3));
-      this.y = Math.max(this.y, 0.05);
+    } else if (hitWasHeavy) {
       sfx.hitHeavy();
-      if (this.hp <= 0) sfx.ko();
     } else {
-      this.state = 'hurt';
-      this.stateTimer = 0.28;
-      this.isThrownProjectile = false;
-      this.isRunKickLaunch = false;
-      this.vx = this.isPlayer ? knockDir * 2.2 : 0;
-      this.vz = 0;
       sfx.hitLight();
     }
 
@@ -717,6 +827,7 @@ class Fighter {
     if (this.comboWindow > 0) this.comboWindow -= dt;
     if (this.weaponAttackCooldown > 0) this.weaponAttackCooldown -= dt;
     if (this.grabCooldown > 0) this.grabCooldown -= dt;
+    if (this.trapCooldown > 0) this.trapCooldown -= dt;
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.hitExprTimer > 0) this.hitExprTimer -= dt;
     if (this.flashTimer > 0) {
@@ -760,7 +871,9 @@ class Fighter {
       }
     }
 
-    if (this.state === 'entering') {
+    if (this.trapPhase) {
+      this.updateManholeTrap(dt);
+    } else if (this.state === 'entering') {
       this.entranceTimer += dt;
       this.invulnTimer = this.spawnMode === 'ebike' ? 0 : 0.25;
       if (this.spawnMode === 'ebike') {
@@ -830,6 +943,7 @@ class Fighter {
             if (win && !win.broken) {
               win.broken = true;
               if (win.glass) win.glass.visible = false;
+              if (win.sealMask) win.sealMask.visible = false;
               if (win.brokenGroup) win.brokenGroup.visible = true;
             }
             spawnGlassShards(this.x, 3.25, -4.35, 16);
@@ -851,6 +965,65 @@ class Fighter {
             } else {
               this.vz = 4.2;
             }
+          }
+        }
+      } else if (this.spawnMode === 'manhole') {
+        const manhole = this.entranceManhole;
+        if (manhole && manhole.coverInFlight) {
+          manhole.coverVy -= 18 * dt;
+          manhole.cover.position.y += manhole.coverVy * dt;
+          manhole.cover.rotation.z += 4.5 * dt;
+          if (manhole.cover.position.y <= manhole.coverHomeY + 0.04 && manhole.coverVy < 0) {
+            manhole.cover.position.y = manhole.coverHomeY + 0.04;
+            manhole.cover.rotation.set(0, 0, 0.32);
+            manhole.coverInFlight = false;
+            manhole.coverVy = 0;
+          }
+        }
+        if (this.entrancePhase === 0) {
+          this.vx = 0;
+          this.vz = 0;
+          this.y = -0.82;
+          if (this.entranceTimer >= 0.32) {
+            this.entrancePhase = 1;
+            this.entrancePhaseTimer = 0;
+            if (manhole && !manhole.open) {
+              manhole.open = true;
+              manhole.hole.visible = true;
+              manhole.cover.visible = true;
+              manhole.coverInFlight = true;
+              manhole.coverVy = 5.2;
+              manhole.cover.position.y = manhole.coverHomeY + 0.08;
+              manhole.cover.rotation.set(0.35, 0, -0.6);
+            }
+          }
+        } else if (this.entrancePhase === 1) {
+          this.vx = 0;
+          this.vz = 0;
+          this.y = -0.82;
+          this.entrancePhaseTimer += dt;
+          if (this.entrancePhaseTimer >= 0.65) {
+            this.entrancePhase = 2;
+            this.vy = Math.sqrt(44 * (0.82 + 1.25));
+            this.vx = this.facing * 2.8;
+            sfx.whoosh();
+            spawnDustRing(this.x, this.z);
+          }
+        } else {
+          this.y += this.vy * dt;
+          this.vy -= 22 * dt;
+          if (this.y <= 0 && this.vy < 0) {
+            this.y = 0;
+            this.vy = 0;
+            this.vx = 0;
+            this.vz = 0;
+            this.state = 'idle';
+            this.spawnMode = 'none';
+            if (manhole) manhole.cover.visible = false;
+            this.equipWeapon('manhole', 6);
+            this.trapCooldown = 2.4;
+            spawnDustRing(this.x, this.z);
+            spawnComicPopup('SURPRISE!', this.x, 2.25, this.z, 'smash');
           }
         }
       } else if (this.spawnMode === 'ceiling') {
@@ -1235,6 +1408,7 @@ class Fighter {
     }
     this.x = Math.max(minX, Math.min(maxX, this.x));
 
+    this.checkManholeTrap();
     this.rig.root.position.set(this.x, 0, this.z);
     this.rig.body.position.y = this.y;
     this.rig.shadow.scale.setScalar(Math.max(0.45, 1 - this.y / 6));
@@ -1720,9 +1894,22 @@ class Fighter {
     }
   }
 
+  // Anticipation crouch layer: sink during the wind-up, release as the strike lands (pose timing untouched)
+  attackBias(p) {
+    const ramp = p < 0.25 ? Math.sin((p / 0.25) * Math.PI * 0.5) : Math.max(0, 1 - (p - 0.25) / 0.35);
+    const sink = ramp * ramp * (3 - 2 * ramp);
+    return { pelvisY: -0.032 * sink - 0.010, torsoX: 0.06 * sink, kneeX: 0.20 * sink + 0.05, legX: -0.09 * sink };
+  }
+
   animateRig(dt) {
     const mirror = this.facing < 0;
     this.rig.setMirror(mirror);
+    this.rig.beginFrame(dt);
+    const busy = this.wallPhase !== 'none' || this.state === 'attack' || this.state === 'special' || this.state === 'hurt' ||
+      this.state === 'knockdown' || this.state === 'dead' || this.state === 'throw' || this.state === 'grab' ||
+      this.state === 'grabbed' || this.state === 'entering';
+    const lifeSpeed = Math.hypot(this.vx, this.vz);
+    this.rig.lifeAmt = (busy || this.onBike || !this.isGrounded()) ? 0.05 : (lifeSpeed > 0.35 ? (this.isRunning ? 0.12 : 0.4) : 1);
     const kickTieWhip = (this.state === 'special' || (this.state === 'attack' && (this.isJumpKick || this.isRunKick || this.attackStep === 4))) ? -1.15 : (this.isPlayer && this.isRunning ? -0.35 : 0);
     this.rig.updateTie(dt, this.vx, this.facing, kickTieWhip);
     const t = performance.now() * 0.008;
@@ -1745,6 +1932,21 @@ class Fighter {
 
     if (this.state === 'entering') {
       this.rig.setExpression('fight');
+      if (this.spawnMode === 'manhole') {
+        const jumpingOut = this.entrancePhase === 2;
+        this.rig.applyPose({
+          bodyX: jumpingOut ? 0.18 : 0,
+          pelvisY: 1.04,
+          torsoX: jumpingOut ? 0.18 : 0.02,
+          headX: jumpingOut ? -0.12 : 0,
+          headY: camLookHeadY * 0.4,
+          armLX: jumpingOut ? -1.50 : -0.30, armLZ: -0.32, foreLX: -0.30,
+          armRX: jumpingOut ? -1.50 : -0.30, armRZ: 0.32, foreRX: -0.30,
+          legLX: jumpingOut ? -0.72 : -0.04, kneeLX: jumpingOut ? 1.20 : 0.12,
+          legRX: jumpingOut ? -0.52 : 0.04, kneeRX: jumpingOut ? 1.00 : 0.12
+        }, jumpingOut ? 0.68 : 0.50, mirror);
+        return;
+      }
       if (this.spawnMode === 'window') {
         if (this.entrancePhase === 0) {
           // Climbing up outside the window sill
@@ -1794,6 +1996,22 @@ class Fighter {
       return;
     }
 
+    if (this.trapPhase) {
+      const fallingIn = this.trapPhase === 'sink';
+      this.rig.setExpression(fallingIn ? 'hurt' : 'fight');
+      this.rig.applyPose({
+        bodyX: 0, pelvisY: 1.04, pelvisX: 0,
+        torsoX: fallingIn ? 0 : -0.10,
+        headX: fallingIn ? 0.02 : -0.10,
+        headY: camLookHeadY * 0.4,
+        armLX: fallingIn ? -0.55 : -1.45, armLZ: -0.18, foreLX: fallingIn ? -0.45 : -0.20,
+        armRX: fallingIn ? -0.55 : -1.45, armRZ: 0.18, foreRX: fallingIn ? -0.45 : -0.20,
+        legLX: fallingIn ? -0.04 : -0.28, kneeLX: fallingIn ? 0.12 : 0.48,
+        legRX: fallingIn ? 0.04 : -0.20, kneeRX: fallingIn ? 0.12 : 0.42
+      }, 0.65, mirror);
+      return;
+    }
+
     if (this.wallPhase === 'stick') {
       if (Math.abs(this.rig.pelvis.rotation.x) > Math.PI) {
         this.rig.pelvis.rotation.x = ((this.rig.pelvis.rotation.x % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
@@ -1802,8 +2020,8 @@ class Fighter {
       this.rig.applyPose({
         bodyX: -0.06, pelvisY: 0.96,
         torsoX: -0.10, headX: -0.18, headY: 0,
-        armLX: -1.10, armLZ: -1.15, foreLX: -0.25,
-        armRX: -1.10, armRZ: 1.15, foreRX: -0.25,
+        armLX: -0.70, armLZ: -0.72, foreLX: -0.35,
+        armRX: -0.70, armRZ: 0.72, foreRX: -0.35,
         legLX: -0.15, legLZ: -0.28, kneeLX: 0.25,
         legRX: -0.15, legRZ: 0.28, kneeRX: 0.25
       }, 0.65, false);
@@ -1942,8 +2160,8 @@ class Fighter {
         this.rig.applyPose({
           bodyX: -1.44, pelvisY: 0.26, pelvisX: 0,
           torsoX: -0.18, headX: -0.26, headY: camLookHeadY * 0.55,
-          armLX: -1.35, armLZ: -0.65, foreLX: -0.45,
-          armRX: -1.10, armRZ: 0.72, foreRX: -0.35,
+          armLX: -0.10, armLZ: -0.82, foreLX: -0.45,
+          armRX: -0.10, armRZ: 0.82, foreRX: -0.45,
           legLX: -0.20, kneeLX: 0.45,
           legRX: 0.28, kneeRX: 0.28
         }, 0.36, mirror);
@@ -1996,11 +2214,13 @@ class Fighter {
       }
       if (!this.isPlayer) {
         const eAtkP = Math.max(0, Math.min(1, 1 - this.stateTimer / Math.max(0.05, this.attackDuration || 0.34)));
+        if (this.isGrounded()) this.rig.poseBias = this.attackBias(eAtkP);
         this.poseEnemyAttack(eAtkP, mirror, camLookHeadY);
         return;
       }
 
       const atkP = Math.max(0, Math.min(1, 1 - this.stateTimer / Math.max(0.05, this.attackDuration || 0.24)));
+      if (this.isGrounded() && !this.isRunKick && !this.isJumpKick && this.attackStep !== 4) this.rig.poseBias = this.attackBias(atkP);
 
       if (this.isRunKick) {
         // FLYING DOUBLE-FOOT DROPKICK: body pitched back, BOTH legs thrust parallel straight ahead, arms swept back for balance!
@@ -2171,16 +2391,20 @@ class Fighter {
         }
         this.walkCycle += dt * 19.5;
         const s = Math.sin(this.walkCycle);
+        const c = Math.cos(this.walkCycle);
         this.rig.applyPose({
-          pelvisY: 0.99 + Math.abs(s) * 0.085,
+          pelvisY: 0.99 + (0.55 * Math.abs(s) + 0.45 * s * s) * 0.085,
           pelvisX: 0.08,
+          pelvisYRot: -s * 0.17,
+          pelvisZ: -c * 0.05,
           torsoX: 0.46,
           torsoY: s * 0.34,
+          torsoZ: c * 0.04,
           headX: -0.26, headY: camLookHeadY * 0.72,
-          armLX: -s * 1.25 - 0.25, armLZ: -0.18, foreLX: -1.55,
-          armRX: s * 1.25 - 0.25,  armRZ: 0.18,  foreRX: -1.55,
-          legLX: s * 1.18 - 0.08,  legLZ: -0.05, kneeLX: Math.max(0.08, -s * 1.12 + 0.28),
-          legRX: -s * 1.18 - 0.08, legRZ: 0.05,  kneeRX: Math.max(0.08, s * 1.12 + 0.28)
+          armLX: -s * 1.10 - 0.25, armLZ: -0.18, foreLX: -1.42 - Math.max(0, -s) * 0.30,
+          armRX: s * 1.10 - 0.25,  armRZ: 0.18,  foreRX: -1.42 - Math.max(0, s) * 0.30,
+          legLX: s * 1.18 - 0.08,  legLZ: -0.05, kneeLX: Math.max(0.08, -s * 1.12 + 0.28), footLX: s * 0.32,
+          legRX: -s * 1.18 - 0.08, legRZ: 0.05,  kneeRX: Math.max(0.08, s * 1.12 + 0.28), footRX: -s * 0.32
         }, 0.46, mirror);
         return;
       }
@@ -2192,34 +2416,36 @@ class Fighter {
         const s = Math.sin(this.walkCycle);
         const c = Math.cos(this.walkCycle);
         this.rig.applyPose({
-          pelvisY: 1.03 + Math.abs(c) * 0.032,
-          pelvisYRot: -0.20 + s * 0.08,
+          pelvisY: 1.03 + (0.6 * Math.abs(c) + 0.4 * c * c) * 0.034,
+          pelvisYRot: -0.20 - s * 0.08,
+          pelvisZ: -c * 0.045,
           torsoX: 0.15,
-          torsoY: -0.06 + s * 0.14,
+          torsoY: -0.06 + s * 0.12,
           torsoZ: -0.02 + c * 0.03,
           headX: 0.04, headY: camLookHeadY * 0.88,
           armLX: -0.76 - s * 0.24, armLY: 0.18, armLZ: -0.18,
           foreLX: -1.78 - Math.max(0, -s) * 0.18,
           armRX: (this.hasStapler ? -1.00 : -1.08) + s * 0.26, armRY: -0.16, armRZ: 0.18,
           foreRX: (this.hasStapler ? -1.32 : -1.44) - Math.max(0, s) * 0.18,
-          legLX: s * 0.48 - 0.06,  legLZ: -0.12, kneeLX: Math.max(0.22, 0.34 - c * 0.38 + Math.max(0, s) * 0.10), footLX: -s * 0.12,
-          legRX: -s * 0.48 - 0.06, legRZ: 0.12,  kneeRX: Math.max(0.22, 0.34 + c * 0.38 + Math.max(0, -s) * 0.10), footRX: s * 0.12
+          legLX: s * 0.48 - 0.06,  legLZ: -0.12, kneeLX: Math.max(0.22, 0.34 - c * 0.38 + Math.max(0, s) * 0.10), footLX: s * 0.20,
+          legRX: -s * 0.48 - 0.06, legRZ: 0.12,  kneeRX: Math.max(0.22, 0.34 + c * 0.38 + Math.max(0, -s) * 0.10), footRX: -s * 0.20
         }, 0.50, mirror);
       } else {
         this.walkCycle += dt * 9.8;
         const s = Math.sin(this.walkCycle);
         const c = Math.cos(this.walkCycle);
         this.rig.applyPose({
-          pelvisY: 1.00 + Math.abs(c) * 0.035,
+          pelvisY: 1.00 + (0.6 * Math.abs(c) + 0.4 * c * c) * 0.035,
           pelvisYRot: -s * 0.08,
+          pelvisZ: -c * 0.04,
           torsoX: 0.16,
           torsoY: 0.10 + s * 0.14,
           torsoZ: c * 0.03,
           headX: -0.06, headY: camLookHeadY * 0.82,
           armLX: -0.45 - s * 0.26, armLZ: -0.24, foreLX: -1.15 - Math.max(0, -s) * 0.18,
           armRX: -0.62 + s * 0.26, armRZ: 0.28,  foreRX: -0.88 - Math.max(0, s) * 0.18,
-          legLX: s * 0.50,  legLZ: -0.10, kneeLX: Math.max(0.20, 0.30 - c * 0.38 + Math.max(0, s) * 0.10),
-          legRX: -s * 0.50, legRZ: 0.10,  kneeRX: Math.max(0.20, 0.30 + c * 0.38 + Math.max(0, -s) * 0.10)
+          legLX: s * 0.50,  legLZ: -0.10, kneeLX: Math.max(0.20, 0.30 - c * 0.38 + Math.max(0, s) * 0.10), footLX: s * 0.20,
+          legRX: -s * 0.50, legRZ: 0.10,  kneeRX: Math.max(0.20, 0.30 + c * 0.38 + Math.max(0, -s) * 0.10), footRX: -s * 0.20
         }, 0.44, mirror);
       }
       return;
@@ -2227,10 +2453,10 @@ class Fighter {
     this.runDustTimer = 0;
 
     // COOL MARTIAL ARTIST IDLE STANCES (Open boxing / kung-fu guard!)
-    const b = Math.sin(t * 1.12);
+    const b = Math.sin(t * 0.78);
     if (this.isPlayer) {
       this.rig.applyPose({
-        pelvisY: 0.99 + Math.abs(b) * 0.020,
+        pelvisY: 0.99 + b * b * 0.022,
         pelvisYRot: -0.22,
         torsoX: 0.14, torsoY: -0.06, torsoZ: -0.03,
         headX: 0.05, headY: camLookHeadY * 0.85,

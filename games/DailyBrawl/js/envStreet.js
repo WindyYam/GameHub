@@ -9,6 +9,16 @@
   } = DB;
 
   const streetVendors = [];
+  const streetManholes = [];
+
+  function makeRoadMaterial(map) {
+    return new THREE.MeshPhongMaterial({
+      color: 0xf4f7fa,
+      map,
+      specular: 0x8996a3,
+      shininess: 7
+    });
+  }
 
   // 1. Rich Comic Asphalt Road Texture (aggregate grain, tire tracks, tar cracks, tarmac patches & lane dashes)
   const roadTex = makeCanvasTex(512, 512, (ctx, w, h) => {
@@ -53,7 +63,7 @@
   roadLeftTex.repeat.set(11.5, 1);
   const roadMeshL = new THREE.Mesh(
     new THREE.PlaneGeometry(57.5, 8.2),
-    new THREE.MeshLambertMaterial({ color: 0xf4f7fa, map: roadLeftTex })
+    makeRoadMaterial(roadLeftTex)
   );
   roadMeshL.rotation.x = -Math.PI / 2;
   roadMeshL.position.set(17.75, 0, 1.8);
@@ -65,7 +75,7 @@
   roadRightTex.repeat.set(13, 1);
   const roadMeshR = new THREE.Mesh(
     new THREE.PlaneGeometry(65.0, 8.2),
-    new THREE.MeshLambertMaterial({ color: 0xf4f7fa, map: roadRightTex })
+    makeRoadMaterial(roadRightTex)
   );
   roadMeshR.rotation.x = -Math.PI / 2;
   roadMeshR.position.set(88.0, 0, 1.8);
@@ -118,7 +128,7 @@
 
   const crossRoadTop = new THREE.Mesh(
     new THREE.PlaneGeometry(9.0, 21.7),
-    new THREE.MeshLambertMaterial({ color: 0xf4f7fa, map: crossRoadTex })
+    makeRoadMaterial(crossRoadTex)
   );
   crossRoadTop.rotation.x = -Math.PI / 2;
   crossRoadTop.position.set(51.0, 0.001, -13.15);
@@ -126,7 +136,7 @@
 
   const crossRoadBot = new THREE.Mesh(
     new THREE.PlaneGeometry(9.0, 8.1),
-    new THREE.MeshLambertMaterial({ color: 0xf4f7fa, map: crossRoadTex })
+    makeRoadMaterial(crossRoadTex)
   );
   crossRoadBot.rotation.x = -Math.PI / 2;
   crossRoadBot.position.set(51.0, 0.001, 9.95);
@@ -148,7 +158,7 @@
   });
   const crossRoadMid = new THREE.Mesh(
     new THREE.PlaneGeometry(9.0, 8.2),
-    new THREE.MeshLambertMaterial({ color: 0xf4f7fa, map: interBoxTex })
+    makeRoadMaterial(interBoxTex)
   );
   crossRoadMid.rotation.x = -Math.PI / 2;
   crossRoadMid.position.set(51.0, 0.002, 1.8);
@@ -172,10 +182,26 @@
     }
   });
   const manholeMat = createStylizedMat(0xffffff, { map: manholeTex, shadowTint: 0x1a2028, specStrength: 0.45 });
+  const manholeHoleMat = new THREE.MeshBasicMaterial({ color: 0x10151d });
   [9.0, 22.0, 35.5, 51.0, 62.5, 74.0].forEach((mx, idx) => {
-    const mh = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.48, 0.025, 16), manholeMat);
-    mh.position.set(mx, 0.012, idx % 2 === 0 ? 1.05 : 2.35);
-    streetEnvGroup.add(mh);
+    const z = idx % 2 === 0 ? 1.05 : 2.35;
+    const mh = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.66, 0.025, 20), manholeMat);
+    mh.position.set(mx, 0.012, z);
+    const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.024, 24), manholeHoleMat);
+    hole.position.set(mx, 0.008, z);
+    hole.visible = false;
+    streetEnvGroup.add(hole, mh);
+    streetManholes.push({
+      x: mx,
+      z,
+      cover: mh,
+      hole,
+      radius: 0.56,
+      open: false,
+      coverHomeY: mh.position.y,
+      coverInFlight: false,
+      coverVy: 0
+    });
   });
 
   const roadArrowTex = makeCanvasTex(128, 64, (ctx, w, h) => {
@@ -483,6 +509,13 @@
     }
   }
 
+  const parkSign = makeEnvBox(1.88, 0.43, 0.10, 0xffffff, {
+    map: makeSignTex('RIVERSIDE PARK', '#264b3e', '#f8ebc6', '#bf9c54'),
+    castShadow: false
+  });
+  parkSign.position.set(5.5, 1.42, -5.67);
+  streetEnvGroup.add(parkSign);
+
   // Wooden Park Benches
   const mWoodBench = createStylizedMat(0x9a5c32, { shadowTint: 0x542e14 });
   function buildParkBench(x, z) {
@@ -523,19 +556,148 @@
   buildStreetLamp(64.2, -5.35);
 
   // Stylized Lush Comic Park Trees
-  const mTrunk = createStylizedMat(0x6c4428, { shadowTint: 0x3b2210 });
+  const barkTex = makeCanvasTex(256, 256, (ctx, w, h) => {
+    const bark = ctx.createLinearGradient(0, 0, w, 0);
+    bark.addColorStop(0, '#4b3020');
+    bark.addColorStop(0.28, '#805535');
+    bark.addColorStop(0.58, '#674328');
+    bark.addColorStop(1, '#3f2a1e');
+    ctx.fillStyle = bark;
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 30; i++) {
+      const x = (i * 43) % w;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.bezierCurveTo(x + ((i % 5) - 2) * 5, h * 0.32, x + ((i % 7) - 3) * 4, h * 0.68, x + ((i % 3) - 1) * 6, h);
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(40,25,16,0.64)' : 'rgba(211,157,91,0.25)';
+      ctx.lineWidth = i % 4 === 0 ? 4 : 2;
+      ctx.stroke();
+    }
+    [[42, 63], [173, 151], [222, 42]].forEach(([x, y]) => {
+      ctx.beginPath();
+      ctx.ellipse(x, y, 8, 15, 0.12, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(41,26,17,0.62)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(x, y, 3, 9, 0.12, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(207,151,87,0.42)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    });
+  });
+  barkTex.wrapS = THREE.RepeatWrapping;
+  barkTex.wrapT = THREE.RepeatWrapping;
+  barkTex.repeat.set(1, 1.15);
+  const mTrunk = createStylizedMat(0xffffff, { map: barkTex, shadowTint: 0x3b2210, specStrength: 0.16 });
   const mLeaf1 = createStylizedMat(0x529e42, { shadowTint: 0x2c6022, rimColor: 0xc2f598 });
   const mLeaf2 = createStylizedMat(0x6bb84e, { shadowTint: 0x38742a, rimColor: 0xd8ffa8 });
+  const leafCutoutTex = makeCanvasTex(256, 256, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    const colors = ['#4c913d', '#5ca849', '#70b94f', '#3f7f36', '#83c95b'];
+    function drawLeaf(x, y, length, width, angle, color) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.moveTo(-length * 0.5, 0);
+      ctx.quadraticCurveTo(-length * 0.22, -width * 0.62, length * 0.08, -width * 0.48);
+      ctx.quadraticCurveTo(length * 0.4, -width * 0.38, length * 0.5, 0);
+      ctx.quadraticCurveTo(length * 0.33, width * 0.48, 0, width * 0.5);
+      ctx.quadraticCurveTo(-length * 0.3, width * 0.53, -length * 0.5, 0);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#28562b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-length * 0.38, 0);
+      ctx.lineTo(length * 0.4, 0);
+      for (let vein = 1; vein <= 3; vein++) {
+        const vx = -length * 0.24 + vein * length * 0.16;
+        const side = vein % 2 ? -1 : 1;
+        ctx.moveTo(vx, 0);
+        ctx.lineTo(vx + length * 0.09, side * width * 0.27);
+        ctx.moveTo(vx, 0);
+        ctx.lineTo(vx + length * 0.09, -side * width * 0.27);
+      }
+      ctx.strokeStyle = 'rgba(36,77,37,0.8)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (let i = 0; i < 34; i++) {
+      const col = i % 6;
+      const row = Math.floor(i / 6);
+      const x = 22 + col * 42 + ((i * 11) % 17) - 8;
+      const y = 22 + row * 42 + ((i * 13) % 17) - 8;
+      drawLeaf(x, y, 28 + ((i * 17) % 20), 11 + ((i * 7) % 7), ((i * 37) % 120 - 60) * Math.PI / 180, colors[i % colors.length]);
+    }
+  });
+  const leafCardMat = new THREE.MeshPhongMaterial({
+    map: leafCutoutTex,
+    side: THREE.DoubleSide,
+    transparent: true,
+    alphaTest: 0.25,
+    depthWrite: true,
+    specular: 0x344c29,
+    shininess: 12
+  });
+  function addTreeLimb(g, start, end, startRadius, endRadius) {
+    const from = new THREE.Vector3(start[0], start[1], start[2]);
+    const to = new THREE.Vector3(end[0], end[1], end[2]);
+    const direction = new THREE.Vector3().subVectors(to, from);
+    const limb = new THREE.Mesh(
+      new THREE.CylinderGeometry(endRadius, startRadius, direction.length(), 8),
+      mTrunk
+    );
+    limb.position.copy(from).add(to).multiplyScalar(0.5);
+    limb.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+    addHullOutline(limb, true);
+    g.add(limb);
+  }
+  const canopyClusters = [
+    { pos: [0, 3.35, 0], scale: [1.0, 0.9, 0.82], mat: mLeaf1 },
+    { pos: [-0.82, 3.18, 0.05], scale: [0.82, 0.76, 0.72], mat: mLeaf2 },
+    { pos: [0.84, 3.2, -0.08], scale: [0.84, 0.78, 0.74], mat: mLeaf1 },
+    { pos: [-0.42, 4.02, -0.04], scale: [0.73, 0.75, 0.69], mat: mLeaf2 },
+    { pos: [0.48, 4.0, 0.08], scale: [0.78, 0.72, 0.73], mat: mLeaf1 },
+    { pos: [0.02, 2.76, 0.35], scale: [0.72, 0.61, 0.65], mat: mLeaf2 }
+  ];
+  const leafCards = [
+    [-0.78, 3.18, 0.73, 1.7, 1.35, -0.22, -0.12],
+    [0.02, 3.28, 0.82, 1.8, 1.45, 0.12, 0.06],
+    [0.78, 3.2, 0.67, 1.62, 1.32, 0.28, 0.12],
+    [-0.38, 4.02, 0.34, 1.48, 1.18, -0.26, 0.08],
+    [0.48, 4.0, 0.4, 1.5, 1.2, 0.22, -0.12],
+    [0.02, 2.78, 0.82, 1.42, 1.08, -0.04, 0.08]
+  ];
   function buildParkTree(x, z, sc = 1.0) {
     const g = new THREE.Group();
-    const trunk = makeLathePart([[0.32, 0], [0.22, 1.4], [0.18, 2.7]], 10, mTrunk, true);
-    const c1 = new THREE.Mesh(new THREE.SphereGeometry(1.45, 14, 12), mLeaf1);
-    c1.position.set(0, 3.4, 0); c1.scale.set(1.15, 0.88, 1.0); c1.castShadow = true; addHullOutline(c1, true);
-    const c2 = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 10), mLeaf2);
-    c2.position.set(-0.95, 3.0, 0.25); addHullOutline(c2, true);
-    const c3 = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 10), mLeaf2);
-    c3.position.set(0.95, 3.1, 0.2); addHullOutline(c3, true);
-    g.add(trunk, c1, c2, c3);
+    const trunk = makeLathePart([[0.4, 0], [0.32, 0.45], [0.26, 1.25], [0.21, 2.45], [0.17, 3.15]], 12, mTrunk, true);
+    g.add(trunk);
+    addTreeLimb(g, [0, 0.38, 0], [-0.46, 0.04, 0.28], 0.17, 0.035);
+    addTreeLimb(g, [0, 0.38, 0], [0.43, 0.04, 0.32], 0.17, 0.035);
+    addTreeLimb(g, [0, 0.38, 0], [0.04, 0.04, -0.49], 0.16, 0.035);
+    addTreeLimb(g, [0, 1.72, 0], [-0.91, 2.78, 0.05], 0.15, 0.055);
+    addTreeLimb(g, [0, 1.95, 0], [0.91, 2.8, -0.08], 0.15, 0.055);
+    addTreeLimb(g, [0, 2.05, 0], [0.08, 3.55, -0.04], 0.13, 0.045);
+    for (const cluster of canopyClusters) {
+      const canopy = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), cluster.mat);
+      canopy.position.set(cluster.pos[0], cluster.pos[1], cluster.pos[2]);
+      canopy.scale.set(cluster.scale[0], cluster.scale[1], cluster.scale[2]);
+      canopy.castShadow = true;
+      addHullOutline(canopy, true);
+      g.add(canopy);
+    }
+    for (const [px, py, pz, width, height, ry, rz] of leafCards) {
+      const leaves = new THREE.Mesh(new THREE.PlaneGeometry(width, height), leafCardMat);
+      leaves.position.set(px, py, pz);
+      leaves.rotation.set(0, ry, rz);
+      leaves.castShadow = false;
+      g.add(leaves);
+    }
     g.scale.setScalar(sc);
     g.position.set(x, 0.14, z);
     streetEnvGroup.add(g);
@@ -594,7 +756,10 @@
   // ZONE 2: CITY STOREFRONTS & STREET MARKET SELLERS (x = 20.5 .. 45.5)
   // =========================================================================
   function makeSignTex(text, bg, fg, border = '#161b24', tw = 256) {
-    return makeCanvasTex(tw, 64, (ctx, w, h) => {
+    return makeCanvasTex(tw * 2, 128, (ctx) => {
+      ctx.scale(2, 2);
+      const w = tw;
+      const h = 64;
       ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
       ctx.strokeStyle = border; ctx.lineWidth = 6; ctx.strokeRect(3, 3, w - 6, h - 6);
       ctx.fillStyle = fg; ctx.font = 'bold 32px "Chakra Petch", sans-serif';
@@ -604,7 +769,10 @@
   }
 
   function makeAwningTex(c1, c2) {
-    return makeCanvasTex(256, 64, (ctx, w, h) => {
+    return makeCanvasTex(512, 128, (ctx) => {
+      ctx.scale(2, 2);
+      const w = 256;
+      const h = 64;
       for (let i = 0; i < 8; i++) {
         ctx.fillStyle = i % 2 === 0 ? c1 : c2;
         ctx.fillRect(i * 32, 0, 32, h);
@@ -614,7 +782,10 @@
   }
 
   function makeBrickTex(base, line, alt1, alt2) {
-    return makeCanvasTex(256, 256, (ctx, w, h) => {
+    return makeCanvasTex(512, 512, (ctx) => {
+      ctx.scale(2, 2);
+      const w = 256;
+      const h = 256;
       ctx.fillStyle = line; ctx.fillRect(0, 0, w, h);
       const shades = [base, alt1 || base, alt2 || base];
       for (let row = 0; row < 12; row++) {
@@ -629,6 +800,13 @@
           ctx.fillRect(x + 2, y + 2, 38, 3);
           ctx.fillStyle = 'rgba(20,12,10,0.14)';
           ctx.fillRect(x + 2, y + 16, 38, 3);
+          for (let fleck = 0; fleck < 9; fleck++) {
+            const seed = row * 173 + col * 89 + fleck * 47;
+            const fx = x + 7 + ((seed % 29) + 29) % 29;
+            const fy = y + 6 + ((seed * 3 % 9) + 9) % 9;
+            ctx.fillStyle = fleck % 2 === 0 ? 'rgba(255,235,210,0.12)' : 'rgba(35,18,12,0.10)';
+            ctx.fillRect(fx, fy, 1.5, 1);
+          }
         }
       }
       // Subtle vertical weathering streaks
@@ -644,7 +822,10 @@
   }
 
   function makeShopWinTex(kind) {
-    return makeCanvasTex(256, 128, (ctx, w, h) => {
+    return makeCanvasTex(512, 256, (ctx) => {
+      ctx.scale(2, 2);
+      const w = 256;
+      const h = 128;
       ctx.fillStyle = '#263442'; ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = kind === 'cafe' ? '#ffdfa0' : (kind === 'deli' ? '#ffe8b8' : '#d8f0ff');
       ctx.fillRect(8, 8, w - 16, h - 16);
@@ -687,7 +868,10 @@
     });
   }
 
-  const upperWinTex = makeCanvasTex(128, 192, (ctx, w, h) => {
+  const upperWinTex = makeCanvasTex(256, 384, (ctx) => {
+    ctx.scale(2, 2);
+    const w = 128;
+    const h = 192;
     ctx.fillStyle = '#2e4052'; ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#5a7894'; ctx.fillRect(10, 10, w - 20, h - 20);
     // Warm pulled-down roller shade in upper third
@@ -701,7 +885,12 @@
     ctx.beginPath(); ctx.moveTo(0, h * 0.5); ctx.lineTo(w, h * 0.5); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(w * 0.5, 0); ctx.lineTo(w * 0.5, h); ctx.stroke();
   });
-  const upperWinMat = createStylizedMat(0xffffff, { map: upperWinTex, shadowTint: 0x3b4d60, specStrength: 0.35 });
+  const upperWinMat = createStylizedMat(0xffffff, {
+    map: upperWinTex,
+    shadowTint: 0x3b4d60,
+    specStrength: 0.35,
+    reflectionStrength: 0.42
+  });
 
   const brickTex1 = makeBrickTex('#b9694f', '#5e3428', '#a85840', '#c87c5d');
   brickTex1.wrapS = THREE.RepeatWrapping; brickTex1.wrapT = THREE.RepeatWrapping; brickTex1.repeat.set(3, 3);
@@ -742,7 +931,7 @@
   cafeAwning.position.set(24.8, 2.88, -5.4); cafeAwning.rotation.x = 0.25; addComicEdges(cafeAwning, 20);
   const cafeWin = new THREE.Mesh(
     new THREE.BoxGeometry(3.5, 1.85, 0.16),
-    createStylizedMat(0xffffff, { map: makeShopWinTex('cafe'), emissive: 0.16 })
+    createStylizedMat(0xffffff, { map: makeShopWinTex('cafe'), emissive: 0.16, reflectionStrength: 0.42 })
   );
   cafeWin.position.set(23.8, 1.62, -5.95); addComicEdges(cafeWin, 20);
   addShopDoor(26.6, 0x5c3b24);
@@ -773,7 +962,7 @@
   newsAwning.position.set(33.2, 2.95, -5.4); newsAwning.rotation.x = 0.25; addComicEdges(newsAwning, 20);
   const newsWin = new THREE.Mesh(
     new THREE.BoxGeometry(3.4, 1.85, 0.16),
-    createStylizedMat(0xffffff, { map: makeShopWinTex('news'), emissive: 0.12 })
+    createStylizedMat(0xffffff, { map: makeShopWinTex('news'), emissive: 0.12, reflectionStrength: 0.42 })
   );
   newsWin.position.set(32.5, 1.62, -5.95); addComicEdges(newsWin, 20);
   addShopDoor(35.3, 0x244c38);
@@ -816,7 +1005,7 @@
   deliAwning.position.set(41.6, 2.92, -5.4); deliAwning.rotation.x = 0.25; addComicEdges(deliAwning, 20);
   const deliWin = new THREE.Mesh(
     new THREE.BoxGeometry(3.4, 1.85, 0.16),
-    createStylizedMat(0xffffff, { map: makeShopWinTex('deli'), emissive: 0.14 })
+    createStylizedMat(0xffffff, { map: makeShopWinTex('deli'), emissive: 0.14, reflectionStrength: 0.42 })
   );
   deliWin.position.set(40.9, 1.62, -5.95); addComicEdges(deliWin, 20);
   addShopDoor(43.5, 0x722820);
@@ -856,7 +1045,7 @@
   streetEnvGroup.add(deliBldg, deliBase, deliBelt, deliSign, deliAwning, deliWin, fireBalc, fireRailTop, fireStair);
 
   // Helper to spawn animated background Street Seller NPC behind each market cart
-  function buildStreetVendor(x, z, apronColor, hatColor) {
+  function buildStreetVendor(x, z, apronColor, hatColor, fruitSeller = false) {
     const g = new THREE.Group();
     const mSkin = createStylizedMat(0xf0be98, { shadowTint: 0xc28662 });
     const mApron = createStylizedMat(apronColor, { shadowTint: 0x48566a });
@@ -874,7 +1063,17 @@
     g.add(torso, head, hat, armL, armR);
     g.position.set(x, 0.14, z);
     streetEnvGroup.add(g);
-    streetVendors.push({ group: g, armR, baseY: 0.14, phase: Math.random() * 6 });
+    streetVendors.push({
+      group: g,
+      armR,
+      baseY: 0.14,
+      phase: Math.random() * 6,
+      fruitSeller,
+      throwCooldown: fruitSeller ? 1.2 : 0,
+      throwAnim: 0,
+      x,
+      z
+    });
   }
 
   // ---- STREET SELLER 1: HOTDOG CART (x = 24.0, z = -3.45) ----
@@ -1001,7 +1200,7 @@
     g.add(stand, canopy);
     g.position.set(40.0, 0.14, -3.60);
     streetEnvGroup.add(g);
-    buildStreetVendor(40.0, -4.22, 0x2e7d32, 0xfff176);
+    buildStreetVendor(40.0, -4.22, 0x2e7d32, 0xfff176, true);
   }
 
   // =========================================================================
@@ -1282,6 +1481,26 @@
   });
   streetEnvGroup.add(stSign, marquee, marqueeTrim, stInterior, ticketGlow, stFrame, stationDoorL, stationDoorR);
 
+  const departuresTex = makeCanvasTex(256, 192, (ctx, w, h) => {
+    ctx.fillStyle = '#927849'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#17283b'; ctx.fillRect(6, 6, w - 12, h - 12);
+    ctx.fillStyle = '#edce87'; ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('DEPARTURES', 18, 37);
+    ctx.font = 'bold 18px sans-serif';
+    [['EXPRESS', '01'], ['RIVERSIDE', '02'], ['MIDTOWN', '03']].forEach(([line, platform], i) => {
+      const y = 73 + 37 * i;
+      ctx.fillStyle = '#3a4f5b'; ctx.fillRect(16, y - 23, w - 32, 30);
+      ctx.fillStyle = '#f4eddb'; ctx.fillText(line, 24, y);
+      ctx.fillStyle = '#edce87'; ctx.fillText(platform, 199, y);
+    });
+  });
+  const departuresBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.10, 0.79),
+    new THREE.MeshBasicMaterial({ map: departuresTex })
+  );
+  departuresBoard.position.set(ST_X + 3.85, 0.91, -5.18);
+  streetEnvGroup.add(departuresBoard);
+
   // =========================================================================
   // ZONE 5: TRAIN PLATFORM, RAILWAY TRACK & PASSENGER TRAIN (RIGHT OF STATION)
   // =========================================================================
@@ -1463,6 +1682,7 @@
 
   Object.assign(DB, {
     streetVendors,
+    streetManholes,
     stationDoorL,
     stationDoorR,
     crossroadWarnings,

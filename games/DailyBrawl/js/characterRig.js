@@ -8,8 +8,59 @@
     faceTexCache, torsoTexCache, pantsTexCache, sleeveTexCache,
   } = DB;
 
-const shadowDiscGeo = new THREE.CircleGeometry(0.68, 24);
-const shadowDiscMat = new THREE.MeshBasicMaterial({ color: 0x09101c, transparent: true, opacity: 0.56, depthWrite: false });
+// Soft ambient-occlusion blob: radial alpha falloff in warm dark brown-violet (no hard disc edge)
+const shadowDiscTex = (() => {
+  const size = 128;
+  const cv = document.createElement('canvas');
+  cv.width = size; cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0.00, 'rgba(46, 28, 44, 1.00)');
+  g.addColorStop(0.25, 'rgba(46, 28, 44, 0.84)');
+  g.addColorStop(0.50, 'rgba(46, 28, 44, 0.46)');
+  g.addColorStop(0.75, 'rgba(46, 28, 44, 0.14)');
+  g.addColorStop(1.00, 'rgba(46, 28, 44, 0.00)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+})();
+const shadowDiscGeo = new THREE.CircleGeometry(0.74, 32);
+const shadowDiscMat = new THREE.MeshBasicMaterial({
+  color: 0xffffff, map: shadowDiscTex, transparent: true, opacity: 0.66, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+});
+
+const TAU = Math.PI * 2;
+const clampN = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
+
+// Damped spring integrated in small fixed sub-steps (frame-rate independent, stable for dt <= 0.05)
+function stepSpring(s, target, freq, zeta, dt) {
+  const w = freq * TAU;
+  const n = Math.max(1, Math.ceil(dt / 0.006));
+  const h = dt / n;
+  for (let i = 0; i < n; i++) {
+    s.v += (w * w * (target - s.x) - 2 * zeta * w * s.v) * h;
+    s.x += s.v * h;
+  }
+  if (!Number.isFinite(s.x) || !Number.isFinite(s.v)) { s.x = target; s.v = 0; }
+}
+
+// Keeps an angle spring within PI of its target so wrap-arounds never cause a huge lag
+function trackAngle(s, target) {
+  let d = target - s.x;
+  d -= Math.round(d / TAU) * TAU;
+  s.x = target - d;
+}
+
+function hashStr(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
 
 function makeHairLockGeo(w, h, d) {
   const shape = new THREE.Shape();
@@ -38,7 +89,7 @@ function makeLoftedGeo(sections, segs = 18) {
   for (let r = 0; r < R; r++) {
     const s = rings[r];
     const v = (s.y - yMin) / ySpan;
-    const sq = s.sq || 0; // superellipse squareness: 0=oval, 0.5=angular comic plane!
+    const sq = (s.sq || 0) * 0.8; // superellipse squareness (softened 20%): 0=oval, 0.5=angular plane
     const p = 1.0 - sq * 0.45;
     const cx = s.cx || 0;
     const cz = s.cz || 0;
@@ -398,10 +449,10 @@ class SculptedFighterRig {
 
     const isHeavy = archetype === 'heavy' || archetype === 'fatty';
     const torsoGeo = makeLoftedGeo([
-      { y: 0.00, rx: 0.184 * bulk, rz: (isHeavy ? 0.145 : 0.118) * bulk, sq: 0.42, frontFlat: 0.12 },
+      { y: 0.00, rx: 0.174 * bulk, rz: (isHeavy ? 0.141 : 0.114) * bulk, sq: 0.42, frontFlat: 0.12 },
       // Subtle bloused dress-shirt / uniform overhang above belt
-      { y: 0.06, rx: 0.198 * bulk, rz: (isHeavy ? 0.158 : 0.128) * bulk, sq: 0.40, frontFlat: 0.14 },
-      { y: 0.24, rx: 0.218 * bulk, rz: (isHeavy ? 0.165 : 0.138) * bulk, sq: 0.46, frontFlat: 0.18, backPinch: 0.18 },
+      { y: 0.06, rx: 0.188 * bulk, rz: (isHeavy ? 0.154 : 0.124) * bulk, sq: 0.40, frontFlat: 0.14 },
+      { y: 0.24, rx: 0.208 * bulk, rz: (isHeavy ? 0.163 : 0.136) * bulk, sq: 0.46, frontFlat: 0.18, backPinch: 0.18 },
       // Broad sculpted pectoral chest & lats!
       { y: 0.45, rx: 0.278 * bulk, rz: 0.158 * bulk, cz: 0.008, sq: 0.52, frontFlat: 0.26, backPinch: 0.15 },
       // Squared athletic shoulder shelf
@@ -843,6 +894,174 @@ class SculptedFighterRig {
     this.tieVel = 0;
     this.currentExpr = 'idle';
     this.mirrorState = null;
+    this._initLife();
+  }
+
+  // ---- Secondary motion / idle life / squash & stretch state ----
+  _initLife() {
+    const h = hashStr(this.archetype);
+    const slow = (this.archetype === 'fatty' || this.archetype === 'trainBoss' || this.archetype === 'heavy' || this.archetype === 'brute' || this.archetype === 'boss') ? 0.86
+      : ((this.archetype === 'granny' || this.archetype === 'oldman') ? 0.92 : 1.0);
+    this._lifePhase = ((h & 1023) / 1023) * TAU;
+    this._lifePhase2 = (((h >>> 10) & 1023) / 1023) * TAU;
+    this._tempo = (0.86 + (((h >>> 20) & 255) / 255) * 0.30) * slow;
+    this._lt = 0;
+    this._calm = 1;
+    this.lifeAmt = 1; // 0..1 multiplier for idle breathing/weight shift, set by the owner each frame
+    this.poseBias = null; // one-shot additive pose layer: { pelvisY, torsoX, kneeX, legX }
+    this._pendingDt = null;
+    this._lastT = 0;
+    this._lifeInit = false;
+
+    this._offs = [];
+    const ch = (t, a) => { const c = { t, a, v: 0 }; this._offs.push(c); return c; };
+    this._c = {
+      pPX: ch(this.pelvis.position, 'x'), pPY: ch(this.pelvis.position, 'y'), pRZ: ch(this.pelvis.rotation, 'z'),
+      tRX: ch(this.torso.rotation, 'x'), tRZ: ch(this.torso.rotation, 'z'), tPY: ch(this.torso.position, 'y'),
+      hRX: ch(this.head.rotation, 'x'), hRY: ch(this.head.rotation, 'y'), hRZ: ch(this.head.rotation, 'z'),
+      sLPY: ch(this.armL.shoulder.position, 'y'), sRPY: ch(this.armR.shoulder.position, 'y'),
+      fLRX: ch(this.armL.forearm.rotation, 'x'), fRRX: ch(this.armR.forearm.rotation, 'x'),
+    };
+    const sp = () => ({ x: 0, v: 0 });
+    this._sp = {
+      hx: sp(), hy: sp(), hz: sp(), hatX: sp(), hatZ: sp(), hatY: sp(),
+      fl: sp(), fr: sp(), wl: sp(), wr: sp(), vx: sp(), q: sp(),
+    };
+    this._prev = { rootX: 0, bodyY: 0, pelY: 0, yaw: 0, vyb: 0, air: false };
+  }
+
+  // Optional: owner passes the frame dt before applyPose so lerps and springs are frame-rate independent
+  beginFrame(dt) {
+    this._pendingDt = Number.isFinite(dt) ? clampN(dt, 0, 0.05) : null;
+    this.poseBias = null;
+  }
+
+  _stripOffsets() {
+    const o = this._offs;
+    for (let i = 0; i < o.length; i++) {
+      const c = o[i];
+      if (c.v !== 0) { c.t[c.a] -= c.v; c.v = 0; }
+    }
+  }
+
+  _addOffset(c, v) {
+    if (!Number.isFinite(v)) v = 0;
+    c.t[c.a] += v;
+    c.v = v;
+  }
+
+  _updateLife(dt) {
+    const c = this._c, sp = this._sp, pv = this._prev;
+    const step = dt > 0;
+    const pel = this.pelvis, tor = this.torso, hd = this.head, body = this.body;
+    const aL = this.armL, aR = this.armR;
+    const bx = pel.rotation.x + tor.rotation.x + body.rotation.x;
+    const by = pel.rotation.y + tor.rotation.y + body.rotation.y;
+    const bz = pel.rotation.z + tor.rotation.z + body.rotation.z;
+    const pelY = pel.position.y;
+    const bodyY = body.position.y;
+    const rootX = this.root.position.x;
+    const yawBase = pel.rotation.y + tor.rotation.y;
+
+    if (!this._lifeInit) {
+      this._lifeInit = true;
+      sp.hx.x = bx; sp.hy.x = by; sp.hz.x = bz;
+      sp.hatX.x = bx + hd.rotation.x; sp.hatZ.x = bz + hd.rotation.z; sp.hatY.x = bodyY + pelY;
+      sp.fl.x = aL.shoulder.rotation.x; sp.fr.x = aR.shoulder.rotation.x;
+      sp.wl.x = aL.forearm.rotation.x; sp.wr.x = aR.forearm.rotation.x;
+      pv.rootX = rootX; pv.bodyY = bodyY; pv.pelY = pelY; pv.yaw = yawBase;
+    }
+
+    let vxw = 0, vyb = pv.vyb, vp = 0, vyaw = 0;
+    if (step) {
+      vxw = clampN((rootX - pv.rootX) / dt, -16, 16);
+      vyb = clampN((bodyY - pv.bodyY) / dt, -30, 30);
+      vp = clampN((pelY - pv.pelY) / dt, -8, 8);
+      vyaw = clampN((yawBase - pv.yaw) / dt, -30, 30);
+
+      trackAngle(sp.hx, bx); trackAngle(sp.hy, by); trackAngle(sp.hz, bz);
+      trackAngle(sp.hatX, bx + hd.rotation.x); trackAngle(sp.hatZ, bz + hd.rotation.z);
+      stepSpring(sp.hx, bx, 4.5, 0.50, dt);
+      stepSpring(sp.hy, by, 4.0, 0.55, dt);
+      stepSpring(sp.hz, bz, 4.5, 0.50, dt);
+      stepSpring(sp.hatX, bx + hd.rotation.x, 5.5, 0.32, dt);
+      stepSpring(sp.hatZ, bz + hd.rotation.z, 5.5, 0.32, dt);
+      stepSpring(sp.hatY, bodyY + pelY, 6.5, 0.30, dt);
+      stepSpring(sp.fl, aL.shoulder.rotation.x, 6.0, 0.36, dt);
+      stepSpring(sp.fr, aR.shoulder.rotation.x, 6.0, 0.36, dt);
+      stepSpring(sp.wl, aL.forearm.rotation.x, 7.0, 0.30, dt);
+      stepSpring(sp.wr, aR.forearm.rotation.x, 7.0, 0.30, dt);
+      stepSpring(sp.vx, vxw, 3.0, 0.80, dt);
+
+      // Squash & stretch: stretch while rising/falling fast or on pose-driven pelvis thrusts, squash on landing & crouches
+      const air = bodyY > 0.06;
+      if (pv.air && !air) sp.q.v -= clampN(-Math.min(pv.vyb, vyb) * 0.28, 0, 2.4);
+      pv.air = air;
+      const airStretch = air ? Math.min(0.05, Math.abs(vyb) * 0.005) : 0;
+      const punch = clampN((Math.abs(vyaw) - 4) * 0.004, 0, 0.03);
+      stepSpring(sp.q, clampN(airStretch + vp * 0.03 + punch, -0.05, 0.06), 6.0, 0.40, dt);
+
+      this._calm += (clampN(this.lifeAmt, 0, 1) - this._calm) * (1 - Math.exp(-5 * dt));
+      this._lt += dt * this._tempo;
+    }
+    pv.rootX = rootX; pv.bodyY = bodyY; pv.pelY = pelY; pv.yaw = yawBase; pv.vyb = vyb;
+
+    // ---- Overlapping action: head lags torso rotation, accelerating body drags head/hat back ----
+    const psi = body.rotation.y;
+    const acc = clampN((vxw - sp.vx.x) * 0.012, -0.12, 0.12);
+    const accX = -acc * Math.sin(psi);
+    const accZ = acc * Math.cos(psi);
+    const lagX = clampN((sp.hx.x - bx) * 0.5, -0.26, 0.26);
+    const lagY = clampN((sp.hy.x - by) * 0.4, -0.30, 0.30);
+    const lagZ = clampN((sp.hz.x - bz) * 0.5, -0.20, 0.20);
+
+    // ---- Breathing, weight shift & head drift (fade out in fast poses) ----
+    const calm = this._calm;
+    const w = this._lt, ph = this._lifePhase, ph2 = this._lifePhase2;
+    const breath = Math.sin(w * 1.9 + ph) + 0.22 * Math.sin(w * 3.8 + ph);
+    const shift = Math.sin(w * 0.62 + ph2);
+    const drift1 = Math.sin(w * 0.47 + ph2 * 1.7);
+    const drift2 = Math.sin(w * 0.71 + ph);
+
+    this._addOffset(c.pPX, 0.014 * shift * calm);
+    this._addOffset(c.pPY, 0.006 * breath * calm);
+    this._addOffset(c.pRZ, 0.022 * shift * calm);
+    this._addOffset(c.tRX, -0.016 * breath * calm - accX * 0.5);
+    this._addOffset(c.tRZ, -0.012 * shift * calm - accZ * 0.5);
+    this._addOffset(c.tPY, 0.004 * breath * calm);
+    this._addOffset(c.hRX, lagX + accX + 0.018 * drift2 * calm);
+    this._addOffset(c.hRY, lagY + 0.040 * drift1 * calm);
+    this._addOffset(c.hRZ, lagZ + accZ - 0.008 * shift * calm + 0.012 * drift1 * calm);
+    this._addOffset(c.sLPY, 0.008 * breath * calm);
+    this._addOffset(c.sRPY, 0.008 * (breath * 0.92 + 0.08) * calm);
+
+    // ---- Forearm whip with overshoot (elbow never hyper-extends) ----
+    const elbow = (base, off) => Math.max(-2.5 - base, Math.min(off, Math.max(0, 0.02 - base)));
+    const fOffL = elbow(aL.forearm.rotation.x, clampN((sp.fl.x - aL.shoulder.rotation.x) * 0.85, -0.5, 0.5));
+    const fOffR = elbow(aR.forearm.rotation.x, clampN((sp.fr.x - aR.shoulder.rotation.x) * 0.85, -0.5, 0.5));
+    this._addOffset(c.fLRX, fOffL);
+    this._addOffset(c.fRRX, fOffR);
+    // Wrist/fist whip follows the (un-offset) forearm angle
+    aL.fist.rotation.x = clampN((sp.wl.x - (aL.forearm.rotation.x - fOffL)) * 0.8, -0.5, 0.5);
+    aR.fist.rotation.x = clampN((sp.wr.x - (aR.forearm.rotation.x - fOffR)) * 0.8, -0.5, 0.5);
+
+    // ---- Hat follow-through ----
+    if (this.hat) {
+      const ms = this.mirrorState ? -1 : 1;
+      const hOffX = clampN((sp.hatX.x - (bx + hd.rotation.x)) * 0.7, -0.30, 0.30) + accX * 0.6;
+      const hOffZ = clampN((sp.hatZ.x - (bz + hd.rotation.z)) * 0.7, -0.30, 0.30) + accZ * 0.6;
+      const hBob = clampN((sp.hatY.x - (bodyY + pelY)) * 0.12, -0.03, 0.03);
+      this.hat.rotation.set(-0.05 + hOffX, 0.04 * ms, -0.06 * ms + hOffZ);
+      this.hat.position.y = 0.268 + hBob;
+    }
+
+    // ---- Volume-preserving squash & stretch about the feet; base scale is always kept ----
+    const lying = clampN(Math.abs(body.rotation.x) / 0.7, 0, 1);
+    const q = clampN(sp.q.x, -0.06, 0.06) * (1 - lying);
+    const sy = 1 + q;
+    const sxz = 1 / Math.sqrt(sy);
+    const sc = this.scale;
+    body.scale.set(sc * sxz, sc * sy, sc * sxz);
   }
 
   buildSculptedArm(xOff, sleeveMat, forearmMat, fistMat, rolledCuff, hasElbowPad, bulk = 1.0) {
@@ -886,11 +1105,11 @@ class SculptedFighterRig {
     forearm.add(lower);
 
     // Sculpted 5-Finger Clenched Comic Fist!
-    const fistGroup = makeSculptedFistGroup(fistMat, sideSign, wScale);
+    const fistGroup = makeSculptedFistGroup(fistMat, sideSign, wScale * 0.9);
     fistGroup.position.set(0, -0.318, 0.006);
     forearm.add(fistGroup);
 
-    return { shoulder, forearm };
+    return { shoulder, forearm, fist: fistGroup };
   }
 
   buildSculptedLeg(xOff, pantsMat, shoeMat, isTactical, darkMat, bulk = 1.0, isBoot = false) {
@@ -958,6 +1177,7 @@ class SculptedFighterRig {
     // Sculpted Continuous Leather Dress Shoe / Combat Boot!
     const foot = makeSculptedShoeGroup(shoeMat, darkMat, wScale, isBoot);
     foot.position.set(0, -0.495, 0.015);
+    foot.scale.set(0.94, 0.96, 0.92);
     knee.add(foot);
 
     return { hip, knee, foot };
@@ -1042,15 +1262,36 @@ class SculptedFighterRig {
     });
   }
 
-  applyPose(p, k = 0.30, mirror = false) {
-    const L = (a, b) => a + (b - a) * k;
+  applyPose(p, k = 0.30, mirror = false, dt) {
+    if (dt === undefined) {
+      dt = this._pendingDt;
+      this._pendingDt = null;
+      if (dt === null) {
+        const now = performance.now();
+        dt = this._lastT ? clampN((now - this._lastT) / 1000, 0, 0.05) : 1 / 60;
+        this._lastT = now;
+      }
+    }
+    dt = Number.isFinite(dt) ? clampN(dt, 0, 0.05) : 0;
+    this._stripOffsets();
+    const bias = this.poseBias;
+    this.poseBias = null;
+    const bPelY = bias ? (bias.pelvisY || 0) : 0;
+    const bTorsoX = bias ? (bias.torsoX || 0) : 0;
+    const bKnee = bias ? (bias.kneeX || 0) : 0;
+    const bLeg = bias ? (bias.legX || 0) : 0;
+
+    // Frame-rate independent blend: identical to the authored k at 60fps
+    const kk = dt > 0 ? 1 - Math.pow(1 - Math.min(k, 0.999), dt * 60) : k;
+    const L = (a, b) => a + (b - a) * kk;
+    const kneeT = (v) => clampN(v + bKnee, 0.03, 2.5);
     const s = mirror ? -1 : 1;
-    this.pelvis.position.y = L(this.pelvis.position.y, p.pelvisY ?? 1.12);
+    this.pelvis.position.y = L(this.pelvis.position.y, (p.pelvisY ?? 1.12) + bPelY);
     this.pelvis.rotation.x = L(this.pelvis.rotation.x, p.pelvisX ?? 0);
     this.pelvis.rotation.y = L(this.pelvis.rotation.y, (p.pelvisYRot ?? 0) * s);
     this.pelvis.rotation.z = L(this.pelvis.rotation.z, (p.pelvisZ ?? 0) * s);
 
-    this.torso.rotation.x  = L(this.torso.rotation.x,  p.torsoX ?? 0);
+    this.torso.rotation.x  = L(this.torso.rotation.x,  (p.torsoX ?? 0) + bTorsoX);
     this.torso.rotation.y  = L(this.torso.rotation.y,  (p.torsoY ?? 0) * s);
     this.torso.rotation.z  = L(this.torso.rotation.z,  (p.torsoZ ?? 0) * s);
 
@@ -1096,22 +1337,24 @@ class SculptedFighterRig {
     const ftRX = mirror ? p.footLX : p.footRX;
     const ftRZ = mirror ? p.footLZ : p.footRZ;
 
-    this.legL.hip.rotation.x      = L(this.legL.hip.rotation.x,      lLX ?? 0);
+    this.legL.hip.rotation.x      = L(this.legL.hip.rotation.x,      (lLX ?? 0) + bLeg);
     this.legL.hip.rotation.y      = L(this.legL.hip.rotation.y,      (lLY ?? 0) * s);
     this.legL.hip.rotation.z      = L(this.legL.hip.rotation.z,      lLZ);
-    this.legL.knee.rotation.x     = L(this.legL.knee.rotation.x,     kLX ?? 0.14);
+    this.legL.knee.rotation.x     = L(this.legL.knee.rotation.x,     kneeT(kLX ?? 0.14));
     this.legL.foot.rotation.x     = L(this.legL.foot.rotation.x,     ftLX ?? 0);
     this.legL.foot.rotation.z     = L(this.legL.foot.rotation.z,     (ftLZ ?? 0) * s);
 
-    this.legR.hip.rotation.x      = L(this.legR.hip.rotation.x,      lRX ?? 0);
+    this.legR.hip.rotation.x      = L(this.legR.hip.rotation.x,      (lRX ?? 0) + bLeg);
     this.legR.hip.rotation.y      = L(this.legR.hip.rotation.y,      (lRY ?? 0) * s);
     this.legR.hip.rotation.z      = L(this.legR.hip.rotation.z,      lRZ);
-    this.legR.knee.rotation.x     = L(this.legR.knee.rotation.x,     kRX ?? 0.14);
+    this.legR.knee.rotation.x     = L(this.legR.knee.rotation.x,     kneeT(kRX ?? 0.14));
     this.legR.foot.rotation.x     = L(this.legR.foot.rotation.x,     ftRX ?? 0);
     this.legR.foot.rotation.z     = L(this.legR.foot.rotation.z,     (ftRZ ?? 0) * s);
 
     this.body.rotation.x          = L(this.body.rotation.x,          p.bodyX ?? 0);
     this.body.rotation.z          = L(this.body.rotation.z,          (p.bodyZ ?? 0) * s);
+
+    this._updateLife(dt);
   }
 }
 

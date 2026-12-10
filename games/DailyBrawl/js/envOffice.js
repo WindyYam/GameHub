@@ -253,8 +253,11 @@ const corkTex = makeCanvasTex(384, 288, (ctx) => {
 
 const officeDoors = [];
 const officeWindows = [];
+const officeDepartments = ['SECURITY', 'PERSONNEL', 'RECORDS', 'OPERATIONS'];
+const officePlaqueGeo = new THREE.PlaneGeometry(1.48, 0.38);
 
-for (let x = -4; x <= 58; x += 17.5) {
+officeDepartments.forEach((department, index) => {
+  const x = -4 + index * 17.5;
   // Left solid office wall section (textured + shadowed!)
   const solidWall = makeEnvBox(7.2, 2.8, 0.48, 0xffffff, { map: wallTex, castShadow: false, envAO: 0.7 });
   solidWall.position.set(x + 3.2, 3.45, -4.48);
@@ -293,7 +296,17 @@ for (let x = -4; x <= 58; x += 17.5) {
   addComicEdges(doorLeaf, 20);
   doorLeaf.position.set(0.68, 2.48, 0);
   doorPivot.add(doorLeaf);
-  officeEnvGroup.add(doorFrame, doorBack, doorPivot);
+  const plaqueTex = makeCanvasTex(256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#172b3b'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#a3b7c2'; ctx.lineWidth = 3; ctx.strokeRect(3, 3, w - 6, h - 6);
+    ctx.fillStyle = '#6faeb3'; ctx.fillRect(12, 12, 43, h - 24);
+    ctx.font = 'bold 24px sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#162938'; ctx.fillText(String(index + 1).padStart(2, '0'), 33.5, h / 2);
+    ctx.fillStyle = '#edf3f5'; ctx.fillText(department, 152, h / 2, 179);
+  });
+  const plaque = new THREE.Mesh(officePlaqueGeo, new THREE.MeshBasicMaterial({ map: plaqueTex }));
+  plaque.position.set(x + 4.3, 4.15, -4.225);
+  officeEnvGroup.add(doorFrame, doorBack, doorPivot, plaque);
   officeDoors.push({ x: x + 4.3, pivot: doorPivot, openTimer: 0 });
 
   // Wide panoramic dark-mullioned window bay spanning the right side!
@@ -328,7 +341,7 @@ for (let x = -4; x <= 58; x += 17.5) {
     officeEnvGroup.add(glassSheen, brokenGroup);
     officeWindows.push({ x: gx, glass: glassSheen, brokenGroup, broken: false });
   }
-}
+});
 
 // ---- SHADED ACOUSTIC CEILING TILE GRID & GLOWING FLUORESCENT FIXTURES ----
 const ceilingTex = makeCanvasTex(512, 512, (ctx, w, h) => {

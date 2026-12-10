@@ -257,21 +257,6 @@
       white-space: nowrap;
     }
 
-    .timer-display {
-      font-family: 'Press Start 2P', monospace;
-      font-size: 30px;
-      margin-top: 4px;
-      line-height: 1.05;
-      background: linear-gradient(180deg, #fff59d 0%, #ffab19 55%, #e65100 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      filter:
-        drop-shadow(0 3px 0 var(--ink))
-        drop-shadow(2px 0 0 var(--ink))
-        drop-shadow(-2px 0 0 var(--ink))
-        drop-shadow(0 -2px 0 var(--ink));
-    }
-
     .hud-right-slot {
       width: 31%;
       min-width: 280px;
@@ -629,7 +614,6 @@
       .stage-title { font-size: 12px; }
       .objective-hud { font-size: 12px; }
       .door-hp-wrap { width: 130px; }
-      .timer-display { font-size: 19px; }
       .hud-name-row { font-size: 12px; }
       .credit-display { font-size: 15px; }
     }
@@ -644,7 +628,6 @@
     #game-container.force-landscape .stage-title { font-size: 12px; }
     #game-container.force-landscape .objective-hud { font-size: 12px; }
     #game-container.force-landscape .door-hp-wrap { width: 130px; }
-    #game-container.force-landscape .timer-display { font-size: 19px; }
     #game-container.force-landscape .hud-name-row { font-size: 12px; }
     #game-container.force-landscape .credit-display { font-size: 15px; }
 
@@ -801,7 +784,6 @@
 
         <div class="hud-center">
           <div id="hud-stage" class="stage-title">ROUND 1: JACK'S APARTMENT</div>
-          <div id="hud-timer" class="timer-display">99</div>
         </div>
 
         <div class="hud-right-slot">
@@ -898,12 +880,8 @@
       <div class="game-logo" style="font-size: 74px;">STAGE CLEAR!</div>
       <div class="game-subtitle">FLOOR 3 LIBERATED — PROMOTION EARNED!</div>
       <div class="score-summary">
-        <div class="row"><span>COMBAT SCORE</span><span id="vic-score" class="val">0000000</span></div>
-        <div class="row"><span>TIME BONUS</span><span id="vic-time" class="val">+0</span></div>
+        <div class="row"><span>FINAL SCORE</span><span id="vic-score" class="val">0000000</span></div>
         <div class="row"><span>MAX COMBO</span><span id="vic-combo" class="val">0 HITS</span></div>
-        <div class="row" style="border-top: 2px solid rgba(255,255,255,0.25); padding-top: 6px; margin-top: 6px;">
-          <span>TOTAL SCORE</span><span id="vic-total" class="val">0000000</span>
-        </div>
       </div>
       <button id="btn-play-again" class="arcade-btn">PLAY AGAIN</button>
     </div>

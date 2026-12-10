@@ -19,7 +19,7 @@
     updateStreetCars, updateTrafficCars, explodePoliceCar,
     updateHUD, updateComboUI, checkPlayerAttacks, updateEnemyAI, updateApartmentIntro,
     spawnPickup, spawnHitSpark, spawnFlyingPapers, spawnComicPopup, clearComicTexts,
-    drawPortrait, drawMiniLifeIcon, renderFrame, togglePause,
+    buildFruitProjectileMesh, drawPortrait, drawMiniLifeIcon, renderFrame, togglePause,
   } = DB;
 
 let lastTime = performance.now();
@@ -163,7 +163,57 @@ function gameLoop(now) {
         const v = streetVendors[i];
         const tt = now * 0.004 + v.phase;
         v.group.position.y = v.baseY + Math.abs(Math.sin(tt)) * 0.03;
-        v.armR.rotation.x = -0.65 + Math.sin(tt * 2.2) * 0.25;
+        const idleArmX = -0.65 + Math.sin(tt * 2.2) * 0.25;
+        if (v.fruitSeller) {
+          v.throwCooldown -= dt;
+          v.throwAnim = Math.max(0, v.throwAnim - dt);
+          const p = S.player;
+          const dx = p ? p.x - v.x : 0;
+          const dz = p ? p.z - v.z : 0;
+          const inRange = p && p.state !== 'dead' && p.state !== 'entering' &&
+            S.streetWave >= 1 && !S.streetExitOpened &&
+            Math.abs(dx) >= 3.0 && Math.abs(dx) <= 12.0;
+          v.group.rotation.y = inRange ? Math.atan2(dx, dz) : 0;
+          const throwPose = v.throwAnim > 0
+            ? Math.sin((1 - v.throwAnim / 0.32) * Math.PI)
+            : 0;
+          v.armR.rotation.x = idleArmX - throwPose * 0.9;
+
+          if (inRange && v.throwCooldown <= 0) {
+            const startX = v.x + Math.sign(dx) * 0.20;
+            const startY = 1.58;
+            const startZ = v.z + 0.30;
+            const flightDx = p.x - startX;
+            const flightDz = p.z - startZ;
+            const flightDistance = Math.hypot(flightDx, flightDz);
+            const flightTime = Math.min(1.25, Math.max(0.55, flightDistance / 10));
+            const gravity = 10.4;
+            const targetY = p.y + 0.8;
+            const mesh = buildFruitProjectileMesh();
+            mesh.position.set(startX, startY, startZ);
+            entitiesGroup.add(mesh);
+            projectiles.push({
+              kind: 'fruit',
+              x: startX,
+              y: startY,
+              z: startZ,
+              vx: flightDx / flightTime,
+              vy: (targetY - startY + 0.5 * gravity * flightTime * flightTime) / flightTime,
+              vz: flightDz / flightTime,
+              gravity,
+              dir: flightDx >= 0 ? 1 : -1,
+              mesh,
+              life: flightTime + 0.45,
+              fromEnemy: true,
+              owner: v
+            });
+            v.throwCooldown = 2.35;
+            v.throwAnim = 0.32;
+            sfx.whoosh();
+          }
+        } else {
+          v.armR.rotation.x = idleArmX;
+        }
       }
     }
     const targetOpen = S.streetExitOpened ? 1 : 0;
@@ -269,8 +319,6 @@ function gameLoop(now) {
       enterOfficeScene();
     }
   } else {
-    S.timerAccum += dt;
-    if (S.timerAccum >= 1.0) { S.timerAccum -= 1.0; if (S.stageTimer > 0) { S.stageTimer--; updateHUD(); } }
     if (S.player.sp < S.player.maxSp) {
       S.player.sp = Math.min(S.player.maxSp, S.player.sp + dt * 3.8);
       document.getElementById('player-sp-fill').style.width = `${(S.player.sp / S.player.maxSp) * 100}%`;
@@ -318,7 +366,9 @@ function gameLoop(now) {
       if (moveMag > 0.15 && !wantRun && S.player.isGrounded() && S.player.grabCooldown <= 0) {
         for (let gi = 0; gi < S.enemies.length; gi++) {
           const ge = S.enemies[gi];
-          if (ge.state === 'dead' || ge.state === 'knockdown' || ge.state === 'grabbed' || ge.state === 'entering' || ge.wallPhase !== 'none' || !ge.isGrounded() || ge.invulnTimer > 0) continue;
+          if (ge.state === 'dead' || ge.state === 'knockdown' || ge.state === 'grabbed' || ge.state === 'entering' ||
+              ge.archetype === 'boss' || ge.archetype === 'trainBoss' ||
+              ge.wallPhase !== 'none' || !ge.isGrounded() || ge.invulnTimer > 0) continue;
           const dx = ge.x - S.player.x;
           const dz = Math.abs(ge.z - S.player.z);
           if (Math.abs(dx) < 0.88 && dz < 0.50 && dx * S.player.facing >= -0.25) {
@@ -628,11 +678,8 @@ function gameLoop(now) {
       S.gameState = 'victory';
       resetInputs();
       sfx.victory();
-      const timeBonus = S.stageTimer * 100;
       document.getElementById('vic-score').textContent = String(S.score).padStart(7, '0');
-      document.getElementById('vic-time').textContent = `+${timeBonus}`;
       document.getElementById('vic-combo').textContent = `${S.maxCombo} HITS`;
-      document.getElementById('vic-total').textContent = String(S.score + timeBonus).padStart(7, '0');
       document.getElementById('screen-victory').classList.remove('hidden');
     } else {
       S.camLockMaxX = WAVES[S.currentWave].lockX;
@@ -643,17 +690,26 @@ function gameLoop(now) {
 
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const pr = projectiles[i];
-    pr.x += pr.vx * dt; pr.life -= dt;
+    pr.x += pr.vx * dt;
+    if (pr.vy !== undefined) {
+      pr.y += pr.vy * dt;
+      pr.vy -= pr.gravity * dt;
+    }
+    if (pr.vz !== undefined) pr.z += pr.vz * dt;
+    pr.life -= dt;
     pr.mesh.position.set(pr.x, pr.y, pr.z);
     pr.mesh.rotation.z -= pr.dir * dt * 16;
     let hit = false;
     if (pr.fromEnemy) {
       const p = S.player;
-      if (p && p.state !== 'dead' && p.invulnTimer <= 0 && Math.abs(p.x - pr.x) < 0.85 && Math.abs(p.z - pr.z) < 0.72 && p.y < 1.35) {
-        p.takeDamage(16, pr.dir, true, pr.owner || null, 1.45);
-        spawnHitSpark(p.x, 1.25, p.z, 1.35);
-        spawnComicPopup('CLANG!', p.x, 2.35, p.z, 'smash');
-        S.shakeTime = 0.16; S.shakeMag = 0.18;
+      const fruit = pr.kind === 'fruit';
+      const heightHit = !fruit || Math.abs(pr.y - (p ? p.y + 0.8 : 0)) < 0.95;
+      if (p && p.state !== 'dead' && p.invulnTimer <= 0 && Math.abs(p.x - pr.x) < 0.85 && Math.abs(p.z - pr.z) < 0.72 && p.y < 1.35 && heightHit) {
+        p.takeDamage(fruit ? 9 : 16, pr.dir, !fruit, pr.owner || null, fruit ? 0.75 : 1.45);
+        spawnHitSpark(p.x, p.y + 1.0, p.z, fruit ? 0.95 : 1.35);
+        spawnComicPopup(fruit ? 'SPLAT!' : 'CLANG!', p.x, p.y + 2.0, p.z, 'smash');
+        S.shakeTime = fruit ? 0.08 : 0.16;
+        S.shakeMag = fruit ? 0.08 : 0.18;
         hit = true;
       }
     } else {
@@ -682,7 +738,10 @@ function gameLoop(now) {
         }
       }
     }
-    if (hit || pr.life <= 0) { entitiesGroup.remove(pr.mesh); projectiles.splice(i, 1); }
+    if (hit || pr.life <= 0 || (pr.kind === 'fruit' && pr.y < 0.1)) {
+      entitiesGroup.remove(pr.mesh);
+      projectiles.splice(i, 1);
+    }
   }
 
   props.forEach((p) => {
@@ -855,7 +914,7 @@ window.__dailyBrawl = {
       S.enemies[2].state = 'idle'; S.enemies[2].vx = 2.9; S.enemies[2].vz = 0.2;
       S.enemies[2].rig.setFlash(0);
     }
-    S.comboCount = 7; S.score = 48200; S.stageTimer = 82;
+    S.comboCount = 7; S.score = 48200;
     updateComboUI();
     // Snap poses & expressions immediately before updating HUD portraits!
     for (let i = 0; i < 18; i++) {

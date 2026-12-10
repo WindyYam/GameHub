@@ -233,6 +233,11 @@ const mailboxTex = makeCanvasTex(256, 256, (ctx, cw, ch) => {
       ctx.strokeRect(14 + c * 58, 16 + r * 45, 50, 38);
       ctx.fillStyle = '#364250';
       ctx.fillRect(22 + c * 58, 24 + r * 45, 34, 6);
+      ctx.fillStyle = '#f6e5ba'; ctx.fillRect(23 + c * 58, 35 + r * 45, 23, 13);
+      ctx.fillStyle = '#303744'; ctx.font = 'bold 9px sans-serif';
+      ctx.fillText(String(301 + r * 4 + c), 26 + c * 58, 45 + r * 45);
+      ctx.fillStyle = '#5d6670'; ctx.beginPath();
+      ctx.arc(54 + c * 58, 42 + r * 45, 3, 0, Math.PI * 2); ctx.fill();
     }
   }
 });
@@ -264,11 +269,28 @@ const receptionSignTex = makeCanvasTex(256, 64, (ctx) => {
 });
 const recBase = makeEnvBox(4.8, 1.12, 1.15, 0x8e5c34, { shadowTint: 0x4c2e16 });
 recBase.position.set(7.2, 0.56, -3.15);
+const recFrontTex = makeCanvasTex(512, 128, (ctx, w, h) => {
+  const wood = ctx.createLinearGradient(0, 0, 0, h);
+  wood.addColorStop(0, '#a16e48');
+  wood.addColorStop(1, '#70462e');
+  ctx.fillStyle = wood; ctx.fillRect(0, 0, w, h);
+  for (let x = 10; x < w - 9; x += 12) {
+    ctx.fillStyle = '#523522'; ctx.fillRect(x, 12, 3, h - 22);
+    ctx.fillStyle = '#c08b5b'; ctx.fillRect(x + 3, 12, 2, h - 22);
+  }
+  ctx.strokeStyle = '#583b29'; ctx.lineWidth = 9; ctx.strokeRect(5, 5, w - 10, h - 10);
+  ctx.fillStyle = '#c29a58'; ctx.fillRect(10, 8, w - 20, 3);
+});
+const recFront = new THREE.Mesh(
+  new THREE.PlaneGeometry(4.70, 1.06),
+  createStylizedMat(0xffffff, { map: recFrontTex, rimStrength: 0.06 })
+);
+recFront.position.set(7.2, 0.56, -2.57);
 const recTop = makeEnvBox(5.0, 0.12, 1.32, 0xf2ebe0, { shadowTint: 0x9c8e7e, specStrength: 0.3 });
 recTop.position.set(7.2, 1.16, -3.15);
 const recSign = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.36), new THREE.MeshBasicMaterial({ map: receptionSignTex }));
 recSign.position.set(8.4, 0.80, -2.56);
-lobbyEnvGroup.add(recBase, recTop, recSign);
+lobbyEnvGroup.add(recBase, recFront, recTop, recSign);
 [6.1, 8.2].forEach((mx) => {
   const mon = makeEnvBox(0.68, 0.44, 0.08, 0x202a38); mon.position.set(mx, 1.48, -3.05);
   const scr = makeEnvBox(0.58, 0.34, 0.02, 0x8ad4f5, { emissive: 0.2 }); scr.position.set(mx, 1.48, -3.0);

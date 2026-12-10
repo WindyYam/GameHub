@@ -19,8 +19,9 @@
     elevOutsideScrollGroup, elevLeftWallObj, elevRightWallObj, setElevatorDisplayFloor,
     corridorDoors, corridorWindows, officeDoors, officeWindows,
     lobbyElevDoorL, lobbyElevDoorR, lobbyWindows, lobbyDoors,
-    stationDoorL, stationDoorR, streetVendors, crossroadWarnings, crossroadSignals,
+    stationDoorL, stationDoorR, streetVendors, streetManholes, crossroadWarnings, crossroadSignals,
     trainOutsideScrollGroup, trainGangwayDoors,
+    trainWindows,
   } = DB;
 
 const ELEVATOR_WAVES = [
@@ -82,7 +83,7 @@ const TRAIN_WAVES = [
   {
     triggerX: 2.0, lockX: 16.0, title: 'ROUND 3: EXPRESS TRAIN — CAR 1',
     enemies: [
-      { type: 'businessman', x: 10.6, z: 0.25, mode: 'offscreen', startX: 18.2 },
+      { type: 'businessman', x: 10.6, z: 0.25, mode: 'window', winIdx: 1 },
       { type: 'brute',       x: 13.0, z: -0.6, mode: 'offscreen', startX: 20.5 },
       { type: 'police',      x: 12.2, z: 1.3,  mode: 'offscreen', startX: 19.4 },
       { type: 'heavy',       x: 15.2, z: 0.45, mode: 'offscreen', startX: 22.0 }
@@ -100,7 +101,7 @@ const TRAIN_WAVES = [
   {
     triggerX: 32.0, lockX: 46.0, title: 'EXPRESS TRAIN — CARRIAGE 2',
     enemies: [
-      { type: 'tactical',     x: 43.2, z: -0.4, mode: 'offscreen', startX: 51.5 },
+      { type: 'tactical',     x: 43.2, z: -0.4, mode: 'window', winIdx: 5 },
       { type: 'workerLadder', x: 45.4, z: 0.9,  mode: 'offscreen', startX: 53.5 },
       { type: 'businessman',  x: 41.8, z: 1.4,  mode: 'offscreen', startX: 50.0 },
       { type: 'guard',        x: 46.8, z: -0.9, mode: 'offscreen', startX: 55.0 }
@@ -207,7 +208,7 @@ const STREET_WAVES = [
   {
     triggerX: 1.5, lockX: 11.5, title: 'ROUND 2: CITY PARK',
     enemies: [
-      { type: 'pajama',   x: 10.5, z: -0.35, mode: 'offscreen', startX: 16.2 },
+      { type: 'pajama',   x: 9.0,  z: 1.05,  mode: 'manhole', manholeIdx: 0 },
       { type: 'delivery', x: 12.0, z: 0.45,  mode: 'ebike', startX: 19.5 },
       { type: 'granny',   x: 8.5,  z: 0.85,  mode: 'offscreen', startX: 15.0 },
       { type: 'brute',    x: 13.5, z: -0.10, mode: 'offscreen', startX: 18.0 }
@@ -545,11 +546,30 @@ function enterStreetScene() {
   skyBgColor.setHex(0x9ed0f0);
 
   clearWorld();
+  if (streetManholes) {
+    streetManholes.forEach((manhole) => {
+      manhole.open = false;
+      manhole.hole.visible = false;
+      manhole.cover.visible = true;
+      manhole.cover.position.set(manhole.x, manhole.coverHomeY, manhole.z);
+      manhole.cover.rotation.set(0, 0, 0);
+      manhole.coverInFlight = false;
+      manhole.coverVy = 0;
+    });
+  }
   if (stationDoorL && stationDoorR) {
     stationDoorL.position.x = 70.25 - 0.70;
     stationDoorR.position.x = 70.25 + 0.70;
   }
-  if (streetVendors) streetVendors.forEach((v) => { if (v && v.group) v.group.visible = true; });
+  if (streetVendors) streetVendors.forEach((v) => {
+    if (!v || !v.group) return;
+    v.group.visible = true;
+    if (v.fruitSeller) {
+      v.throwCooldown = 1.2;
+      v.throwAnim = 0;
+      v.group.rotation.y = 0;
+    }
+  });
 
   S.worldMinX = 0.0;
   S.worldMaxX = 76.2;
@@ -631,6 +651,14 @@ function enterTrainScene() {
   skyBgColor.setHex(0x7ca6cc);
 
   clearWorld();
+  if (trainWindows) {
+    trainWindows.forEach((win) => {
+      win.broken = false;
+      win.glass.visible = true;
+      win.sealMask.visible = true;
+      win.brokenGroup.visible = false;
+    });
+  }
   if (trainGangwayDoors) {
     trainGangwayDoors.forEach((gd) => {
       gd.open = false;
@@ -769,7 +797,7 @@ function startNewGame() {
   }
   resetApartmentEntities();
 
-  S.score = 0; S.lives = 3; S.credits = 2; S.stageTimer = 99; S.timerAccum = 0;
+  S.score = 0; S.lives = 3; S.credits = 2;
   S.comboCount = 0; S.maxCombo = 0; S.currentWave = 0; S.waveActive = false;
   S.corridorEntered = false; S.corridorWave = 0; S.corridorWaveActive = false;
   S.elevatorOpened = false; S.elevatorOpenProgress = 0; S.elevatorEntering = false; S.elevatorEnterTimer = 0;
@@ -909,7 +937,7 @@ function applyStageQueryCheat() {
 function useContinue() {
   if (S.credits <= 0) { startNewGame(); return; }
   resetInputs();
-  S.credits--; S.lives = 3; S.stageTimer = 99;
+  S.credits--; S.lives = 3;
   S.player.hp = S.player.maxHp; S.player.sp = S.player.maxSp;
   S.player.state = 'idle'; S.player.invulnTimer = 2.0; S.player.rig.root.visible = true;
   S.player.isRunning = false; S.player.runLatched = false;
@@ -926,13 +954,15 @@ function hideAllScreens() {
 function spawnWaveEnemy(spec, sceneMode) {
   const f = new Fighter(spec.type, spec.x, spec.z, false);
   const doors = sceneMode === 'office' ? officeDoors : (sceneMode === 'lobby' ? lobbyDoors : corridorDoors);
-  const wins = sceneMode === 'office' ? officeWindows : (sceneMode === 'lobby' ? lobbyWindows : corridorWindows);
+  const wins = sceneMode === 'train' ? trainWindows
+    : (sceneMode === 'office' ? officeWindows : (sceneMode === 'lobby' ? lobbyWindows : corridorWindows));
   const opts = {
     startX: spec.startX,
     startZ: spec.startZ,
     startY: sceneMode === 'office' ? 1.24 : 0,
     door: (spec.mode === 'door' && doors) ? (doors[spec.doorIdx] || doors[0]) : null,
     win: (spec.mode === 'window' && wins) ? (wins[spec.winIdx] || wins[0]) : null,
+    manhole: (spec.mode === 'manhole' && streetManholes) ? streetManholes[spec.manholeIdx] : null,
   };
   if (spec.mode === 'stall' && spec.vendorIdx !== undefined && streetVendors && streetVendors[spec.vendorIdx]) {
     streetVendors[spec.vendorIdx].group.visible = false;
@@ -1222,7 +1252,6 @@ function updateHUD() {
   document.getElementById('player-hp-fill').style.width = `${(S.player.hp / S.player.maxHp) * 100}%`;
   document.getElementById('player-sp-fill').style.width = `${(S.player.sp / S.player.maxSp) * 100}%`;
   document.getElementById('hud-lives').textContent = `x${S.lives}`;
-  document.getElementById('hud-timer').textContent = String(Math.max(0, S.stageTimer)).padStart(2, '0');
   document.getElementById('hud-credit').textContent = `CREDIT 0${S.credits}`;
   drawPortrait('portrait-player', 'jack', S.player.rig.currentExpr || 'idle');
 

@@ -220,6 +220,18 @@ function buildWeaponMesh(type) {
     claspL.position.set(-0.12, 0.10, 0);
     const claspR = claspL.clone(); claspR.position.x = 0.12;
     g.add(body, handle, claspL, claspR);
+  } else if (type === 'manhole') {
+    const ironMat = createStylizedMat(0x596573, { shadowTint: 0x252c35, specStrength: 0.68 });
+    const grooveMat = createStylizedMat(0x252d37, { shadowTint: 0x11161d, specStrength: 0.32 });
+    const cover = new THREE.Mesh(new THREE.CylinderGeometry(0.61, 0.63, 0.075, 20), ironMat);
+    cover.rotation.x = Math.PI / 2;
+    cover.position.y = 0.24;
+    addHullOutline(cover, true);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.035, 7, 20), grooveMat);
+    rim.position.set(0, 0.24, 0.045);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.04, 0.055), grooveMat);
+    grip.position.set(0, 0.29, 0.045);
+    g.add(cover, rim, grip);
   } else if (type === 'trainwrench') {
     const steelMat = createStylizedMat(0xcbd5e1, { shadowTint: 0x475569, specStrength: 0.85 });
     const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.78, 0.045), steelMat);
@@ -1256,10 +1268,40 @@ function buildTrainProjectileMesh() {
   return g;
 }
 
+function buildFruitProjectileMesh() {
+  const g = new THREE.Group();
+  const fruits = [
+    { color: 0xe53935, shadow: 0x8e1b19 },
+    { color: 0xffa726, shadow: 0xa95a16 },
+    { color: 0x7cb342, shadow: 0x456b26 }
+  ];
+  const fruit = fruits[Math.floor(Math.random() * fruits.length)];
+  const body = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 12, 10),
+    createStylizedMat(fruit.color, { shadowTint: fruit.shadow, specStrength: 0.28 })
+  );
+  body.scale.set(1, 1.08, 0.92);
+  addHullOutline(body, true);
+  const stem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.025, 0.09, 6),
+    createStylizedMat(0x5d4037, { shadowTint: 0x34211c })
+  );
+  stem.position.y = 0.18;
+  const leaf = new THREE.Mesh(
+    new THREE.SphereGeometry(0.075, 8, 6),
+    createStylizedMat(0x43a047, { shadowTint: 0x245b2b })
+  );
+  leaf.position.set(0.055, 0.18, 0);
+  leaf.scale.set(1, 0.3, 0.55);
+  g.add(body, stem, leaf);
+  return g;
+}
+
   Object.assign(DB, {
     buildStaplerMesh,
     buildWeaponMesh,
     buildTrainProjectileMesh,
+    buildFruitProjectileMesh,
     buildElectricBikeMesh,
     buildFoodMesh,
     buildHotdogMesh,

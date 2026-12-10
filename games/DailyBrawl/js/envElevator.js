@@ -287,8 +287,41 @@
     boxAt(1.32, 0.68, 0.06, 13.65, 4.66, Z_BACK + 0.12, ventMat)
   );
 
-  // Notice sheet pinned on right oak panel
-  elevCabGroup.add(boxAt(0.46, 0.58, 0.02, 13.75, 2.75, Z_BACK + 0.12, new THREE.MeshBasicMaterial({ map: paperTex })));
+  const servicePanelTex = makeCanvasTex(192, 256, (ctx, w, h) => {
+    const steel = ctx.createLinearGradient(0, 0, w, h);
+    steel.addColorStop(0, '#e2e7ea');
+    steel.addColorStop(1, '#8996a3');
+    ctx.fillStyle = steel; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#38424c'; ctx.lineWidth = 8; ctx.strokeRect(4, 4, w - 8, h - 8);
+    ctx.fillStyle = '#26313c'; ctx.fillRect(20, 23, w - 40, 42);
+    ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#f1f5f8'; ctx.fillText('INTERCOM', w / 2, 51);
+    ctx.fillStyle = '#46535e';
+    for (let y = 84; y <= 124; y += 10) ctx.fillRect(48, y, 96, 4);
+    ctx.fillStyle = '#303945'; ctx.beginPath(); ctx.arc(w / 2, 172, 24, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e0a74c'; ctx.beginPath(); ctx.arc(w / 2, 172, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#27313b'; ctx.fillText('CALL', w / 2, 222);
+  });
+  const servicePanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.63, 0.84),
+    new THREE.MeshBasicMaterial({ map: servicePanelTex })
+  );
+  servicePanel.position.set(13.65, 2.75, Z_BACK + 0.125);
+  elevCabGroup.add(servicePanel);
+
+  const kickPanelTex = makeCanvasTex(256, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#5d412b'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#b58a59'; ctx.fillRect(5, 5, w - 10, h - 10);
+    ctx.fillStyle = '#896340'; ctx.fillRect(13, 13, w - 26, h - 26);
+    ctx.strokeStyle = '#c6a17a'; ctx.lineWidth = 2; ctx.strokeRect(16, 16, w - 32, h - 32);
+  });
+  const kickPanelGeo = new THREE.PlaneGeometry(2.04, 0.68);
+  const kickPanelMat = new THREE.MeshBasicMaterial({ map: kickPanelTex });
+  for (const x of [4.4, 6.7, 9, 11.3, 13.6]) {
+    const kickPanel = new THREE.Mesh(kickPanelGeo, kickPanelMat);
+    kickPanel.position.set(x, 0.64, Z_BACK + 0.115);
+    elevCabGroup.add(kickPanel);
+  }
 
   // Continuous brushed chrome handrail along back wall
   elevCabGroup.add(boxAt(BACK_R_X - BACK_L_X - 0.36, 0.09, 0.09, 9.0, 1.15, Z_BACK + 0.18, chromeMat));

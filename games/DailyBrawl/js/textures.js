@@ -406,6 +406,25 @@ function makeTorsoTexture(archetype) {
       ctx.strokeStyle = '#252d3c';
       ctx.lineWidth = 4.5;
       ctx.strokeRect(290, 175, 58, 66);
+      ctx.strokeStyle = '#9daec2'; ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(296, 181, 46, 54);
+      ctx.setLineDash([]);
+      // Wrap the back yoke across both ends of the cylindrical UV.
+      ctx.fillStyle = '#e0e8f1';
+      ctx.beginPath();
+      ctx.moveTo(0, 0); ctx.lineTo(115, 0); ctx.lineTo(115, 98);
+      ctx.quadraticCurveTo(70, 132, 0, 136); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(w, 0); ctx.lineTo(w - 115, 0); ctx.lineTo(w - 115, 98);
+      ctx.quadraticCurveTo(w - 70, 132, w, 136); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#8294ac'; ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(115, 98); ctx.quadraticCurveTo(70, 132, 0, 136);
+      ctx.moveTo(w - 115, 98); ctx.quadraticCurveTo(w - 70, 132, w, 136);
+      ctx.moveTo(5, 139); ctx.lineTo(5, 266);
+      ctx.moveTo(w - 5, 139); ctx.lineTo(w - 5, 266);
+      ctx.stroke();
       // Bold comic cloth fold & muscle tension lines
       ctx.strokeStyle = '#4c5c74';
       ctx.lineWidth = 4.5;
@@ -443,6 +462,11 @@ function makeTorsoTexture(archetype) {
       ctx.strokeStyle = '#3c2e22'; ctx.lineWidth = 6;
       ctx.beginPath(); ctx.moveTo(192, 32); ctx.lineTo(234, 390); ctx.moveTo(320, 32); ctx.lineTo(278, 390); ctx.stroke();
       ctx.fillStyle = '#b49872'; ctx.fillRect(0, 390, w, 46); ctx.strokeRect(0, 390, w, 46);
+      ctx.strokeStyle = '#f0dec0'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(180, 42); ctx.lineTo(220, 376);
+      ctx.moveTo(332, 42); ctx.lineTo(292, 376); ctx.stroke();
+      ctx.fillStyle = '#bda17b'; ctx.fillRect(116, 245, 72, 84);
+      ctx.strokeStyle = '#8f7354'; ctx.lineWidth = 4; ctx.strokeRect(116, 245, 72, 84);
     } else if (archetype === 'brute') {
       // Muscular bare shoulders & ribbed white athletic tank top!
       ctx.fillStyle = '#e8b38d'; ctx.fillRect(0, 0, w, h);
@@ -691,6 +715,10 @@ function makePantsTexture(baseHex, stripeHex) {
     // Crisp inked vertical trouser pleat & side seam stripe!
     ctx.strokeStyle = stripeHex; ctx.lineWidth = 6;
     ctx.beginPath(); ctx.moveTo(64, 0); ctx.lineTo(64, h); ctx.moveTo(192, 0); ctx.lineTo(192, h); ctx.stroke();
+    ctx.strokeStyle = 'rgba(238, 230, 212, 0.35)'; ctx.lineWidth = 3;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath(); ctx.moveTo(71, 0); ctx.lineTo(71, h); ctx.moveTo(185, 0); ctx.lineTo(185, h); ctx.stroke();
+    ctx.setLineDash([]);
     // Knee / thigh comic fold hatching lines
     ctx.strokeStyle = 'rgba(14, 18, 28, 0.42)'; ctx.lineWidth = 4;
     [[30, 86, 88, 72], [150, 92, 210, 76], [42, 178, 96, 166], [162, 184, 218, 170]].forEach(([x1, y1, x2, y2]) => {
@@ -708,6 +736,16 @@ function makeSleeveTexture(archetype) {
     // Inked cloth crease lines around sleeve
     ctx.strokeStyle = archetype === 'jack' ? '#6d7e96' : (archetype === 'brute' ? '#b87e58' : '#141d2e'); ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(20, 180); ctx.lineTo(110, 164); ctx.moveTo(140, 166); ctx.lineTo(235, 182); ctx.stroke();
+    if (archetype !== 'brute') {
+      ctx.fillStyle = archetype === 'jack' ? '#cad5e4' : 'rgba(16, 24, 34, 0.18)';
+      ctx.fillRect(0, 211, w, 38);
+      ctx.fillStyle = 'rgba(250, 247, 238, 0.45)';
+      ctx.fillRect(0, 214, w, 4);
+      ctx.strokeStyle = 'rgba(23, 32, 46, 0.42)'; ctx.lineWidth = 3;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(0, 237); ctx.lineTo(w, 237); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     // Gold/silver-trimmed Shoulder Emblem Patch on Guard/Heavy/Boss/Police sleeves!
     if (archetype === 'guard' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police') {
       [64, 192].forEach((cx) => {

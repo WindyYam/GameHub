@@ -648,6 +648,39 @@ const microwave = makeEnvBox(0.64, 0.36, 0.42, 0x3a4450, { specStrength: 0.3 });
 const pot = makeLathePart([[0.14, 0.0], [0.15, 0.18]], 12, createStylizedMat(0x90a0b0, { specStrength: 0.6 }), true);
 pot.position.set(0.55, 1.06, 0.02);
 kitchen.add(kBase, kTop, kUpper, microwave, pot);
+
+const backsplashTex = makeCanvasTex(256, 128, (ctx, w, h) => {
+  const tileColors = ['#eee3ce', '#ded4c1', '#d4dfd8', '#e8ddcd'];
+  ctx.fillStyle = '#9c9485';
+  ctx.fillRect(0, 0, w, h);
+  for (let row = 0; row < 4; row++) {
+    for (let col = -1; col < 4; col++) {
+      const x = col * 64 + (row % 2) * 32;
+      const y = row * 32;
+      ctx.fillStyle = tileColors[(row + col + 4) % tileColors.length];
+      ctx.fillRect(x + 1, y + 1, 62, 30);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillRect(x + 2, y + 2, 60, 2);
+    }
+  }
+});
+const backsplash = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.22, 1.25),
+  createStylizedMat(0xffffff, { map: backsplashTex, rimStrength: 0.06 })
+);
+backsplash.position.set(0, 1.68, -0.51);
+kitchen.add(backsplash);
+[-1, 1].forEach((side) => {
+  const upperPanel = makeEnvBox(0.97, 0.81, 0.035, 0xb07c4d, { castShadow: false });
+  upperPanel.position.set(side * 0.52, 2.75, 0.19);
+  const lowerPanel = makeEnvBox(0.99, 0.72, 0.035, 0xb88856, { castShadow: false });
+  lowerPanel.position.set(side * 0.53, 0.49, 0.40);
+  const pull = makeEnvBox(0.045, 0.21, 0.055, 0x514438, { castShadow: false });
+  pull.position.set(side * 0.14, 2.63, 0.23);
+  const lowerPull = pull.clone();
+  lowerPull.position.set(side * 0.14, 0.69, 0.44);
+  kitchen.add(upperPanel, lowerPanel, pull, lowerPull);
+});
 kitchen.position.set(16.45, 0, -3.72);
 apartmentEnvGroup.add(kitchen);
 
@@ -931,6 +964,9 @@ function buildCorridorDoor(x, roomNum) {
   addComicEdges(leaf, 20);
   leaf.position.set(0.67, 1.30, 0);
   doorPivot.add(leaf);
+  const peephole = makeEnvBox(0.055, 0.055, 0.025, 0x514235, { castShadow: false });
+  peephole.position.set(0.67, 1.59, 0.066);
+  doorPivot.add(peephole);
 
   const mat = makeEnvBox(1.06, 0.03, 0.62, 0x8f6b48, { shadowTint: 0x543c26 });
   mat.position.set(x, 0.015, -3.55);
@@ -962,6 +998,36 @@ apartmentEnvGroup.add(corridorCeiling, corrBaseboard, corrLower, corrUpper, corr
 buildWallSconce(divBackWallX + 1.35);
 buildPlant(divBackWallX + 2.15, -3.55, 1.04, apartmentEnvGroup, 0);
 
+const corridorPanelTex = makeCanvasTex(512, 192, (ctx, w, h) => {
+  ctx.fillStyle = '#8d9b9f'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#c3cdcb'; ctx.fillRect(0, 0, w, 14);
+  ctx.fillStyle = '#607375'; ctx.fillRect(0, 14, w, 5);
+  for (let x = 10; x < w - 10; x += 170) {
+    ctx.fillStyle = '#77898b'; ctx.fillRect(x, 31, 150, 140);
+    ctx.fillStyle = '#a2b0ae'; ctx.fillRect(x + 5, 36, 140, 130);
+    ctx.strokeStyle = '#c1cac5'; ctx.lineWidth = 3; ctx.strokeRect(x + 9, 40, 132, 122);
+  }
+});
+const corridorPanelGeo = new THREE.PlaneGeometry(3.72, 1.36);
+const corridorPanelMat = createStylizedMat(0xffffff, {
+  map: corridorPanelTex, rimStrength: 0.05, specStrength: 0.06
+});
+const directory = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.92, 0.54),
+  new THREE.MeshBasicMaterial({ map: makeCanvasTex(256, 150, (ctx, w, h) => {
+    ctx.fillStyle = '#473b32'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#e8dfc8'; ctx.fillRect(8, 8, w - 16, h - 16);
+    ctx.fillStyle = '#30454a'; ctx.fillRect(16, 16, w - 32, 48);
+    ctx.fillStyle = '#f3ecda'; ctx.font = 'bold 28px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('FLOOR 03', w / 2, 50);
+    ctx.fillStyle = '#30454a'; ctx.font = 'bold 22px sans-serif';
+    ctx.fillText('302-309  >', w / 2, 94);
+    ctx.fillText('ELEVATOR  >', w / 2, 124);
+  }) })
+);
+directory.position.set(divBackWallX + 1.85, 2.19, -4.25);
+apartmentEnvGroup.add(directory);
+
 for (let lx = 23.0; lx <= 62.5; lx += 4.6) {
   const beamC = makeEnvBox(0.28, 0.26, 10.6, 0xd8cfc0, { castShadow: false });
   beamC.position.set(lx, 5.82, 0.3);
@@ -982,7 +1048,9 @@ for (let bay = 0; bay < 4; bay++) {
   sillW.position.set(wx, 2.05, -4.42);
   const topW = makeEnvBox(3.8, 0.14, 0.60, 0x624632, { castShadow: false });
   topW.position.set(wx, 4.86, -4.42);
-  apartmentEnvGroup.add(sillW, topW);
+  const panel = new THREE.Mesh(corridorPanelGeo, corridorPanelMat);
+  panel.position.set(wx, 0.91, -4.265);
+  apartmentEnvGroup.add(sillW, topW, panel);
   [-1.8, -0.6, 0.6, 1.8].forEach((ox) => {
     const mul = makeEnvBox(0.14, 2.84, 0.50, 0x4c372a, { castShadow: false });
     mul.position.set(wx + ox, 3.46, -4.44);
