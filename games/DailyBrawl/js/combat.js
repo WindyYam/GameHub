@@ -1657,7 +1657,37 @@ function updateBossThrow(e) {
   }
 }
 
+function updateRangedThrow(e) {
+  const prog = Math.max(0, Math.min(1, 1 - e.stateTimer / Math.max(0.05, e.attackDuration)));
+  e.vx = 0; e.vz = 0;
+  if (!e.throwFired && prog >= 0.66) {
+    e.throwFired = true;
+    e.releaseHeldProp();
+    const p = S.player;
+    const isOld = e.archetype === 'oldman';
+    const sx = e.x + e.facing * 0.5, sy = 1.45, sz = e.z;
+    const fdx = p.x - sx, fdz = p.z - sz;
+    const dist = Math.hypot(fdx, fdz);
+    const ft = Math.min(1.1, Math.max(0.5, dist / 9));
+    const g = 10.4;
+    const ty = p.y + 0.8;
+    const mesh = isOld ? DB.buildDentureMesh() : DB.buildHighHeelMesh();
+    mesh.position.set(sx, sy, sz);
+    entitiesGroup.add(mesh);
+    projectiles.push({
+      kind: isOld ? 'denture' : 'heel', lob: true,
+      dmg: isOld ? 9 : 11, popup: isOld ? 'CHOMP!' : 'THWACK!',
+      x: sx, y: sy, z: sz,
+      vx: fdx / ft, vy: (ty - sy + 0.5 * g * ft * ft) / ft, vz: fdz / ft,
+      gravity: g, dir: fdx >= 0 ? 1 : -1, mesh,
+      life: ft + 0.45, fromEnemy: true, owner: e
+    });
+    sfx.whoosh();
+  }
+}
+
 function updateEnemyAI(e, dt) {
+  if (e.pickupTimer > 0) { e.vx = 0; e.vz = 0; e.isRunning = false; return; }
   e.isRunning = false;
   if (e.state !== 'attack') { e.runAtk = null; e.smashPhase = null; }
   if (e.smashCooldown > 0) e.smashCooldown -= dt;
@@ -1667,6 +1697,7 @@ function updateEnemyAI(e, dt) {
     if (e.runAtk === 'sit_smash') updateSitSmash(e, dt);
     else if (e.runAtk === 'boss_shoulder_ram') updateBossShoulderRam(e, dt);
     else if (e.runAtk === 'boss_throw') updateBossThrow(e);
+    else if (e.runAtk === 'ranged_throw') updateRangedThrow(e);
     else updateRunAttack(e, dt);
     return;
   }
@@ -1733,7 +1764,7 @@ function updateEnemyAI(e, dt) {
       let bestDist = 7.5;
       for (let i = 0; i < pickups.length; i++) {
         const p = pickups[i];
-        if (p.category !== 'weapon' || !p.grounded || p.pickupCooldown > 0) continue;
+        if (p.category !== 'weapon' || !p.grounded || p.pickupCooldown > 0 || p.type === 'pistol' || p.type === 'smg') continue;
         const d = Math.hypot(p.x - e.x, p.z - e.z);
         if (d < bestDist) { bestDist = d; nearest = p; }
       }
@@ -1746,14 +1777,8 @@ function updateEnemyAI(e, dt) {
       const mz = tp.z - e.z;
       const dist = Math.hypot(mx, mz);
       if (dist < 0.92) {
-        const idx = pickups.indexOf(tp);
-        if (idx !== -1) {
-          entitiesGroup.remove(tp.group);
-          pickups.splice(idx, 1);
-          e.equipWeapon(tp.type, 999);
-          sfx.pickup();
-          spawnComicPopup('ARMED!', e.x, 2.35, e.z, '');
-        }
+        e.pickupTarget = tp;
+        e.pickupTimer = 0.3;
         e.targetPickup = null;
         e.vx = 0; e.vz = 0;
         return;
@@ -1786,6 +1811,57 @@ function updateEnemyAI(e, dt) {
       e.throwCooldown = 3.1 + Math.random() * 1.4;
       e.aiCooldown = 1.05;
       e.startBossThrow();
+      return;
+    }
+  }
+
+  // Old man & umbrella lady: kite at range and lob denture / high heel
+  if (e.archetype === 'oldman' || e.archetype === 'umbrellaWoman') {
+    const adx = Math.abs(dx);
+    const keepMin = 3.6, keepMax = 6.2;
+    const cornered = (e.x <= S.worldMinX + 0.8 && dx > 0) || (e.x >= S.worldMaxX - 0.8 && dx < 0);
+    e.tacticTimer = (e.tacticTimer || 0) - dt;
+    if (e.tacticTimer <= 0) {
+      e.tacticTimer = 2.2 + Math.random() * 1.6;
+      const r = Math.random();
+      e.tactic = r < 0.65 ? 'kite' : (r < 0.85 ? 'charge' : 'brawl');
+    }
+    if (e.tactic === 'charge' && adx > 2.4 && adx < 7.5 && Math.abs(dz) < 0.9 && e.aiCooldown <= 0 && S.player.state !== 'dead') {
+      // charge attack (cane swipe / umbrella joust)
+      e.runApproach = false;
+      e.startRunAttack();
+      e.aiCooldown = 1.4 + Math.random() * 0.6;
+      e.tactic = 'kite'; e.tacticTimer = 1.5;
+      return;
+    }
+    if (e.tactic === 'brawl' || e.tactic === 'charge') {
+      // fall through to default close-in melee / run-in behaviour
+    } else if (adx < 1.9 && (cornered || e.aiCooldown <= 0) && Math.abs(dz) < 0.6 && S.player.state !== 'dead' && e.aiCooldown <= 0) {
+      // close range: quick melee swing
+      e.vx = 0; e.vz = 0;
+      e.startAttack();
+      e.aiCooldown = 1.0;
+      return;
+      // fall through to melee
+    } else {
+      e.runApproach = false;
+      if (e.aiCooldown <= 0 && S.player.state !== 'dead' && adx >= 2.2 && adx <= 8.5 && Math.abs(dz) < 2.2 && e.throwCooldown <= 0) {
+        e.throwCooldown = 2.2 + Math.random() * 1.3;
+        e.aiCooldown = 0.9;
+        e.startRangedThrow();
+        return;
+      }
+      if (adx < keepMin) {
+        const away = dx >= 0 ? -1 : 1;
+        e.vx = away * e.speed * 1.05;
+        e.vz = Math.abs(dz) < 0.3 ? (e.z > 0 ? -1 : 1) * e.speed * 0.3 : 0;
+      } else if (adx > keepMax) {
+        e.vx = Math.sign(dx) * e.speed * 0.8;
+        e.vz = Math.max(-1, Math.min(1, dz)) * e.speed * 0.4;
+      } else {
+        e.vx = 0;
+        e.vz = Math.max(-1, Math.min(1, dz)) * e.speed * 0.3;
+      }
       return;
     }
   }

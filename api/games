@@ -73,26 +73,30 @@
   },
   {
     "id": 18,
-    "path": "games/StarBattle/index.html"
+    "path": "games/SpaceJourney/index.html"
   },
   {
     "id": 19,
-    "path": "games/StarOutpost/index.html"
+    "path": "games/StarBattle/index.html"
   },
   {
     "id": 20,
-    "path": "games/TankClash/index.html"
+    "path": "games/StarOutpost/index.html"
   },
   {
     "id": 21,
-    "path": "games/USSFord/index.html"
+    "path": "games/TankClash/index.html"
   },
   {
     "id": 22,
-    "path": "games/UmibeStation/index.html"
+    "path": "games/USSFord/index.html"
   },
   {
     "id": 23,
+    "path": "games/UmibeStation/index.html"
+  },
+  {
+    "id": 24,
     "path": "games/WCFinal2026/index.html"
   }
 ]

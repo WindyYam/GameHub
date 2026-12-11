@@ -1,0 +1,1040 @@
+import * as THREE from "three";
+import { createPRNG } from "./prng.js";
+function makeCanvas(size) {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  return [canvas, ctx];
+}
+function configureTexture(canvas, isColor, anisotropy, repeat = 1, clamp = false) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+function buildNormalFromHeight(heightCanvas, strength) {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext("2d");
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+  const [outCanvas, outCtx] = makeCanvas(w);
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+  const sample = (x, y) => {
+    const wx = (x % w + w) % w;
+    const wy = (y % h + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
+}
+function computeLinearMeanRGB(canvas) {
+  const ctx = canvas.getContext("2d");
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  const count = canvas.width * canvas.height;
+  for (let i = 0; i < data.length; i += 4) {
+    sr += Math.pow(Math.max(1e-4, data[i] / 255), 2.2);
+    sg += Math.pow(Math.max(1e-4, data[i + 1] / 255), 2.2);
+    sb += Math.pow(Math.max(1e-4, data[i + 2] / 255), 2.2);
+  }
+  return [
+    Math.max(0.01, sr / count),
+    Math.max(0.01, sg / count),
+    Math.max(0.01, sb / count)
+  ];
+}
+function makeTileNoise2D(period, seed) {
+  const rng = createPRNG(seed);
+  const grid = new Float32Array(period * period);
+  for (let i = 0; i < grid.length; i++) grid[i] = rng();
+  const at = (ix, iy) => {
+    const x = (ix % period + period) % period;
+    const y = (iy % period + period) % period;
+    return grid[y * period + x];
+  };
+  return (u, v) => {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+    const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    const a = at(ix, iy);
+    const b = at(ix + 1, iy);
+    const c = at(ix, iy + 1);
+    const d = at(ix + 1, iy + 1);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+  };
+}
+function fbmTile2D(u, v, layers) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (const fn of layers) {
+    sum += fn(u, v) * amp;
+    norm += amp;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+function createSpaceEnvironmentMap(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const w = 256;
+  const h = 128;
+  const [canvas, ctx] = makeCanvas(w);
+  canvas.width = w;
+  canvas.height = h;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "#070b14");
+  grad.addColorStop(0.35, "#132238");
+  grad.addColorStop(0.49, "#39557a");
+  grad.addColorStop(0.52, "#222b38");
+  grad.addColorStop(0.72, "#10141b");
+  grad.addColorStop(1, "#090b10");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+  const sunGlow = ctx.createRadialGradient(w * 0.25, h * 0.34, 2, w * 0.25, h * 0.34, 42);
+  sunGlow.addColorStop(0, "rgba(255, 246, 232, 0.95)");
+  sunGlow.addColorStop(0.28, "rgba(220, 232, 255, 0.38)");
+  sunGlow.addColorStop(1, "rgba(220, 232, 255, 0)");
+  ctx.fillStyle = sunGlow;
+  ctx.fillRect(0, 0, w, h);
+  const rimGlow = ctx.createRadialGradient(w * 0.75, h * 0.58, 4, w * 0.75, h * 0.58, 56);
+  rimGlow.addColorStop(0, "rgba(95, 148, 214, 0.42)");
+  rimGlow.addColorStop(1, "rgba(95, 148, 214, 0)");
+  ctx.fillStyle = rimGlow;
+  ctx.fillRect(0, 0, w, h);
+  const eqTex = new THREE.CanvasTexture(canvas);
+  eqTex.mapping = THREE.EquirectangularReflectionMapping;
+  eqTex.colorSpace = THREE.SRGBColorSpace;
+  eqTex.needsUpdate = true;
+  const envRT = pmrem.fromEquirectangular(eqTex);
+  eqTex.dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
+function createProceduralTextureLibrary(renderer) {
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const rng = createPRNG(1337);
+  const [hullAlbedoCanvas, ha] = makeCanvas(512);
+  const [hullHeightCanvas, hb] = makeCanvas(512);
+  const [hullRoughCanvas, hr] = makeCanvas(512);
+  ha.fillStyle = "#dcdcdc";
+  ha.fillRect(0, 0, 512, 512);
+  hb.fillStyle = "#888888";
+  hb.fillRect(0, 0, 512, 512);
+  hr.fillStyle = "#707070";
+  hr.fillRect(0, 0, 512, 512);
+  const grid = [0, 128, 256, 384, 512];
+  for (let gx = 0; gx < 4; gx++) {
+    for (let gy = 0; gy < 4; gy++) {
+      const tone = 204 + Math.floor(rng() * 34);
+      const cool = Math.floor(rng() * 8);
+      ha.fillStyle = `rgb(${tone - cool * 0.4},${tone},${tone + cool * 0.5})`;
+      ha.fillRect(gx * 128 + 2, gy * 128 + 2, 124, 124);
+      const hVal = 128 + Math.floor(rng() * 20);
+      hb.fillStyle = `rgb(${hVal},${hVal},${hVal})`;
+      hb.fillRect(gx * 128 + 3, gy * 128 + 3, 122, 122);
+      const rShade = 72 + Math.floor(rng() * 68);
+      hr.fillStyle = `rgb(${rShade},${rShade},${rShade})`;
+      hr.fillRect(gx * 128 + 2, gy * 128 + 2, 124, 124);
+      const streak = ha.createLinearGradient(gx * 128, gy * 128, gx * 128, gy * 128 + 42);
+      streak.addColorStop(0, "rgba(42, 48, 56, 0.22)");
+      streak.addColorStop(1, "rgba(42, 48, 56, 0)");
+      ha.fillStyle = streak;
+      ha.fillRect(gx * 128 + 2, gy * 128 + 2, 124, 42);
+      if ((gx + gy) % 3 === 0) {
+        ha.strokeStyle = "rgba(55, 62, 72, 0.65)";
+        ha.lineWidth = 2;
+        ha.strokeRect(gx * 128 + 22, gy * 128 + 26, 44, 34);
+        hb.strokeStyle = "#323232";
+        hb.lineWidth = 2.5;
+        hb.strokeRect(gx * 128 + 22, gy * 128 + 26, 44, 34);
+      }
+      for (const ox of [10, 64, 118]) {
+        for (const oy of [10, 118]) {
+          ha.fillStyle = "rgba(65, 72, 82, 0.55)";
+          ha.beginPath();
+          ha.arc(gx * 128 + ox, gy * 128 + oy, 2, 0, Math.PI * 2);
+          ha.fill();
+          hb.fillStyle = "#363636";
+          hb.beginPath();
+          hb.arc(gx * 128 + ox, gy * 128 + oy, 2.4, 0, Math.PI * 2);
+          hb.fill();
+        }
+      }
+    }
+  }
+  for (let i = 0; i < 2200; i++) {
+    const y = Math.floor(rng() * 512);
+    const x = Math.floor(rng() * 512);
+    const w = 18 + rng() * 90;
+    const v = 114 + Math.floor(rng() * 28);
+    hb.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    hb.fillRect(x, y, w, 1);
+    ha.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(20,24,30,0.06)";
+    ha.fillRect(x, y, w, 1);
+    const rv = 70 + Math.floor(rng() * 55);
+    hr.fillStyle = `rgba(${rv},${rv},${rv},0.32)`;
+    hr.fillRect(x, y, w, 1);
+  }
+  ha.strokeStyle = "rgba(34, 40, 48, 0.78)";
+  ha.lineWidth = 2.6;
+  hb.strokeStyle = "#202020";
+  hb.lineWidth = 3.2;
+  hr.strokeStyle = "#e0e0e0";
+  hr.lineWidth = 3.6;
+  for (const pos of grid) {
+    for (const c of [ha, hb, hr]) {
+      c.beginPath();
+      c.moveTo(pos, 0);
+      c.lineTo(pos, 512);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(0, pos);
+      c.lineTo(512, pos);
+      c.stroke();
+    }
+  }
+  const hullNormalCanvas = buildNormalFromHeight(hullHeightCanvas, 2.4);
+  const [tpsCanvas, tps] = makeCanvas(512);
+  const [tpsBumpCanvas, tpsB] = makeCanvas(512);
+  tps.fillStyle = "#12151a";
+  tps.fillRect(0, 0, 512, 512);
+  tpsB.fillStyle = "#202020";
+  tpsB.fillRect(0, 0, 512, 512);
+  const hexR = 22;
+  const dx = hexR * 1.5;
+  const dy = hexR * Math.sqrt(3);
+  for (let row = -1; row < 512 / dy + 2; row++) {
+    for (let col = -1; col < 512 / dx + 2; col++) {
+      const cx = col * dx;
+      const cy = row * dy + (col % 2 === 0 ? 0 : dy * 0.5);
+      const tone = 24 + Math.floor(rng() * 20);
+      const warm = Math.floor(rng() * 7);
+      tps.fillStyle = `rgb(${tone + warm},${tone + 2},${tone + 5})`;
+      tps.strokeStyle = "#080a0d";
+      tps.lineWidth = 2.4;
+      const bVal = 155 + Math.floor(rng() * 45);
+      tpsB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+      tpsB.strokeStyle = "#141414";
+      tpsB.lineWidth = 2.8;
+      const drawHex = (ctx) => {
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = k * Math.PI / 3;
+          const vx = cx + Math.cos(a) * (hexR - 1.2);
+          const vy = cy + Math.sin(a) * (hexR - 1.2);
+          if (k === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      };
+      drawHex(tps);
+      drawHex(tpsB);
+    }
+  }
+  const [foilCanvas, fc] = makeCanvas(256);
+  fc.fillStyle = "#808080";
+  fc.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 480; i++) {
+    const x = rng() * 256;
+    const y = rng() * 256;
+    const s = 8 + rng() * 24;
+    const v = 45 + Math.floor(rng() * 175);
+    fc.fillStyle = `rgba(${v},${v},${v},0.48)`;
+    fc.beginPath();
+    fc.moveTo(x, y);
+    fc.lineTo(x + (rng() - 0.5) * s, y + (rng() - 0.5) * s);
+    fc.lineTo(x + (rng() - 0.5) * s, y + (rng() - 0.5) * s);
+    fc.closePath();
+    fc.fill();
+  }
+  const [solarCanvas, sc] = makeCanvas(512);
+  sc.fillStyle = "#071226";
+  sc.fillRect(0, 0, 512, 512);
+  const cols = 8;
+  const rows = 16;
+  const cw = 512 / cols;
+  const ch = 512 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const shade = 16 + Math.floor(rng() * 16);
+      sc.fillStyle = `rgb(${8 + Math.floor(shade * 0.35)},${24 + shade},${58 + shade * 2})`;
+      sc.fillRect(c * cw + 2, r * ch + 2, cw - 4, ch - 4);
+      sc.fillStyle = "rgba(175, 200, 232, 0.32)";
+      sc.fillRect(c * cw + cw * 0.33, r * ch + 2, 1, ch - 4);
+      sc.fillRect(c * cw + cw * 0.66, r * ch + 2, 1, ch - 4);
+    }
+  }
+  sc.strokeStyle = "#7e8fa6";
+  sc.lineWidth = 3;
+  sc.strokeRect(1.5, 1.5, 509, 509);
+  const TSIZE = 512;
+  const [grassAlbCanvas, ga] = makeCanvas(TSIZE);
+  const [grassHgtCanvas, gh] = makeCanvas(TSIZE);
+  {
+    const n1 = makeTileNoise2D(8, 2101);
+    const n2 = makeTileNoise2D(16, 2102);
+    const n3 = makeTileNoise2D(32, 2103);
+    const n4 = makeTileNoise2D(64, 2104);
+    const imgA = ga.createImageData(TSIZE, TSIZE);
+    const imgH = gh.createImageData(TSIZE, TSIZE);
+    const dA = imgA.data;
+    const dH = imgH.data;
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const macro = fbmTile2D(u, v, [n1, n2, n3]);
+        const micro = n4(u, v);
+        const tussock = Math.max(0, Math.min(1, (macro - 0.3) * 2.4));
+        const hollow = Math.max(0, Math.min(1, (0.48 - macro) * 2.8));
+        const r = 34 + tussock * 96 - hollow * 24 + (micro - 0.5) * 44;
+        const g = 62 + macro * 84 - hollow * 32 + (micro - 0.5) * 48;
+        const b = 22 + tussock * 32 - hollow * 12 + (micro - 0.5) * 24;
+        const idx = (y * TSIZE + x) * 4;
+        dA[idx] = Math.max(0, Math.min(255, Math.round(r)));
+        dA[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        dA[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        dA[idx + 3] = 255;
+        const hVal = Math.max(0, Math.min(1, tussock * 0.58 + micro * 0.42));
+        const hv = Math.round(hVal * 255);
+        dH[idx] = hv;
+        dH[idx + 1] = hv;
+        dH[idx + 2] = hv;
+        dH[idx + 3] = 255;
+      }
+    }
+    ga.putImageData(imgA, 0, 0);
+    gh.putImageData(imgH, 0, 0);
+    const grng = createPRNG(3031);
+    for (let i = 0; i < 16e3; i++) {
+      const bx = grng() * TSIZE;
+      const by = grng() * TSIZE;
+      const len = 5 + grng() * 14;
+      const ang = (grng() - 0.5) * 1.65 - Math.PI * 0.5;
+      const ex = bx + Math.cos(ang) * len;
+      const ey = by + Math.sin(ang) * len;
+      const tone = grng();
+      const col = tone < 0.34 ? `rgba(${28 + Math.floor(tone * 36)}, ${52 + Math.floor(tone * 48)}, ${20 + Math.floor(tone * 20)}, 0.78)` : tone < 0.76 ? `rgba(${72 + Math.floor(tone * 52)}, ${122 + Math.floor(tone * 48)}, ${38 + Math.floor(tone * 24)}, 0.72)` : `rgba(${148 + Math.floor(tone * 42)}, ${156 + Math.floor(tone * 36)}, ${64 + Math.floor(tone * 24)}, 0.65)`;
+      const hcol = tone > 0.45 ? "rgba(235,235,235,0.52)" : "rgba(42,42,42,0.52)";
+      const oxList = bx < 20 ? [0, TSIZE] : bx > TSIZE - 20 ? [0, -TSIZE] : [0];
+      const oyList = by < 20 ? [0, TSIZE] : by > TSIZE - 20 ? [0, -TSIZE] : [0];
+      ga.lineWidth = 1.2 + grng() * 1.1;
+      gh.lineWidth = 1.4;
+      ga.strokeStyle = col;
+      gh.strokeStyle = hcol;
+      for (const ox of oxList) {
+        for (const oy of oyList) {
+          ga.beginPath();
+          ga.moveTo(bx + ox, by + oy);
+          ga.lineTo(ex + ox, ey + oy);
+          ga.stroke();
+          gh.beginPath();
+          gh.moveTo(bx + ox, by + oy);
+          gh.lineTo(ex + ox, ey + oy);
+          gh.stroke();
+        }
+      }
+    }
+  }
+  const grassNormCanvas = buildNormalFromHeight(grassHgtCanvas, 4.8);
+  const [rockAlbCanvas, ra] = makeCanvas(TSIZE);
+  const [rockHgtCanvas, rh] = makeCanvas(TSIZE);
+  const [rockRoughCanvas, rr] = makeCanvas(TSIZE);
+  {
+    const n1 = makeTileNoise2D(6, 4101);
+    const n2 = makeTileNoise2D(12, 4102);
+    const n3 = makeTileNoise2D(24, 4103);
+    const n4 = makeTileNoise2D(48, 4104);
+    const n5 = makeTileNoise2D(96, 4105);
+    const imgA = ra.createImageData(TSIZE, TSIZE);
+    const imgH = rh.createImageData(TSIZE, TSIZE);
+    const imgR = rr.createImageData(TSIZE, TSIZE);
+    const dA = imgA.data;
+    const dH = imgH.data;
+    const dR = imgR.data;
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const warp = fbmTile2D(u, v, [n1, n2]) * 0.14;
+        const base = fbmTile2D(u + warp, v * 1 + warp * 0.5, [n1, n2, n3, n4]);
+        const r1v = n3(u + warp, v + warp) * 2 - 1;
+        const r2v = n4(u, v) * 2 - 1;
+        const ridge1 = Math.max(0, 1 - Math.sqrt(r1v * r1v + 0.025));
+        const ridge2 = Math.max(0, 1 - Math.sqrt(r2v * r2v + 0.025));
+        const crack = Math.pow(ridge1 * 0.65 + ridge2 * 0.35, 2.2);
+        const grain = n5(u, v);
+        const height = Math.max(0, Math.min(1, base * 0.54 + crack * 0.38 + grain * 0.08));
+        const crevice = crack < 0.22 ? 0.55 + crack * 2 : 1;
+        const lum = (92 + height * 92 + (grain - 0.5) * 24) * crevice;
+        const idx = (y * TSIZE + x) * 4;
+        dA[idx] = Math.max(0, Math.min(255, Math.round(lum * 1.02)));
+        dA[idx + 1] = Math.max(0, Math.min(255, Math.round(lum * 0.99)));
+        dA[idx + 2] = Math.max(0, Math.min(255, Math.round(lum * 0.94)));
+        dA[idx + 3] = 255;
+        const hv = Math.round(height * 255);
+        dH[idx] = hv;
+        dH[idx + 1] = hv;
+        dH[idx + 2] = hv;
+        dH[idx + 3] = 255;
+        const rv = Math.max(120, Math.min(250, Math.round((0.72 + (1 - height) * 0.25) * 255)));
+        dR[idx] = rv;
+        dR[idx + 1] = rv;
+        dR[idx + 2] = rv;
+        dR[idx + 3] = 255;
+      }
+    }
+    ra.putImageData(imgA, 0, 0);
+    rh.putImageData(imgH, 0, 0);
+    rr.putImageData(imgR, 0, 0);
+  }
+  const rockNormCanvas = buildNormalFromHeight(rockHgtCanvas, 5.2);
+  const [soilAlbCanvas, sa] = makeCanvas(TSIZE);
+  const [soilHgtCanvas, sh] = makeCanvas(TSIZE);
+  {
+    const n1 = makeTileNoise2D(8, 5101);
+    const n2 = makeTileNoise2D(20, 5102);
+    const n3 = makeTileNoise2D(48, 5103);
+    const n4 = makeTileNoise2D(96, 5104);
+    const imgA = sa.createImageData(TSIZE, TSIZE);
+    const imgH = sh.createImageData(TSIZE, TSIZE);
+    const dA = imgA.data;
+    const dH = imgH.data;
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const base = fbmTile2D(u, v, [n1, n2, n3]);
+        const fine = n4(u, v);
+        const h = base * 0.70 + fine * 0.30;
+        const lum = 108 + h * 84 + (fine - 0.5) * 28;
+        const idx = (y * TSIZE + x) * 4;
+        dA[idx] = Math.max(0, Math.min(255, Math.round(lum * 1.08)));
+        dA[idx + 1] = Math.max(0, Math.min(255, Math.round(lum * 0.96)));
+        dA[idx + 2] = Math.max(0, Math.min(255, Math.round(lum * 0.8)));
+        dA[idx + 3] = 255;
+        const hv = Math.round(Math.max(0, Math.min(1, h)) * 255);
+        dH[idx] = hv;
+        dH[idx + 1] = hv;
+        dH[idx + 2] = hv;
+        dH[idx + 3] = 255;
+      }
+    }
+    sa.putImageData(imgA, 0, 0);
+    sh.putImageData(imgH, 0, 0);
+    const prng = createPRNG(5501);
+    for (let i = 0; i < 2400; i++) {
+      const px = prng() * TSIZE;
+      const py = prng() * TSIZE;
+      const rad = 1 + prng() * 2.9;
+      const v = 86 + Math.floor(prng() * 124);
+      const ry = rad * (0.58 + prng() * 0.5);
+      const rot = prng() * Math.PI;
+      const hShade = 168 + Math.floor(prng() * 82);
+      sa.fillStyle = `rgba(${v},${Math.round(v * 0.94)},${Math.round(v * 0.86)},0.66)`;
+      sh.fillStyle = `rgba(${hShade},${hShade},${hShade},0.75)`;
+      const oxList = px < 10 ? [0, TSIZE] : px > TSIZE - 10 ? [0, -TSIZE] : [0];
+      const oyList = py < 10 ? [0, TSIZE] : py > TSIZE - 10 ? [0, -TSIZE] : [0];
+      for (const ox of oxList) {
+        for (const oy of oyList) {
+          sa.beginPath();
+          sa.ellipse(px + ox, py + oy, rad, ry, rot, 0, Math.PI * 2);
+          sa.fill();
+          sh.beginPath();
+          sh.arc(px + ox, py + oy, rad, 0, Math.PI * 2);
+          sh.fill();
+        }
+      }
+    }
+  }
+  const soilNormCanvas = buildNormalFromHeight(soilHgtCanvas, 4.4);
+  const [sandAlbCanvas, nda] = makeCanvas(TSIZE);
+  const [sandHgtCanvas, ndh] = makeCanvas(TSIZE);
+  {
+    const n1 = makeTileNoise2D(6, 6101);
+    const n2 = makeTileNoise2D(16, 6102);
+    const n3 = makeTileNoise2D(40, 6103);
+    const n4 = makeTileNoise2D(112, 6104);
+    const imgA = nda.createImageData(TSIZE, TSIZE);
+    const imgH = ndh.createImageData(TSIZE, TSIZE);
+    const dA = imgA.data;
+    const dH = imgH.data;
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const warp = fbmTile2D(u, v, [n1, n2]) * 0.11;
+        const wavePhase = (u * 18 + v * 3 + warp * 9.5) * Math.PI * 2;
+        const ripple = Math.pow(0.5 + 0.5 * Math.sin(wavePhase + 0.35 * Math.sin(wavePhase)), 1.25);
+        const crossRipple = 0.5 + 0.5 * Math.sin((u * 9 - v * 6 + warp * 5) * Math.PI * 2);
+        const dune = fbmTile2D(u, v, [n1, n2, n3]);
+        const quartz = n4(u, v);
+        const h = Math.max(0, Math.min(1, ripple * 0.52 + crossRipple * 0.14 + dune * 0.24 + quartz * 0.1));
+        const lum = 148 + h * 68 + (quartz - 0.5) * 26;
+        const idx = (y * TSIZE + x) * 4;
+        dA[idx] = Math.max(0, Math.min(255, Math.round(lum * 1.08)));
+        dA[idx + 1] = Math.max(0, Math.min(255, Math.round(lum * 0.98)));
+        dA[idx + 2] = Math.max(0, Math.min(255, Math.round(lum * 0.8)));
+        dA[idx + 3] = 255;
+        const hv = Math.round(h * 255);
+        dH[idx] = hv;
+        dH[idx + 1] = hv;
+        dH[idx + 2] = hv;
+        dH[idx + 3] = 255;
+      }
+    }
+    nda.putImageData(imgA, 0, 0);
+    ndh.putImageData(imgH, 0, 0);
+  }
+  const sandNormCanvas = buildNormalFromHeight(sandHgtCanvas, 4.2);
+  const detailMeans = {
+    grass: computeLinearMeanRGB(grassAlbCanvas),
+    rock: computeLinearMeanRGB(rockAlbCanvas),
+    soil: computeLinearMeanRGB(soilAlbCanvas),
+    sand: computeLinearMeanRGB(sandAlbCanvas)
+  };
+  const [pineCanvas, pc] = makeCanvas(512);
+  pc.clearRect(0, 0, 512, 512);
+  {
+    const prng = createPRNG(7001);
+    const drawNeedleSprig = (x0, y0, angle, length, depth) => {
+      const x1 = x0 + Math.cos(angle) * length;
+      const y1 = y0 + Math.sin(angle) * length;
+      pc.strokeStyle = depth === 0 ? "#423524" : "#3a3320";
+      pc.lineWidth = depth === 0 ? 7 : 3.5;
+      pc.lineCap = "round";
+      pc.beginPath();
+      pc.moveTo(x0, y0);
+      pc.lineTo(x1, y1);
+      pc.stroke();
+      const steps = Math.max(14, Math.floor(length * 0.55));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const px = x0 + (x1 - x0) * t;
+        const py = y0 + (y1 - y0) * t;
+        const fanWidth = Math.sin(Math.min(1, t * 0.92 + 0.08) * Math.PI * 0.78) * (depth === 0 ? 1.15 : 0.92);
+        for (const side of [-1, 1]) {
+          for (let k = 0; k < 3; k++) {
+            const nAng = angle + side * (0.42 + prng() * 0.78) + (prng() - 0.5) * 0.28;
+            const nLen = (24 + prng() * 34) * (0.55 + fanWidth * 0.65);
+            const nx = px + Math.cos(nAng) * nLen;
+            const ny = py + Math.sin(nAng) * nLen;
+            const bright = 0.42 + t * 0.34 + prng() * 0.24;
+            const cr = Math.min(255, Math.round(40 * bright + 18));
+            const cg = Math.min(255, Math.round(74 * bright + 28));
+            const cb = Math.min(255, Math.round(38 * bright + 16));
+            pc.strokeStyle = `rgb(${cr},${cg},${cb})`;
+            pc.lineWidth = 2.4 + prng() * 1.8;
+            pc.beginPath();
+            pc.moveTo(px, py);
+            pc.lineTo(nx, ny);
+            pc.stroke();
+          }
+        }
+      }
+      if (depth === 0) {
+        for (let b = 0; b < 11; b++) {
+          const bt = 0.08 + b / 10 * 0.8;
+          const bx = x0 + (x1 - x0) * bt;
+          const by = y0 + (y1 - y0) * bt;
+          const sideLen = length * (0.62 - bt * 0.4);
+          drawNeedleSprig(bx, by, angle - 0.68 - prng() * 0.18, sideLen, 1);
+          drawNeedleSprig(bx, by, angle + 0.68 + prng() * 0.18, sideLen, 1);
+        }
+      }
+    };
+    drawNeedleSprig(256, 492, -Math.PI * 0.5, 448, 0);
+    drawNeedleSprig(256, 476, -Math.PI * 0.5 - 0.42, 290, 1);
+    drawNeedleSprig(256, 476, -Math.PI * 0.5 + 0.42, 290, 1);
+  }
+  const [jungleCanvas, jc] = makeCanvas(512);
+  jc.clearRect(0, 0, 512, 512);
+  {
+    const jrng = createPRNG(7209);
+    jc.strokeStyle = "#3d2d1d";
+    jc.lineWidth = 6;
+    jc.lineCap = "round";
+    for (let b = 0; b < 5; b++) {
+      const a = -Math.PI * 0.5 + (b - 2) * 0.36;
+      jc.beginPath();
+      jc.moveTo(256, 485);
+      jc.lineTo(256 + Math.cos(a) * 320, 485 + Math.sin(a) * 320);
+      jc.stroke();
+    }
+    for (let i = 0; i < 280; i++) {
+      const r = Math.pow(jrng(), 0.65) * 205;
+      const a = jrng() * Math.PI * 2;
+      const lx = 256 + Math.cos(a) * r;
+      const ly = 250 + Math.sin(a) * r * 0.92;
+      const lw = 14 + jrng() * 18;
+      const lh = 26 + jrng() * 34;
+      const rot = a + (jrng() - 0.5) * 0.8;
+      const shade = 0.45 + (1 - r / 240) * 0.25 + jrng() * 0.42;
+      jc.save();
+      jc.translate(lx, ly);
+      jc.rotate(rot);
+      jc.fillStyle = `rgb(${Math.min(255, Math.round(46 * shade + 18))},${Math.min(255, Math.round(145 * shade + 34))},${Math.min(255, Math.round(78 * shade + 20))})`;
+      jc.beginPath();
+      jc.moveTo(0, -lh * 0.5);
+      jc.quadraticCurveTo(lw * 0.65, 0, 0, lh * 0.5);
+      jc.quadraticCurveTo(-lw * 0.65, 0, 0, -lh * 0.5);
+      jc.fill();
+      jc.restore();
+    }
+  }
+  const [grassBladeCanvas, gb] = makeCanvas(512);
+  gb.clearRect(0, 0, 512, 512);
+  {
+    const brng = createPRNG(8123);
+    for (let i = 0; i < 95; i++) {
+      const baseX = 56 + brng() * 400;
+      const baseY = 508;
+      const h = 150 + brng() * 310;
+      const lean = (brng() - 0.5) * 220;
+      const w = 6 + brng() * 11;
+      const grad = gb.createLinearGradient(baseX, baseY, baseX + lean, baseY - h);
+      const warmTip = brng();
+      grad.addColorStop(0, "rgb(34, 48, 22)");
+      grad.addColorStop(0.45, `rgb(${68 + Math.floor(warmTip * 28)}, ${108 + Math.floor(warmTip * 28)}, ${34 + Math.floor(warmTip * 16)})`);
+      grad.addColorStop(1, `rgb(${128 + Math.floor(warmTip * 46)}, ${154 + Math.floor(warmTip * 36)}, ${56 + Math.floor(warmTip * 24)})`);
+      gb.fillStyle = grad;
+      gb.beginPath();
+      gb.moveTo(baseX - w * 0.5, baseY);
+      gb.quadraticCurveTo(baseX + lean * 0.35 - w * 0.35, baseY - h * 0.55, baseX + lean, baseY - h);
+      gb.quadraticCurveTo(baseX + lean * 0.35 + w * 0.35, baseY - h * 0.55, baseX + w * 0.5, baseY);
+      gb.closePath();
+      gb.fill();
+    }
+  }
+  const [barkAlbCanvas, ba] = makeCanvas(256);
+  const [barkHgtCanvas, bh] = makeCanvas(256);
+  {
+    const brng = createPRNG(9101);
+    ba.fillStyle = "#3d2d20";
+    ba.fillRect(0, 0, 256, 256);
+    bh.fillStyle = "#707070";
+    bh.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 420; i++) {
+      const x = brng() * 256;
+      const y = brng() * 256;
+      const w = 2 + brng() * 6;
+      const h = 24 + brng() * 88;
+      const dark = brng() < 0.48;
+      ba.fillStyle = dark ? "rgba(26, 18, 12, 0.55)" : "rgba(92, 72, 54, 0.45)";
+      ba.fillRect(x, y, w, h);
+      bh.fillStyle = dark ? "rgba(30,30,30,0.6)" : "rgba(205,205,205,0.55)";
+      bh.fillRect(x, y, w, h);
+    }
+  }
+  const barkNormCanvas = buildNormalFromHeight(barkHgtCanvas, 3.8);
+  const [shadowCanvas, sctx] = makeCanvas(128);
+  const sgrad = sctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  sgrad.addColorStop(0, "rgba(10, 18, 13, 0.46)");
+  sgrad.addColorStop(0.42, "rgba(10, 18, 13, 0.22)");
+  sgrad.addColorStop(0.76, "rgba(10, 18, 13, 0.06)");
+  sgrad.addColorStop(1, "rgba(10, 18, 13, 0.0)");
+  sctx.fillStyle = sgrad;
+  sctx.fillRect(0, 0, 128, 128);
+  const [pineBbCanvas, pbc] = makeCanvas(256);
+  pbc.clearRect(0, 0, 256, 256);
+  {
+    const pbrng = createPRNG(6411);
+    pbc.fillStyle = "#261a10";
+    pbc.fillRect(122, 214, 12, 40);
+    const tiers = [
+      { y: 218, w: 84, h: 42 },
+      { y: 182, w: 72, h: 40 },
+      { y: 146, w: 58, h: 38 },
+      { y: 112, w: 45, h: 34 },
+      { y: 78, w: 32, h: 30 },
+      { y: 48, w: 20, h: 24 }
+    ];
+    for (const tier of tiers) {
+      for (let k = 0; k < 42; k++) {
+        const ang = (k / 41 - 0.5) * 2;
+        const px = 128 + ang * tier.w * (0.42 + pbrng() * 0.58);
+        const py = tier.y - (1 - Math.abs(ang)) * tier.h * 0.62 + (pbrng() - 0.5) * 16;
+        const r = 10 + pbrng() * 13;
+        const light = 0.36 + (1 - tier.y / 240) * 0.28 + (1 - Math.abs(ang)) * 0.14 + (pbrng() - 0.5) * 0.18;
+        pbc.fillStyle = `rgb(${Math.min(255, Math.round(36 * light + 12))},${Math.min(255, Math.round(64 * light + 20))},${Math.min(255, Math.round(28 * light + 10))})`;
+        pbc.beginPath();
+        pbc.arc(px, py, r, 0, Math.PI * 2);
+        pbc.fill();
+      }
+    }
+  }
+  const [jungleBbCanvas, jbc] = makeCanvas(256);
+  jbc.clearRect(0, 0, 256, 256);
+  {
+    const jbrng = createPRNG(7417);
+    jbc.fillStyle = "#412e1d";
+    jbc.fillRect(119, 138, 18, 114);
+    for (let i = 0; i < 95; i++) {
+      const a = jbrng() * Math.PI * 2;
+      const rad = Math.pow(jbrng(), 0.55) * 86;
+      const cx = 128 + Math.cos(a) * rad;
+      const cy = 96 + Math.sin(a) * rad * 0.68;
+      const cr = 18 + jbrng() * 20;
+      const shade = 0.48 + (1 - cy / 180) * 0.4 + jbrng() * 0.22;
+      jbc.fillStyle = `rgb(${Math.min(255, Math.round(44 * shade + 16))},${Math.min(255, Math.round(138 * shade + 30))},${Math.min(255, Math.round(74 * shade + 18))})`;
+      jbc.beginPath();
+      jbc.arc(cx, cy, cr, 0, Math.PI * 2);
+      jbc.fill();
+    }
+  }
+  const [spireBbCanvas, sbc] = makeCanvas(256);
+  sbc.clearRect(0, 0, 256, 256);
+  {
+    const spires = [
+      { bx: 84, tipX: 62, tipY: 82, w: 42, c1: "#b8c0c8", c2: "#7c8590" },
+      { bx: 174, tipX: 194, tipY: 98, w: 38, c1: "#aeb6bf", c2: "#737c86" },
+      { bx: 128, tipX: 126, tipY: 16, w: 62, c1: "#e6edf4", c2: "#959fa9" }
+    ];
+    for (const sp of spires) {
+      sbc.fillStyle = sp.c1;
+      sbc.beginPath();
+      sbc.moveTo(sp.tipX, sp.tipY);
+      sbc.lineTo(sp.bx - sp.w, 254);
+      sbc.lineTo(sp.bx, 254);
+      sbc.closePath();
+      sbc.fill();
+      sbc.fillStyle = sp.c2;
+      sbc.beginPath();
+      sbc.moveTo(sp.tipX, sp.tipY);
+      sbc.lineTo(sp.bx, 254);
+      sbc.lineTo(sp.bx + sp.w, 254);
+      sbc.closePath();
+      sbc.fill();
+    }
+  }
+  const [rockBbCanvas, rbc] = makeCanvas(128);
+  rbc.clearRect(0, 0, 128, 128);
+  {
+    const rgrad = rbc.createLinearGradient(0, 32, 0, 124);
+    rgrad.addColorStop(0, "#6c665d");
+    rgrad.addColorStop(0.55, "#4c4841");
+    rgrad.addColorStop(1, "#2c2925");
+    rbc.fillStyle = rgrad;
+    rbc.beginPath();
+    rbc.moveTo(8, 124);
+    rbc.lineTo(6, 94);
+    rbc.lineTo(24, 58);
+    rbc.lineTo(50, 38);
+    rbc.lineTo(80, 42);
+    rbc.lineTo(108, 66);
+    rbc.lineTo(122, 98);
+    rbc.lineTo(116, 124);
+    rbc.closePath();
+    rbc.fill();
+    rbc.fillStyle = "rgba(24, 22, 19, 0.36)";
+    rbc.beginPath();
+    rbc.moveTo(60, 40);
+    rbc.lineTo(80, 42);
+    rbc.lineTo(108, 66);
+    rbc.lineTo(122, 98);
+    rbc.lineTo(116, 124);
+    rbc.lineTo(66, 124);
+    rbc.closePath();
+    rbc.fill();
+  }
+  const hullPanelMap = configureTexture(hullAlbedoCanvas, true, maxAniso, 2);
+  const hullPanelNormal = configureTexture(hullNormalCanvas, false, maxAniso, 2);
+  const hullPanelRoughness = configureTexture(hullRoughCanvas, false, maxAniso, 2);
+  const heatshieldMap = configureTexture(tpsCanvas, true, maxAniso, 2);
+  const heatshieldBump = configureTexture(tpsBumpCanvas, false, maxAniso, 2);
+  const goldFoilBump = configureTexture(foilCanvas, false, maxAniso, 3);
+  const solarCellMap = configureTexture(solarCanvas, true, maxAniso, 1);
+  const grassAlbedo = configureTexture(grassAlbCanvas, true, maxAniso, 1);
+  const grassNormal = configureTexture(grassNormCanvas, false, maxAniso, 1);
+  const rockAlbedo = configureTexture(rockAlbCanvas, true, maxAniso, 1);
+  const rockNormal = configureTexture(rockNormCanvas, false, maxAniso, 1);
+  const soilAlbedo = configureTexture(soilAlbCanvas, true, maxAniso, 1);
+  const soilNormal = configureTexture(soilNormCanvas, false, maxAniso, 1);
+  const sandAlbedo = configureTexture(sandAlbCanvas, true, maxAniso, 1);
+  const sandNormal = configureTexture(sandNormCanvas, false, maxAniso, 1);
+  const pineBoughMap = configureTexture(pineCanvas, true, maxAniso, 1, true);
+  const jungleLeafMap = configureTexture(jungleCanvas, true, maxAniso, 1, true);
+  const pineBillboardMap = configureTexture(pineBbCanvas, true, maxAniso, 1, true);
+  const jungleBillboardMap = configureTexture(jungleBbCanvas, true, maxAniso, 1, true);
+  const spireBillboardMap = configureTexture(spireBbCanvas, true, maxAniso, 1, true);
+  const rockBillboardMap = configureTexture(rockBbCanvas, true, maxAniso, 1, true);
+  const grassBladeMap = configureTexture(grassBladeCanvas, true, maxAniso, 1, true);
+  const barkMap = configureTexture(barkAlbCanvas, true, maxAniso, 1);
+  const barkNormal = configureTexture(barkNormCanvas, false, maxAniso, 1);
+  const softShadowDisc = configureTexture(shadowCanvas, true, maxAniso, 1, true);
+  const terrainDetailBump = configureTexture(rockHgtCanvas, false, maxAniso, 4);
+  const terrainDetailRoughness = configureTexture(rockRoughCanvas, false, maxAniso, 4);
+  return {
+    hullPanelMap,
+    hullPanelNormal,
+    hullPanelRoughness,
+    heatshieldMap,
+    heatshieldBump,
+    goldFoilBump,
+    solarCellMap,
+    grassAlbedo,
+    grassNormal,
+    rockAlbedo,
+    rockNormal,
+    soilAlbedo,
+    soilNormal,
+    sandAlbedo,
+    sandNormal,
+    detailMeans,
+    pineBoughMap,
+    jungleLeafMap,
+    pineBillboardMap,
+    jungleBillboardMap,
+    spireBillboardMap,
+    rockBillboardMap,
+    grassBladeMap,
+    barkMap,
+    barkNormal,
+    softShadowDisc,
+    terrainDetailBump,
+    terrainDetailRoughness,
+    dispose: () => {
+      hullPanelMap.dispose();
+      hullPanelNormal.dispose();
+      hullPanelRoughness.dispose();
+      heatshieldMap.dispose();
+      heatshieldBump.dispose();
+      goldFoilBump.dispose();
+      solarCellMap.dispose();
+      grassAlbedo.dispose();
+      grassNormal.dispose();
+      rockAlbedo.dispose();
+      rockNormal.dispose();
+      soilAlbedo.dispose();
+      soilNormal.dispose();
+      sandAlbedo.dispose();
+      sandNormal.dispose();
+      pineBoughMap.dispose();
+      jungleLeafMap.dispose();
+      pineBillboardMap.dispose();
+      jungleBillboardMap.dispose();
+      spireBillboardMap.dispose();
+      rockBillboardMap.dispose();
+      grassBladeMap.dispose();
+      barkMap.dispose();
+      barkNormal.dispose();
+      softShadowDisc.dispose();
+      terrainDetailBump.dispose();
+      terrainDetailRoughness.dispose();
+    }
+  };
+}
+function createDeepSpaceBackdrop(seed) {
+  const group = new THREE.Group();
+  const rng = createPRNG(seed + 4201);
+  const starCount = 4500;
+  const positions = new Float32Array(starCount * 3);
+  const colors = new Float32Array(starCount * 3);
+  const sizes = new Float32Array(starCount);
+  const spectralColors = [
+    [0.74, 0.85, 1],
+    [0.92, 0.95, 1],
+    [1, 0.96, 0.88],
+    [1, 0.84, 0.66],
+    [1, 0.72, 0.56]
+  ];
+  for (let i = 0; i < starCount; i++) {
+    const inBand = rng() < 0.42;
+    const theta = rng() * Math.PI * 2;
+    const phi = inBand ? Math.PI * 0.5 + (rng() - 0.5) * 0.48 + (rng() - 0.5) * 0.22 : Math.acos(2 * rng() - 1);
+    const x = Math.sin(phi) * Math.cos(theta);
+    let y = Math.cos(phi);
+    let z = Math.sin(phi) * Math.sin(theta);
+    const tilt = 0.49;
+    const ny = y * Math.cos(tilt) - z * Math.sin(tilt);
+    const nz = y * Math.sin(tilt) + z * Math.cos(tilt);
+    y = ny;
+    z = nz;
+    positions[i * 3] = x * 36e5;
+    positions[i * 3 + 1] = y * 36e5;
+    positions[i * 3 + 2] = z * 36e5;
+    const palette = spectralColors[Math.floor(rng() * spectralColors.length)];
+    const brightness = Math.pow(rng(), 2.4) * 0.88 + 0.14;
+    colors[i * 3] = palette[0] * brightness;
+    colors[i * 3 + 1] = palette[1] * brightness;
+    colors[i * 3 + 2] = palette[2] * brightness;
+    sizes[i] = 1 + Math.pow(rng(), 4) * 2.6;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  starGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  starGeo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  const starMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uStarVisibility: { value: 1 }
+    },
+    vertexShader: `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      attribute float aSize;
+      varying vec3 vColor;
+      void main() {
+        vColor = color;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = aSize;
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: `
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform float uStarVisibility;
+      varying vec3 vColor;
+      void main() {
+        #include <logdepthbuf_fragment>
+        if (uStarVisibility < 0.01) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c) * 2.0;
+        float alpha = smoothstep(1.0, 0.15, d) * uStarVisibility;
+        gl_FragColor = vec4(vColor, alpha);
+      }
+    `,
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending
+  });
+  const stars = new THREE.Points(starGeo, starMat);
+  stars.frustumCulled = false;
+  stars.renderOrder = -100;
+  group.add(stars);
+  const skyGeo = new THREE.SphereGeometry(42e5, 32, 24);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uSeed: { value: seed % 1e3 * 0.01 },
+      uStarVisibility: { value: 1 }
+    },
+    vertexShader: `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: `
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      varying vec3 vDir;
+      uniform float uSeed;
+      uniform float uStarVisibility;
+
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+
+      float noise(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+              mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+          mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+              mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+      }
+
+      float fbm(vec3 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 4; i++) {
+          v += a * noise(p);
+          p *= 2.07;
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec3 d = normalize(vDir);
+        float tilt = -0.49;
+        vec3 gd = vec3(d.x, d.y * cos(tilt) - d.z * sin(tilt), d.y * sin(tilt) + d.z * cos(tilt));
+        float band = exp(-abs(gd.y) * 5.2);
+        float n1 = fbm(gd * 3.2 + uSeed);
+        float dust = smoothstep(0.36, 0.72, fbm(gd * 7.5 - uSeed * 2.0));
+        vec3 coreColor = vec3(0.075, 0.095, 0.135) * band * n1 * (1.0 - dust * 0.65);
+        vec3 warmCore = vec3(0.10, 0.085, 0.065) * pow(band, 2.2) * smoothstep(0.3, 0.85, n1) * max(0.0, gd.x * 0.5 + 0.5);
+        vec3 bg = vec3(0.003, 0.005, 0.009) + (coreColor + warmCore) * uStarVisibility;
+        gl_FragColor = vec4(bg, 1.0);
+      }
+    `
+  });
+  const skySphere = new THREE.Mesh(skyGeo, skyMat);
+  skySphere.frustumCulled = false;
+  skySphere.renderOrder = -110;
+  group.add(skySphere);
+  return {
+    group,
+    setDaytimeSkyVisibility: (vis) => {
+      const clamped = Math.max(0, Math.min(1, vis));
+      starMat.uniforms.uStarVisibility.value = clamped;
+      skyMat.uniforms.uStarVisibility.value = clamped;
+      stars.visible = clamped > 0.01;
+    },
+    dispose: () => {
+      starGeo.dispose();
+      starMat.dispose();
+      skyGeo.dispose();
+      skyMat.dispose();
+    }
+  };
+}
+export {
+  createDeepSpaceBackdrop,
+  createProceduralTextureLibrary,
+  createSpaceEnvironmentMap
+};

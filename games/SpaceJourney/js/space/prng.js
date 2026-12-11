@@ -1,0 +1,206 @@
+function createPRNG(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function hashStringToSeed(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function hash3(ix, iy, iz, seed) {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647) + Math.imul(seed, 1597334677);
+  n = (n ^ n >>> 13) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ n >>> 16) >>> 0) / 4294967296;
+}
+function fade(t) {
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+function noise3D(x, y, z, seed) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fade(fx);
+  const uy = fade(fy);
+  const uz = fade(fz);
+  const n000 = hash3(ix, iy, iz, seed);
+  const n100 = hash3(ix + 1, iy, iz, seed);
+  const n010 = hash3(ix, iy + 1, iz, seed);
+  const n110 = hash3(ix + 1, iy + 1, iz, seed);
+  const n001 = hash3(ix, iy, iz + 1, seed);
+  const n101 = hash3(ix + 1, iy, iz + 1, seed);
+  const n011 = hash3(ix, iy + 1, iz + 1, seed);
+  const n111 = hash3(ix + 1, iy + 1, iz + 1, seed);
+  const x00 = lerp(n000, n100, ux);
+  const x10 = lerp(n010, n110, ux);
+  const x01 = lerp(n001, n101, ux);
+  const x11 = lerp(n011, n111, ux);
+  const y0 = lerp(x00, x10, uy);
+  const y1 = lerp(x01, x11, uy);
+  return lerp(y0, y1, uz) * 2 - 1;
+}
+function fbm3D(x, y, z, seed, octaves, lacunarity = 2.08, gain = 0.5) {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * noise3D(x * freq, y * freq, z * freq, seed + i * 31);
+    norm += amp;
+    freq *= lacunarity;
+    amp *= gain;
+  }
+  return sum / norm;
+}
+function ridgedFbm3D(x, y, z, seed, octaves) {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let weight = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const nv = noise3D(x * freq, y * freq, z * freq, seed + i * 53);
+    let signal = Math.max(0, 1 - Math.sqrt(nv * nv + 0.012));
+    signal *= signal * weight;
+    weight = Math.min(1, Math.max(0, signal * 1.8));
+    sum += signal * amp;
+    norm += amp;
+    freq *= 2.12;
+    amp *= 0.48;
+  }
+  return sum / norm * 2 - 1;
+}
+function craterField3D(nx, ny, nz, seed, density) {
+  if (density <= 0.01) return 0;
+  let total = 0;
+  for (let layer = 0; layer < 2; layer++) {
+    const scale = layer === 0 ? 5.5 : 18;
+    const amp = layer === 0 ? 0.32 : 0.12;
+    const sx = nx * scale;
+    const sy = ny * scale;
+    const sz = nz * scale;
+    const cx = Math.floor(sx);
+    const cy = Math.floor(sy);
+    const cz = Math.floor(sz);
+    const h = hash3(cx, cy, cz, seed + 911 + layer * 137);
+    if (h < density * 0.65) {
+      const px = cx + 0.36 + 0.28 * hash3(cx + 3, cy, cz, seed + 17);
+      const py = cy + 0.36 + 0.28 * hash3(cx, cy + 5, cz, seed + 29);
+      const pz = cz + 0.36 + 0.28 * hash3(cx, cy, cz + 7, seed + 43);
+      const dx = sx - px;
+      const dy = sy - py;
+      const dz = sz - pz;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const r = 0.15 + 0.09 * hash3(cx, cy, cz, seed + 71);
+      if (d < r * 1.45) {
+        const t = d / r;
+        if (t < 1) {
+          const cavity = (t * t - 1) * 0.9;
+          total += cavity * amp;
+        } else {
+          const rimT = (t - 1) / 0.45;
+          const rim = Math.sin((1 - rimT) * Math.PI * 0.5);
+          total += rim * rim * 0.22 * amp;
+        }
+      }
+    }
+  }
+  return total;
+}
+function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microWeight) {
+  const [nx, ny, nz] = dir;
+  const s = terrain.seed;
+  const continents = fbm3D(nx * 1.9, ny * 1.9, nz * 1.9, s + 11, Math.min(4, detailOctaves));
+  const ridges = ridgedFbm3D(nx * 4.8, ny * 4.8, nz * 4.8, s + 101, Math.min(5, detailOctaves));
+  const regionalRidges = ridgedFbm3D(nx * 26, ny * 26, nz * 26, s + 307, 2) * 0.11;
+  const wMeso = mesoWeight !== void 0 ? Math.max(0, Math.min(1, mesoWeight)) : detailOctaves > 4 ? 1 : 0;
+  const wMicro = microWeight !== void 0 ? Math.max(0, Math.min(1, microWeight)) : detailOctaves > 5 ? 1 : 0;
+  const craters = craterField3D(nx, ny, nz, s, terrain.craterDensity);
+  const mountainMask = Math.max(0, Math.min(1, (continents + 0.18) * 1.3));
+  const baseH = continents * 0.58 + ridges * (0.34 + 0.28 * terrain.ridgeSharpness) * mountainMask + craters + regionalRidges * (0.45 + 0.55 * mountainMask);
+  const coastDamp = terrain.hasOcean ? Math.min(1, Math.max(0.12, Math.abs(baseH - terrain.oceanLevel) * 7.5)) : 1;
+  const mesoRidges = wMeso > 1e-3 ? (fbm3D(nx * 44, ny * 44, nz * 44, s + 433, 3) * 0.032 + fbm3D(nx * 88, ny * 88, nz * 88, s + 577, 2) * 0.018) * wMeso * coastDamp : 0;
+  const micro = wMicro > 1e-3 ? fbm3D(nx * 120, ny * 120, nz * 120, s + 709, 2) * 9e-4 * wMicro * (0.35 + 0.65 * coastDamp) : 0;
+  let h = baseH + mesoRidges * (0.45 + 0.55 * mountainMask) + micro;
+  const rawNormalized = h;
+  let isOcean = false;
+  if (terrain.hasOcean && h < terrain.oceanLevel) {
+    isOcean = true;
+    h = terrain.oceanLevel;
+  }
+  const absLat = Math.abs(ny);
+  const polarFactor = Math.max(0, Math.min(1, (absLat - 0.72 + continents * 0.08) * 5));
+  let r;
+  let g;
+  let b;
+  if (isOcean) {
+    const rawDepth = Math.max(0, terrain.oceanLevel - (continents * 0.58 + ridges * 0.34 * mountainMask));
+    const shallow = Math.exp(-rawDepth * 8);
+    r = terrain.oceanColor[0] + shallow * 0.06;
+    g = terrain.oceanColor[1] + shallow * 0.19;
+    b = terrain.oceanColor[2] + shallow * 0.18;
+  } else {
+    const landH = terrain.hasOcean ? (h - terrain.oceanLevel) / Math.max(0.15, 0.88 - terrain.oceanLevel) : (h + 0.62) / 1.4;
+    const t = Math.max(0, Math.min(1, landH));
+    if (t < 0.32) {
+      const k = t / 0.32;
+      r = lerp(terrain.lowColor[0], terrain.midColor[0], k);
+      g = lerp(terrain.lowColor[1], terrain.midColor[1], k);
+      b = lerp(terrain.lowColor[2], terrain.midColor[2], k);
+    } else if (t < 0.7) {
+      const k = (t - 0.32) / 0.38;
+      r = lerp(terrain.midColor[0], terrain.highColor[0], k);
+      g = lerp(terrain.midColor[1], terrain.highColor[1], k);
+      b = lerp(terrain.midColor[2], terrain.highColor[2], k);
+    } else {
+      const k = (t - 0.7) / 0.3;
+      r = lerp(terrain.highColor[0], terrain.peakColor[0], k);
+      g = lerp(terrain.highColor[1], terrain.peakColor[1], k);
+      b = lerp(terrain.highColor[2], terrain.peakColor[2], k);
+    }
+    const rockCrevice = Math.max(0, Math.min(1, 0.5 + mesoRidges * 3.8));
+    const strata = 0.78 + 0.36 * rockCrevice + 0.14 * noise3D(nx * 110, ny * 165, nz * 110, s + 521);
+    r *= strata;
+    g *= strata;
+    b *= strata;
+  }
+  if (polarFactor > 0.01 && terrain.hasOcean) {
+    r = lerp(r, 0.86, polarFactor * 0.85);
+    g = lerp(g, 0.91, polarFactor * 0.85);
+    b = lerp(b, 0.96, polarFactor * 0.85);
+  }
+  return {
+    elevationKm: h * terrain.maxElevation,
+    normalized: h,
+    rawNormalized,
+    color: [
+      Math.max(0, Math.min(1, r)),
+      Math.max(0, Math.min(1, g)),
+      Math.max(0, Math.min(1, b))
+    ],
+    isOcean
+  };
+}
+export {
+  createPRNG,
+  fbm3D,
+  hashStringToSeed,
+  noise3D,
+  ridgedFbm3D,
+  samplePlanetTerrain
+};

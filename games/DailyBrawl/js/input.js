@@ -21,6 +21,7 @@ window.addEventListener('keydown', (e) => {
   if (k === 'arrowdown' || k === 's') keys.down = true;
   if (k === 'shift') keys.run = true;
   if (k === 'j' || k === 'z') {
+    keys.fire = true;
     if (S.player.state === 'grab') S.player.throwGrabbedEnemy();
     else if (!S.player.tryPickupOrThrow()) S.player.startAttack();
   }
@@ -38,6 +39,7 @@ window.addEventListener('keyup', (e) => {
   if (k === 'arrowup' || k === 'w') keys.up = false;
   if (k === 'arrowdown' || k === 's') keys.down = false;
   if (k === 'shift') keys.run = false;
+  if (k === 'j' || k === 'z') keys.fire = false;
 });
 
 window.addEventListener('blur', resetInputs);
@@ -154,6 +156,7 @@ document.querySelectorAll('.act-btn').forEach((btn) => {
     btn.classList.add('is-active');
     if (S.gameState !== 'playing' || !S.player || S.introPhase !== 'none') return;
     if (act === 'attack') {
+      keys.fire = true;
       if (S.player.state === 'grab') S.player.throwGrabbedEnemy();
       else if (!S.player.tryPickupOrThrow()) S.player.startAttack();
     }
@@ -163,7 +166,7 @@ document.querySelectorAll('.act-btn').forEach((btn) => {
     }
     if (act === 'special') S.player.startSpecial();
   };
-  const release = () => btn.classList.remove('is-active');
+  const release = () => { btn.classList.remove('is-active'); if (act === 'attack') keys.fire = false; };
   btn.addEventListener('pointerdown', trigger);
   btn.addEventListener('pointerup', release);
   btn.addEventListener('pointercancel', release);

@@ -361,9 +361,10 @@ function gameLoop(now) {
       S.player.vx = ix * S.player.speed * speedMult;
       S.player.vz = iz * S.player.speed * speedMult;
       if (Math.abs(ix) > 0.08) S.player.facing = ix > 0 ? 1 : -1;
+      if (S.player.pickupTimer > 0) { S.player.vx = 0; S.player.vz = 0; S.player.isRunning = false; S.player.runLatched = false; }
 
       // Walking right up against a standing enemy grabs them cleanly (skip when sprinting so Shift+Attack runs smoothly)!
-      if (moveMag > 0.15 && !wantRun && S.player.isGrounded() && S.player.grabCooldown <= 0) {
+      if (moveMag > 0.15 && !wantRun && !(S.player.pickupTimer > 0) && S.player.isGrounded() && S.player.grabCooldown <= 0) {
         for (let gi = 0; gi < S.enemies.length; gi++) {
           const ge = S.enemies[gi];
           if (ge.state === 'dead' || ge.state === 'knockdown' || ge.state === 'grabbed' || ge.state === 'entering' ||
@@ -698,16 +699,16 @@ function gameLoop(now) {
     if (pr.vz !== undefined) pr.z += pr.vz * dt;
     pr.life -= dt;
     pr.mesh.position.set(pr.x, pr.y, pr.z);
-    pr.mesh.rotation.z -= pr.dir * dt * 16;
+    if (!pr.bullet) pr.mesh.rotation.z -= pr.dir * dt * 16;
     let hit = false;
     if (pr.fromEnemy) {
       const p = S.player;
-      const fruit = pr.kind === 'fruit';
+      const fruit = pr.kind === 'fruit' || !!pr.lob;
       const heightHit = !fruit || Math.abs(pr.y - (p ? p.y + 0.8 : 0)) < 0.95;
       if (p && p.state !== 'dead' && p.invulnTimer <= 0 && Math.abs(p.x - pr.x) < 0.85 && Math.abs(p.z - pr.z) < 0.72 && p.y < 1.35 && heightHit) {
-        p.takeDamage(fruit ? 9 : 16, pr.dir, !fruit, pr.owner || null, fruit ? 0.75 : 1.45);
+        p.takeDamage(pr.dmg || (fruit ? 9 : 16), pr.dir, !fruit, pr.owner || null, fruit ? 0.75 : 1.45);
         spawnHitSpark(p.x, p.y + 1.0, p.z, fruit ? 0.95 : 1.35);
-        spawnComicPopup(fruit ? 'SPLAT!' : 'CLANG!', p.x, p.y + 2.0, p.z, 'smash');
+        spawnComicPopup(pr.popup || (fruit ? 'SPLAT!' : 'CLANG!'), p.x, p.y + 2.0, p.z, 'smash');
         S.shakeTime = fruit ? 0.08 : 0.16;
         S.shakeMag = fruit ? 0.08 : 0.18;
         hit = true;
@@ -716,11 +717,15 @@ function gameLoop(now) {
       for (const e of S.enemies) {
         if (e.state === 'dead') continue;
         if (Math.abs(e.x - pr.x) < 1.0 && Math.abs(e.z - pr.z) < 0.85) {
-          e.takeDamage(38, pr.dir, true, S.player);
-          spawnHitSpark(e.x, 1.35, e.z, 1.4);
-          spawnComicPopup('SMASH!', e.x, 2.4, e.z, 'smash');
-          spawnFlyingPapers(e.x, 1.0, e.z, 5);
-          S.score += 400; S.hitstopTimer = 0.065; S.shakeTime = 0.16; S.shakeMag = 0.18;
+          const bul = Boolean(pr.bullet);
+          e.takeDamage(pr.dmg || 38, pr.dir, !bul, S.player);
+          spawnHitSpark(e.x, 1.35, e.z, bul ? 0.8 : 1.4);
+          if (!bul) {
+            spawnComicPopup(pr.popup || 'SMASH!', e.x, 2.4, e.z, 'smash');
+            spawnFlyingPapers(e.x, 1.0, e.z, 5);
+          }
+          S.score += bul ? 60 : 400;
+          if (!bul) { S.hitstopTimer = 0.065; S.shakeTime = 0.16; S.shakeMag = 0.18; }
           hit = true; break;
         }
       }
@@ -738,7 +743,7 @@ function gameLoop(now) {
         }
       }
     }
-    if (hit || pr.life <= 0 || (pr.kind === 'fruit' && pr.y < 0.1)) {
+    if (hit || pr.life <= 0 || ((pr.kind === 'fruit' || pr.lob) && pr.y < 0.1)) {
       entitiesGroup.remove(pr.mesh);
       projectiles.splice(i, 1);
     }

@@ -1,0 +1,499 @@
+import { icon, escHtml } from './icons.js';
+
+function formatAltitude(altKm, terrainAltM) {
+  if (terrainAltM < 2500) {
+    return { value: Math.round(terrainAltM).toString(), unit: 'm AGL' };
+  }
+  if (altKm < 100) {
+    return { value: altKm.toFixed(1), unit: 'km' };
+  }
+  return { value: Math.round(altKm).toLocaleString(), unit: 'km' };
+}
+
+function formatVelocity(speedMs) {
+  const kmS = speedMs / 1000;
+  if (kmS >= 2997.9) {
+    return { value: (kmS / 299792.458).toFixed(3), unit: 'c' };
+  }
+  if (kmS >= 10) {
+    return { value: Math.round(kmS).toLocaleString(), unit: 'km/s' };
+  }
+  return { value: Math.round(speedMs).toLocaleString(), unit: 'm/s' };
+}
+
+function formatApsis(km) {
+  if (!Number.isFinite(km)) return 'ESC';
+  if (km < 0) return 'SUB';
+  return `${Math.round(km)} km`;
+}
+
+const PHASE_LABELS = {
+  deep_space: 'INTERPLANETARY',
+  orbit: 'ORBITAL',
+  atmosphere: 'ATMOSPHERE',
+  descent: 'FINAL DESCENT',
+  landed: 'SURFACE LANDED',
+  hyperdrive: 'HYPERDRIVE',
+};
+
+const SAS_MODES = [
+  ['surface_level', 'Level'],
+];
+
+const WARP_STEPS = [1, 10, 100, 1000];
+
+export function createFlightHud(callbacks) {
+  let dockCollapsed = true;
+  let lastTelemetry = null;
+
+  const root = document.createElement('div');
+  root.className = 'flight-hud hidden dock-collapsed';
+  root.dataset.flightPhase = 'orbit';
+
+  root.innerHTML = `
+    <div class="hyper-vignette" data-role="hyper-vignette" aria-hidden="true"></div>
+
+    <div class="center-reticle">
+      <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+        <path data-reticle="wings" d="M16 28H23M33 28H40" stroke="#e2e8f0" stroke-opacity="0.6" stroke-width="1.4" />
+        <path data-reticle="top" d="M28 19V24" stroke="#e2e8f0" stroke-opacity="0.55" stroke-width="1.2" />
+        <circle data-reticle="dot" cx="28" cy="28" r="2" fill="#f59e0b" fill-opacity="0.9" />
+        <path data-reticle="chevron" d="M22 33L28 36L34 33" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.2" />
+      </svg>
+    </div>
+
+    <div data-marker="prograde" class="nav-marker" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" class="nav-marker-inner">
+        <circle cx="13" cy="13" r="6" stroke="#38bdf8" stroke-width="1.6" />
+        <path d="M13 3V7M3 13H7M19 13H23" stroke="#38bdf8" stroke-width="1.6" />
+      </svg>
+    </div>
+
+    <div data-marker="retrograde" class="nav-marker" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" class="nav-marker-inner">
+        <circle cx="13" cy="13" r="6" stroke="#f59e0b" stroke-width="1.5" />
+        <path d="M9 9L17 17M17 9L9 17" stroke="#f59e0b" stroke-width="1.5" />
+      </svg>
+    </div>
+
+    <div data-marker="target" class="nav-marker" aria-hidden="true">
+      <div class="nav-target-inner">
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+          <path d="M11 2L20 11L11 20L2 11Z" stroke="#e2e8f0" stroke-opacity="0.7" stroke-width="1.2" />
+        </svg>
+        <span class="nav-target-label" data-role="target-label"></span>
+      </div>
+    </div>
+
+    <!-- Compact Flight Telemetry -->
+    <div class="telemetry-card" data-testid="flight-telemetry">
+      <div class="telemetry-header">
+        <div>
+          <div class="telemetry-body-name" data-role="dom-name">Veridia</div>
+          <div class="telemetry-body-meta" data-role="dom-meta">Eridani-122 · PLANET</div>
+        </div>
+        <span class="telemetry-phase phase-orbit" data-role="phase-label">ORBITAL</span>
+      </div>
+
+      <div class="telemetry-hero-grid">
+        <div>
+          <div class="telemetry-kicker">Velocity</div>
+          <div class="telemetry-hero-val tabular-nums" data-role="vel-wrap">
+            <span data-role="vel-val">2,140</span><span class="telemetry-hero-unit" data-role="vel-unit">m/s</span>
+          </div>
+        </div>
+        <div>
+          <div class="telemetry-kicker">Altitude</div>
+          <div class="telemetry-hero-val tabular-nums" data-role="alt-wrap">
+            <span data-role="alt-val">185</span><span class="telemetry-hero-unit" data-role="alt-unit">km</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="telemetry-sec-grid tabular-nums">
+        <div>
+          <span class="telemetry-sec-label">APOAPSIS</span>
+          <span data-role="apoapsis">186 km</span>
+        </div>
+        <div>
+          <span class="telemetry-sec-label">PERIAPSIS</span>
+          <span data-role="periapsis">184 km</span>
+        </div>
+        <div>
+          <span class="telemetry-sec-label">V-SPEED</span>
+          <span data-role="vspeed">+0 m/s</span>
+        </div>
+      </div>
+
+      <div class="telemetry-env-row tabular-nums">
+        <span data-role="atm-bar">ATM 0.00 bar</span>
+        <span data-role="hull-temp">HULL 22°C</span>
+      </div>
+    </div>
+
+    <!-- Top-Right Utility Buttons -->
+    <div class="top-right-actions">
+      <button type="button" tabindex="-1" data-action="map" aria-label="Open Universe Map" title="Universe & System Map (N)" class="hud-util-btn">
+        ${icon('globe', 16, 'color:#38bdf8;')}
+      </button>
+
+      <button type="button" tabindex="-1" data-action="hangar" aria-label="Open Ship Hangar" title="Customize Ship (H)" class="hud-util-btn">
+        ${icon('wrench', 16, 'color:#fbbf24;')}
+      </button>
+
+      <button type="button" tabindex="-1" data-action="mute" aria-label="Mute Audio" title="Mute / Unmute (M)" class="hud-util-btn hud-util-icon-btn" data-role="mute-btn">
+        ${icon('volume2', 16)}
+      </button>
+
+      <button type="button" tabindex="-1" data-action="pause" aria-label="Pause Simulation" title="Pause (Esc)" class="hud-util-btn hud-util-icon-btn">
+        ${icon('pause', 16)}
+      </button>
+    </div>
+
+    <div class="mobile-roll-controls" role="group" aria-label="Mobile roll controls">
+      <span class="mobile-roll-label">ROLL</span>
+      <button type="button" data-roll="1" aria-label="Roll left" title="Roll left (Q)">Q</button>
+      <button type="button" data-roll="-1" aria-label="Roll right" title="Roll right (E)">E</button>
+    </div>
+
+    <!-- Unified Collapsible Bottom Flight Dock -->
+    <div class="flight-dock-wrap">
+      <button type="button" tabindex="-1" data-action="toggle-dock" aria-label="Show Flight Controls" title="Show Flight Controls" class="dock-toggle-btn" data-role="dock-toggle">
+        ${icon('chevronUp', 14)}
+        <span>Show Controls</span>
+      </button>
+
+      <div class="flight-dock hidden" data-role="flight-dock">
+        <div class="dock-throttle-group">
+          <label for="hud-throttle" class="dock-throttle-label" title="Maximum Speed Throttle (Z / X / Scroll)">
+            MAX <span class="dock-throttle-val tabular-nums" data-role="thr-pct">50%</span>
+          </label>
+          <input id="hud-throttle" type="range" min="0" max="100" value="50" aria-label="Max Speed Throttle" class="dock-throttle-slider" />
+          <button type="button" tabindex="-1" data-action="thr-toggle" class="dock-btn-sm" data-role="thr-toggle">Cut</button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="sas-group" role="group" aria-label="Horizon Alignment">
+          ${icon('compass', 14, 'color:#94a3b8;margin-right:4px;')}
+          ${SAS_MODES.map(([mode, label]) => `
+            <button type="button" tabindex="-1" data-sas="${mode}" class="sas-btn" title="Align ship level with horizon">${label}</button>
+          `).join('')}
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="dock-group">
+          <button type="button" tabindex="-1" data-action="hyper" class="dock-action-btn btn-hyper is-ready" data-role="hyper-btn">
+            ${icon('zap', 14)}
+            <span data-role="hyper-label">Hyper Speed</span>
+          </button>
+
+          <button type="button" tabindex="-1" data-action="brake" class="dock-action-btn btn-brake" data-role="brake-btn" title="Stop spacecraft motion">
+            Stop
+          </button>
+
+          <button type="button" tabindex="-1" data-action="land" class="dock-action-btn btn-land" data-role="land-btn">
+            ${icon('planeLanding', 14)}
+            <span data-role="land-label">Descend &amp; Land</span>
+          </button>
+
+          <button type="button" tabindex="-1" data-action="gear" class="dock-action-btn btn-gear" data-role="gear-btn">
+            Gear Up
+          </button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="dock-group">
+          <button type="button" tabindex="-1" data-action="camera" class="dock-action-btn" data-role="cam-btn">
+            ${icon('eye', 14, 'color:#94a3b8;')}
+            <span data-role="cam-label">Chase</span>
+          </button>
+
+          <div class="warp-group">
+            ${WARP_STEPS.map((w) => `
+              <button type="button" tabindex="-1" data-warp="${w}" class="warp-btn tabular-nums">${w}x</button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const hyperVignetteEl = root.querySelector('[data-role="hyper-vignette"]');
+  const reticleWingsEl = root.querySelector('[data-reticle="wings"]');
+  const reticleTopEl = root.querySelector('[data-reticle="top"]');
+  const reticleDotEl = root.querySelector('[data-reticle="dot"]');
+  const reticleChevronEl = root.querySelector('[data-reticle="chevron"]');
+
+  const progradeEl = root.querySelector('[data-marker="prograde"]');
+  const retrogradeEl = root.querySelector('[data-marker="retrograde"]');
+  const targetEl = root.querySelector('[data-marker="target"]');
+  const targetLabelEl = root.querySelector('[data-role="target-label"]');
+
+  const domNameEl = root.querySelector('[data-role="dom-name"]');
+  const domMetaEl = root.querySelector('[data-role="dom-meta"]');
+  const phaseLabelEl = root.querySelector('[data-role="phase-label"]');
+  const velWrapEl = root.querySelector('[data-role="vel-wrap"]');
+  const velValEl = root.querySelector('[data-role="vel-val"]');
+  const velUnitEl = root.querySelector('[data-role="vel-unit"]');
+  const altValEl = root.querySelector('[data-role="alt-val"]');
+  const altUnitEl = root.querySelector('[data-role="alt-unit"]');
+  const apoapsisEl = root.querySelector('[data-role="apoapsis"]');
+  const periapsisEl = root.querySelector('[data-role="periapsis"]');
+  const vspeedEl = root.querySelector('[data-role="vspeed"]');
+  const atmBarEl = root.querySelector('[data-role="atm-bar"]');
+  const hullTempEl = root.querySelector('[data-role="hull-temp"]');
+
+  const muteBtn = root.querySelector('[data-role="mute-btn"]');
+  const dockToggleBtn = root.querySelector('[data-role="dock-toggle"]');
+  const flightDockEl = root.querySelector('[data-role="flight-dock"]');
+  const throttleSlider = root.querySelector('#hud-throttle');
+  const thrPctEl = root.querySelector('[data-role="thr-pct"]');
+  const thrToggleBtn = root.querySelector('[data-role="thr-toggle"]');
+  const hyperBtn = root.querySelector('[data-role="hyper-btn"]');
+  const hyperLabelEl = root.querySelector('[data-role="hyper-label"]');
+  const circBtn = root.querySelector('[data-role="circ-btn"]');
+  const brakeBtn = root.querySelector('[data-role="brake-btn"]');
+  const landBtn = root.querySelector('[data-role="land-btn"]');
+  const landLabelEl = root.querySelector('[data-role="land-label"]');
+  const antigravBtn = root.querySelector('[data-role="antigrav-btn"]');
+  const gearBtn = root.querySelector('[data-role="gear-btn"]');
+  const camLabelEl = root.querySelector('[data-role="cam-label"]');
+
+  const sasBtns = [...root.querySelectorAll('[data-sas]')];
+  const warpBtns = [...root.querySelectorAll('[data-warp]')];
+  let rollPointerId = null;
+
+  throttleSlider.addEventListener('input', () => {
+    callbacks.onThrottleChange(Number(throttleSlider.value) / 100);
+  });
+
+  root.addEventListener('pointerdown', (e) => {
+    const rollBtn = e.target.closest('button[data-roll]');
+    if (!rollBtn || rollPointerId !== null) return;
+    e.preventDefault();
+    rollPointerId = e.pointerId;
+    rollBtn.setPointerCapture(e.pointerId);
+    callbacks.onRollChange(Number(rollBtn.dataset.roll));
+  });
+
+  const stopMobileRoll = (e) => {
+    if (e.pointerId !== rollPointerId) return;
+    rollPointerId = null;
+    callbacks.onRollChange(0);
+  };
+  root.addEventListener('pointerup', stopMobileRoll);
+  root.addEventListener('pointercancel', stopMobileRoll);
+
+  root.addEventListener('click', (e) => {
+    const sasBtn = e.target.closest('button[data-sas]');
+    if (sasBtn) {
+      sasBtn.blur();
+      const mode = sasBtn.dataset.sas;
+      const cur = lastTelemetry?.sasMode;
+      callbacks.onSASChange(cur === mode ? 'off' : mode);
+      return;
+    }
+
+    const warpBtn = e.target.closest('button[data-warp]');
+    if (warpBtn) {
+      warpBtn.blur();
+      callbacks.onTimeWarpChange(Number(warpBtn.dataset.warp));
+      return;
+    }
+
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    btn.blur();
+
+    const action = btn.dataset.action;
+    if (action === 'map') callbacks.onOpenMap();
+    else if (action === 'hangar') callbacks.onOpenHangar();
+    else if (action === 'mute') callbacks.onToggleMute();
+    else if (action === 'pause') callbacks.onPause();
+    else if (action === 'toggle-dock') {
+      dockCollapsed = !dockCollapsed;
+      root.classList.toggle('dock-collapsed', dockCollapsed);
+      flightDockEl.classList.toggle('hidden', dockCollapsed);
+      dockToggleBtn.setAttribute(
+        'aria-label',
+        dockCollapsed ? 'Show Flight Controls' : 'Hide Flight Controls'
+      );
+      dockToggleBtn.innerHTML = dockCollapsed
+        ? `${icon('chevronUp', 14)}<span>Show Controls</span>`
+        : `${icon('chevronDown', 14)}<span>Hide Controls</span>`;
+    } else if (action === 'thr-toggle') {
+      const curThr = lastTelemetry?.throttle ?? 0;
+      callbacks.onThrottleChange(curThr > 0.05 ? 0 : 1);
+    } else if (action === 'hyper') {
+      callbacks.onToggleHyperSpeed();
+    } else if (action === 'circularize') {
+      callbacks.onAutopilot('circularize');
+    } else if (action === 'brake') {
+      callbacks.onBrake();
+    } else if (action === 'land') {
+      if ((lastTelemetry?.altitudeKm ?? 0) > 28) {
+        callbacks.onLowApproach();
+      } else {
+        callbacks.onAutopilot('descent');
+      }
+    } else if (action === 'antigrav') {
+      callbacks.onToggleAntiGravity();
+    } else if (action === 'gear') {
+      callbacks.onToggleGear();
+    } else if (action === 'camera') {
+      const order = ['chase', 'cockpit', 'orbit'];
+      const cur = lastTelemetry?.cameraMode || 'chase';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      callbacks.onCameraChange(next);
+    }
+  });
+
+  function updateNavMarkers(markers, w, h) {
+    const apply = (el, m) => {
+      if (!m.visible) {
+        el.style.opacity = '0';
+      } else {
+        el.style.opacity = '1';
+        el.style.transform = `translate3d(${(m.x * w).toFixed(1)}px, ${(m.y * h).toFixed(1)}px, 0)`;
+      }
+    };
+    apply(progradeEl, markers.prograde);
+    apply(retrogradeEl, markers.retrograde);
+    apply(targetEl, markers.target);
+  }
+
+  function updateMute(muted) {
+    muteBtn.setAttribute('aria-label', muted ? 'Unmute Audio' : 'Mute Audio');
+    muteBtn.innerHTML = muted
+      ? icon('volumeX', 16, 'color:#94a3b8;')
+      : icon('volume2', 16);
+  }
+
+  function updateTelemetry(t) {
+    lastTelemetry = t;
+    root.dataset.flightPhase = t.flightPhase;
+
+    const hyperOpacity = Math.max(0, Math.min(1, t.hyperSpeedFactor));
+    hyperVignetteEl.style.opacity = hyperOpacity > 0.02 ? String(hyperOpacity * 0.72) : '0';
+
+    reticleWingsEl.setAttribute('stroke', t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
+    reticleWingsEl.setAttribute('stroke-opacity', t.hyperSpeedActive ? '0.85' : '0.6');
+    reticleTopEl.setAttribute('stroke', t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
+    reticleDotEl.setAttribute('fill', t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
+    reticleChevronEl.setAttribute('stroke', t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
+
+    targetLabelEl.textContent = t.targetBodyName;
+    domNameEl.textContent = t.dominantBodyName;
+
+    const catLabel =
+      t.dominantBodyCategory === 'star'
+        ? t.starClass === 'BH'
+          ? 'BLACK HOLE'
+          : t.starClass === 'NS'
+          ? 'NEUTRON PULSAR'
+          : `CLASS ${t.starClass} STAR`
+        : t.dominantBodyCategory.replace('_', ' ').toUpperCase();
+    domMetaEl.textContent = `${t.systemName} · ${catLabel}`;
+
+    phaseLabelEl.textContent = PHASE_LABELS[t.flightPhase] || t.flightPhase.toUpperCase();
+    phaseLabelEl.className = 'telemetry-phase ' + (
+      t.flightPhase === 'hyperdrive'
+        ? 'phase-hyperdrive'
+        : t.flightPhase === 'landed'
+        ? 'phase-landed'
+        : t.flightPhase === 'descent' || t.flightPhase === 'atmosphere'
+        ? 'phase-warning'
+        : 'phase-orbit'
+    );
+
+    const vel = formatVelocity(t.speedMs);
+    velValEl.textContent = vel.value;
+    velUnitEl.textContent = vel.unit;
+    velWrapEl.classList.toggle('is-hyper', t.hyperSpeedActive);
+
+    const alt = formatAltitude(t.altitudeKm, t.terrainAltitudeM);
+    altValEl.textContent = alt.value;
+    altUnitEl.textContent = alt.unit;
+
+    apoapsisEl.textContent = formatApsis(t.orbital.apoapsisKm);
+    periapsisEl.textContent = formatApsis(t.orbital.periapsisKm);
+
+    const vSpeedInt = Math.round(t.verticalSpeedMs);
+    vspeedEl.textContent = `${vSpeedInt >= 0 ? `+${vSpeedInt}` : vSpeedInt} m/s`;
+    vspeedEl.style.color =
+      vSpeedInt < -25 && t.terrainAltitudeM < 1000 ? '#fbbf24' : '';
+
+    atmBarEl.textContent = `ATM ${t.atmPressureAtm.toFixed(2)} bar`;
+
+    const tempC = Math.round(t.hullTempC);
+    const highHeat = tempC > 340;
+    hullTempEl.className = highHeat ? 'telemetry-heat-warn' : '';
+    hullTempEl.innerHTML = highHeat
+      ? `${icon('flame', 12)}HULL ${tempC}°C`
+      : `HULL ${tempC}°C`;
+
+    // Bottom Dock
+    const thrPct = Math.round(t.throttle * 100);
+    thrPctEl.textContent = `${thrPct}%`;
+    if (document.activeElement !== throttleSlider) {
+      throttleSlider.value = String(thrPct);
+    }
+    thrToggleBtn.textContent = t.throttle > 0.05 ? 'Cut' : 'Full';
+
+    sasBtns.forEach((btn) => {
+      btn.classList.toggle('is-active', t.sasMode === btn.dataset.sas);
+    });
+
+    const hyperAvailable =
+      t.hyperSpeedActive || (t.flightPhase !== 'landed' && t.terrainAltitudeM >= 8000);
+    hyperBtn.disabled = !hyperAvailable;
+    hyperBtn.title = hyperAvailable
+      ? 'Engage / Disengage Hyper Speed (Space or B)'
+      : 'Climb above 8 km altitude to engage Hyper Speed';
+    hyperBtn.classList.toggle('is-active', t.hyperSpeedActive);
+    hyperBtn.classList.toggle('is-ready', !t.hyperSpeedActive && hyperAvailable);
+    hyperLabelEl.textContent = t.hyperSpeedActive ? 'Hyper Active' : 'Hyper Speed';
+
+    if (circBtn) circBtn.classList.toggle('is-active', t.autopilotMode === 'circularize');
+    brakeBtn.classList.toggle('is-active', t.autopilotMode === 'brake');
+    brakeBtn.disabled = t.flightPhase === 'landed' || t.speedMs < 0.5;
+
+    const showLand = t.dominantBodyLandable && t.flightPhase !== 'landed';
+    landBtn.classList.toggle('hidden', !showLand);
+    landBtn.classList.toggle('is-active', t.autopilotMode === 'descent');
+    landLabelEl.textContent =
+      t.autopilotMode === 'descent'
+        ? 'Landing Active'
+        : t.altitudeKm > 28
+        ? 'Descend & Land'
+        : 'Auto-Land';
+
+    if (antigravBtn) {
+      antigravBtn.setAttribute('aria-checked', String(t.antiGravityEnabled));
+      antigravBtn.classList.toggle('is-active', t.antiGravityEnabled);
+    }
+
+    gearBtn.classList.toggle('is-active', t.gearDeployed);
+    gearBtn.textContent = `Gear ${t.gearDeployed ? 'Down' : 'Up'}`;
+
+    camLabelEl.textContent =
+      t.cameraMode === 'chase'
+        ? 'Chase'
+        : t.cameraMode === 'cockpit'
+        ? 'Cockpit'
+        : 'Orbit Cam';
+
+    warpBtns.forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.warp) === t.timeWarp);
+    });
+  }
+
+  function setVisible(visible) {
+    root.classList.toggle('hidden', !visible);
+  }
+
+  return { element: root, updateTelemetry, updateNavMarkers, updateMute, setVisible };
+}

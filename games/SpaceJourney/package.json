@@ -1,0 +1,11 @@
+{
+  "name": "spacejourney-file-open",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:file-open": "node ./build-file-open.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

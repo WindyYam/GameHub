@@ -113,6 +113,8 @@ class Fighter {
     this.hasStapler = false;
     this.weaponType = null;
     this.weaponDurability = 0;
+    this.ammo = 0;
+    this.gunCooldown = 0;
     this.targetPickup = null;
     this.pickupCheckTimer = 0.25 + Math.random() * 0.45;
     this.aiCooldown = 1.05 + Math.random() * 0.55;
@@ -125,15 +127,18 @@ class Fighter {
     if (stats.weapon) this.equipWeapon(stats.weapon, 999);
   }
 
-  equipWeapon(weaponType, durability = 6) {
+  equipWeapon(weaponType, durability = 6, ammo) {
     this.weaponType = weaponType || null;
     this.weaponDurability = weaponType ? durability : 0;
+    this.ammo = weaponType === 'pistol' ? (ammo !== undefined ? ammo : 5) : (weaponType === 'smg' ? (ammo !== undefined ? ammo : 50) : 0);
+    this.isShooting = false;
     this.rig.setWeapon(this.weaponType);
   }
 
   dropWeapon(dir = 1) {
     if (!this.weaponType) return false;
     const dropped = this.weaponType;
+    const droppedAmmo = this.ammo;
     this.equipWeapon(null);
     spawnPickup(dropped, this.x, this.z, {
       y: 1.15,
@@ -141,6 +146,7 @@ class Fighter {
       vy: 4.8,
       vz: (Math.random() - 0.5) * 2.1
     });
+    if (pickups.length) pickups[pickups.length - 1].ammo = droppedAmmo;
     sfx.weaponDrop();
     return true;
   }
@@ -163,34 +169,114 @@ class Fighter {
       projectiles.push({ x: this.x + this.facing * 0.6, y: this.y + 1.25, z: this.z, vx: this.facing * 14, dir: this.facing, mesh, life: 1.1 });
       return true;
     }
-    for (let i = pickups.length - 1; i >= 0; i--) {
-      const p = pickups[i];
-      if (p.category === 'weapon' && this.weaponType) continue;
-      if (!p.grounded) continue;
-      if (Math.hypot(p.x - this.x, p.z - this.z) < 1.35 && this.isGrounded()) {
-        sfx.pickup();
-        if (p.category === 'food') {
-          this.hp = Math.min(this.maxHp, this.hp + 45);
-          spawnComicPopup('+45 HP!', this.x, 2.35, this.z, 'heal');
-        } else if (p.type === 'stapler') {
-          this.hasStapler = true;
-          if (this.rig.heldStapler) this.rig.heldStapler.visible = true;
-          spawnComicPopup('STAPLER!', this.x, 2.35, this.z, '');
-        } else {
-          this.equipWeapon(p.type, 5);
-          spawnComicPopup(p.type === 'ebike' ? 'E-BIKE!' : `${p.type.toUpperCase()}!`, this.x, 2.35, this.z, p.type === 'ebike' ? 'smash' : '');
+    if (this.pickupTimer > 0) return true;
+    if (!(this.isRunning || this.runLatched)) {
+      for (let i = pickups.length - 1; i >= 0; i--) {
+        const p = pickups[i];
+        if (p.category === 'weapon' && this.weaponType) continue;
+        if (!p.grounded) continue;
+        if (Math.hypot(p.x - this.x, p.z - this.z) < 1.35 && this.isGrounded()) {
+          this.pickupTarget = p;
+          this.pickupTimer = 0.3;
+          this.vx = 0; this.vz = 0;
+          this.facing = p.x >= this.x ? 1 : -1;
+          return true;
         }
-        entitiesGroup.remove(p.group);
-        pickups.splice(i, 1);
-        DB.updateHUD();
-        return true;
       }
+    }
+    if (this.hasGunAmmo()) {
+      if (this.gunCooldown <= 0 && this.isGrounded()) this.fireGun();
+      return true;
+    }
+    if (this.weaponType === 'pistol' && this.isGrounded()) {
+      this.throwEmptyGun();
+      return true;
     }
     return false;
   }
 
+  hasGunAmmo() {
+    return (this.weaponType === 'pistol' || this.weaponType === 'smg') && this.ammo > 0;
+  }
+
+  fireGun() {
+    const smg = this.weaponType === 'smg';
+    this.ammo--;
+    this.gunCooldown = smg ? 0.085 : 0.32;
+    this.state = 'attack';
+    this.isShooting = true;
+    this.isJumpKick = false; this.isRunKick = false; this.isWeaponSwing = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.attackDuration = smg ? 0.11 : 0.26;
+    this.stateTimer = this.attackDuration;
+    this.vx = 0; this.vz = 0;
+    this.isRunning = false; this.runLatched = false;
+    const mx = this.x + this.facing * 0.85, my = this.y + 1.3;
+    const mesh = DB.buildBulletMesh();
+    mesh.position.set(mx, my, this.z);
+    entitiesGroup.add(mesh);
+    projectiles.push({ kind: 'bullet', bullet: true, x: mx, y: my, z: this.z, vx: this.facing * 30, dir: this.facing, mesh, life: 0.65, dmg: smg ? 9 : 24 });
+    spawnHitSpark(mx + this.facing * 0.1, my, this.z, 0.45);
+    sfx.whoosh();
+    if (this.ammo <= 0) {
+      if (smg) {
+        this.weaponDurability = 6;
+        spawnComicPopup('OUT OF AMMO!', this.x, 2.45, this.z, '');
+      } else {
+        spawnComicPopup('EMPTY! THROW IT!', this.x, 2.45, this.z, '');
+      }
+    } else if (!smg) {
+      spawnComicPopup(`${this.ammo} LEFT`, this.x, 2.45, this.z, '');
+    }
+  }
+
+  throwEmptyGun() {
+    this.equipWeapon(null);
+    this.state = 'attack';
+    this.isShooting = true;
+    this.isJumpKick = false; this.isRunKick = false; this.isWeaponSwing = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.attackDuration = 0.26; this.stateTimer = 0.26;
+    this.vx = 0; this.vz = 0;
+    const mesh = DB.buildWeaponMesh('pistol');
+    const sx = this.x + this.facing * 0.7, sy = this.y + 1.3;
+    mesh.position.set(sx, sy, this.z);
+    entitiesGroup.add(mesh);
+    projectiles.push({ kind: 'thrownGun', lob: true, x: sx, y: sy, z: this.z, vx: this.facing * 13, vy: 3.2, gravity: 14, dir: this.facing, mesh, life: 0.9, dmg: 16, popup: 'CLONK!' });
+    sfx.whoosh();
+  }
+
+  applyPickup() {
+    const p = this.pickupTarget;
+    this.pickupTarget = null;
+    const i = pickups.indexOf(p);
+    if (!p || i === -1) return;
+    sfx.pickup();
+    if (p.category === 'food') {
+      this.hp = Math.min(this.maxHp, this.hp + 45);
+      spawnComicPopup('+45 HP!', this.x, 2.35, this.z, 'heal');
+    } else if (!this.isPlayer) {
+      this.equipWeapon(p.type, 999);
+      spawnComicPopup('ARMED!', this.x, 2.35, this.z, '');
+    } else if (p.type === 'stapler') {
+      this.hasStapler = true;
+      if (this.rig.heldStapler) this.rig.heldStapler.visible = true;
+      spawnComicPopup('STAPLER!', this.x, 2.35, this.z, '');
+    } else {
+      this.equipWeapon(p.type, 5, p.ammo);
+      spawnComicPopup(p.type === 'ebike' ? 'E-BIKE!' : (p.type === 'pistol' || p.type === 'smg' ? `${p.type.toUpperCase()} x${this.ammo}!` : `${p.type.toUpperCase()}!`), this.x, 2.35, this.z, p.type === 'ebike' ? 'smash' : '');
+    }
+    entitiesGroup.remove(p.group);
+    pickups.splice(i, 1);
+    DB.updateHUD();
+  }
+
   startAttack() {
     if (this.state === 'hurt' || this.state === 'knockdown' || this.state === 'dead' || this.state === 'throw') return;
+    if (this.isPlayer && this.hasGunAmmo()) return;
+    this.isShooting = false;
     if (!this.isGrounded() && this.state !== 'attack') {
       this.state = 'attack'; this.attackStep = 4; this.isJumpKick = true; this.isRunKick = false; this.isWeaponSwing = false;
       this.attackDuration = 0.44; this.stateTimer = 0.44; this.attackHitDone = false;
@@ -344,6 +430,43 @@ class Fighter {
     this.vx = 0; this.vz = 0;
     this.isRunning = false;
     spawnComicPopup('WRENCH OUT!', this.x, 2.70, this.z, '');
+  }
+
+  holdThrowProp() {
+    const mount = this.rig.weaponMount;
+    const mesh = this.archetype === 'oldman' ? DB.buildDentureMesh() : DB.buildHighHeelMesh();
+    mesh.rotation.set(-2.25, Math.PI * 0.5, 0);
+    mesh.position.set(0, -0.05, 0.05);
+    this._hiddenWeaponKids = mount.children.slice();
+    this._hiddenWeaponKids.forEach((c) => { c.visible = false; });
+    mount.add(mesh);
+    mount.visible = true;
+    this.heldProp = mesh;
+  }
+
+  releaseHeldProp() {
+    if (!this.heldProp) return;
+    const mount = this.rig.weaponMount;
+    mount.remove(this.heldProp);
+    this.heldProp = null;
+    (this._hiddenWeaponKids || []).forEach((c) => { c.visible = true; });
+    this._hiddenWeaponKids = null;
+    mount.visible = Boolean(this.rig.currentWeapon);
+  }
+
+  startRangedThrow() {
+    this.state = 'attack';
+    this.runAtk = 'ranged_throw';
+    this.throwFired = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 0.8;
+    this.stateTimer = 0.8;
+    this.vx = 0; this.vz = 0;
+    this.isRunning = false;
+    this.holdThrowProp();
+    spawnComicPopup(this.archetype === 'oldman' ? 'CATCH!' : 'TAKE THIS!', this.x, 2.70, this.z, '');
   }
 
   startJump() {
@@ -824,6 +947,20 @@ class Fighter {
   }
 
   update(dt) {
+    if (this.gunCooldown > 0) this.gunCooldown -= dt;
+    if (this.isPlayer && keys.fire && this.weaponType === 'smg' && this.ammo > 0 && !(this.gunCooldown > 0) && !(this.pickupTimer > 0) &&
+        this.isGrounded() && (this.state === 'idle' || this.state === 'walk' || (this.state === 'attack' && this.isShooting))) {
+      this.fireGun();
+    }
+    if (this.pickupTimer > 0) {
+      if (this.state === 'hurt' || this.state === 'knockdown' || this.state === 'dead') {
+        this.pickupTimer = 0; this.pickupTarget = null;
+      } else {
+        this.pickupTimer -= dt;
+        this.vx = 0; this.vz = 0; this.isRunning = false;
+        if (this.pickupTarget && this.pickupTimer <= 0.15) this.applyPickup();
+      }
+    }
     if (this.comboWindow > 0) this.comboWindow -= dt;
     if (this.weaponAttackCooldown > 0) this.weaponAttackCooldown -= dt;
     if (this.grabCooldown > 0) this.grabCooldown -= dt;
@@ -1635,6 +1772,20 @@ class Fighter {
         }
         break;
       }
+      case 'ranged_throw': {
+        // wind-up (hold prop up beside head, lean back) -> whip forward -> follow-through
+        const wind = Math.min(1, p / 0.55);
+        const rel = p < 0.55 ? 0 : Math.min(1, (p - 0.55) / 0.2);
+        const hold = wind * (1 - rel);
+        R.setExpression('fight');
+        R.applyPose({
+          pelvisY: 0.98, torsoX: -0.18 * wind + rel * 0.55, torsoY: 0.45 * hold - rel * 0.55, headX: -0.05, headY: cam * 0.55,
+          armRX: -0.4 - 2.2 * wind + rel * 2.4, armRZ: 0.3 * wind, foreRX: -1.6 * hold - 0.1 * rel,
+          armLX: -0.7, armLZ: -0.45, foreLX: -1.0,
+          legLX: -0.35 + rel * 0.5, kneeLX: 0.45, legRX: 0.4 - rel * 0.3, kneeRX: 0.3
+        }, 0.72, mirror);
+        break;
+      }
       case 'boss_throw': {
         const rel = Math.min(1, p / 0.46);
         R.setExpression('fight');
@@ -1902,6 +2053,7 @@ class Fighter {
   }
 
   animateRig(dt) {
+    if (this.heldProp && !(this.state === 'attack' && this.runAtk === 'ranged_throw' && !this.throwFired)) this.releaseHeldProp();
     const mirror = this.facing < 0;
     this.rig.setMirror(mirror);
     this.rig.beginFrame(dt);
@@ -1927,6 +2079,22 @@ class Fighter {
         legLX: -0.78, kneeLX: 1.25,
         legRX: -0.78, kneeRX: 1.25
       }, 0.56, mirror);
+      return;
+    }
+
+    if (this.pickupTimer > 0 && (this.state === 'idle' || this.state === 'walk')) {
+      // KNEEL ON ONE KNEE & SCOOP ITEM UP BY HAND
+      const k = 1 - this.pickupTimer / 0.3;
+      const c = Math.max(0, Math.min(1, Math.min(k / 0.3, (1 - k) / 0.3)));
+      const reach = Math.sin(Math.min(1, k / 0.6) * Math.PI * 0.5) * (k > 0.6 ? 1 - (k - 0.6) / 0.4 * 0.6 : 1);
+      this.rig.setExpression('fight');
+      this.rig.applyPose({
+        pelvisY: 1.0 - 0.42 * c, torsoX: 0.45 * c, headX: 0.15 * c, headY: camLookHeadY * 0.7,
+        armRX: -0.2 - 0.9 * reach, armRZ: 0.12, foreRX: -0.25 * reach,
+        armLX: 0.25 * c, armLZ: -0.3, foreLX: -0.5 * c,
+        legLX: -1.15 * c, kneeLX: 1.25 * c,
+        legRX: 0.35 * c, kneeRX: 1.55 * c
+      }, 0.5, mirror);
       return;
     }
 
@@ -2222,6 +2390,16 @@ class Fighter {
       const atkP = Math.max(0, Math.min(1, 1 - this.stateTimer / Math.max(0.05, this.attackDuration || 0.24)));
       if (this.isGrounded() && !this.isRunKick && !this.isJumpKick && this.attackStep !== 4) this.rig.poseBias = this.attackBias(atkP);
 
+      if (this.isShooting) {
+        const recoil = Math.max(0, 1 - atkP / 0.25);
+        this.rig.applyPose({
+          pelvisY: 0.99, torsoX: 0.05 - recoil * 0.08, torsoY: -0.32, headX: -0.02, headY: camLookHeadY * 0.6,
+          armRX: -1.52 + recoil * 0.22, armRY: 0, armRZ: 0.08, foreRX: -0.05,
+          armLX: -0.55, armLZ: -0.38, foreLX: -1.25,
+          legLX: -0.42, kneeLX: 0.42, legRX: 0.36, kneeRX: 0.30
+        }, 0.85, mirror);
+        return;
+      }
       if (this.isRunKick) {
         // FLYING DOUBLE-FOOT DROPKICK: body pitched back, BOTH legs thrust parallel straight ahead, arms swept back for balance!
         const ch = Math.max(0, 1 - atkP / 0.10);
