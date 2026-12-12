@@ -5,6 +5,7 @@ import {
   classifyFlightPhase,
   computeAtmosphericPressure,
   computeCircularOrbitSpawn,
+  computeOverlookSpawn,
   computeHyperSpeedKmS,
   computeHyperdriveVisualParams,
   computeOrbitalElements,
@@ -12,6 +13,7 @@ import {
   computeStarOrbitSpawn,
   computeSurfaceNormalAndSlope,
   findDominantBody,
+  getSurfaceRadiusKm,
   vecAdd,
   vecCross,
   vecDot,
@@ -26,10 +28,14 @@ import { PlanetVisual } from "./planetTerrain.js";
 import { samplePlanetTerrain } from "./prng.js";
 import { assignCelestialRenderOrders, computeAtmosphereOpticalProfile } from "./terrainLod.js";
 import {
-  createDeepSpaceBackdrop,
   createProceduralTextureLibrary,
   createSpaceEnvironmentMap
 } from "./proceduralTextures.js";
+import { createDeepSpaceBackdrop } from "./deepSpaceBackdrop.js";
+import { buildAstronautModel } from "./astronaut.js";
+import { createEva, jumpEva, lookEva, stepEva } from "./evaMotion.js";
+// Maximum distance from the ship (km) at which the astronaut can climb back in
+const EVA_BOARD_RANGE_KM = 0.03;
 import { createSolarCoronaMaterial, createStarSurfaceMaterial } from "./shaders.js";
 import { buildCustomShip } from "./shipBuilder.js";
 import {
@@ -47,6 +53,42 @@ import {
   GalacticNeighborsVisual,
   PulsarVisual
 } from "./universeVisuals.js";
+// The Sun is a landable body too: a flat, non-atmospheric surface at the photosphere radius.
+const STAR_BODY_ID = "star-prime";
+// Planets closer than this many radii get their full-detail terrain mesh
+// Keep distant planets on the coarse silhouette; their shader already resolves terrain.
+const PLANET_DETAIL_RANGE = 24;
+function makeStarSurfaceBody(star) {
+  return {
+    id: STAR_BODY_ID,
+    name: star.name,
+    category: "star",
+    biome: "star",
+    landable: true,
+    radius: star.radius,
+    mu: star.mu,
+    soiRadius: star.safeOrbitRadius * 1.75,
+    surfaceGravity: star.mu / (star.radius * star.radius),
+    orbitRadius: 0,
+    orbitEccentricity: 0,
+    orbitInclination: 0,
+    orbitPhase0: 0,
+    orbitalSpeed: 0,
+    orbitalPeriod: 1,
+    rotationPeriod: 1e7,
+    axialTilt: 0,
+    parentId: null,
+    atmosphere: { enabled: false, height: 0, surfacePressureAtm: 0, scaleHeight: 1 },
+    terrain: {
+      seed: 1,
+      maxElevation: 0,
+      oceanLevel: -1,
+      hasOcean: false,
+      craterDensity: 0,
+      ridgeSharpness: 0.1
+    }
+  };
+}
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
@@ -155,6 +197,8 @@ class SpaceFlightEngine {
   gForce = 0;
   isLanded = false;
   landedBodyId = null;
+  eva = null;
+  evaModel = null;
   landedLocalDir = [0, 1, 0];
   gearDeployed = false;
   sasMode = "off";
@@ -216,7 +260,7 @@ class SpaceFlightEngine {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
-    this.bloom = this.isSoftwareGl ? null : new BloomPass(this.renderer);
+    this.bloom = this.isSoftwareGl ? null : new BloomPass(this.renderer, { threshold: 0.74, strength: 0.62 });
     this.syncBloomSize();
     this.renderer.domElement.style.display = "block";
     this.renderer.domElement.style.width = "100%";
@@ -237,8 +281,8 @@ class SpaceFlightEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -3e-4;
-    this.sunLight.shadow.normalBias = 8e-4;
+    this.sunLight.shadow.bias = -0.00008;
+    this.sunLight.shadow.normalBias = 0.00009;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
     this.hemiLight = new THREE.HemisphereLight(5605580, 1448468, 0.14);
@@ -246,7 +290,6 @@ class SpaceFlightEngine {
     this.bounceLight = new THREE.DirectionalLight(4947643, 0.22);
     this.scene.add(this.bounceLight);
     this.hangarFillLight = new THREE.DirectionalLight(12113138, 0);
-    this.hangarFillLight.position.set(-1, 0.7, 1);
     this.scene.add(this.hangarFillLight);
     this.textures = createProceduralTextureLibrary(this.renderer);
     this.backdrop = createDeepSpaceBackdrop(initialSeed);
@@ -303,7 +346,7 @@ class SpaceFlightEngine {
     this.currentStarNode = getHomeStarNode();
     this.system = generateSolarSystem(initialSeed === this.currentStarNode.seed ? this.currentStarNode : initialSeed);
     this.buildSolarSystemScene(this.system);
-    this.spawnAtPlanet(this.system.planets[1]?.id || this.system.planets[0].id);
+    this.spawnAtPlanet(this.system.planets[1]?.id || this.system.planets[0].id, 0.24, true);
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -374,7 +417,7 @@ class SpaceFlightEngine {
     this.sunLight.color.set(system.star.colorHex);
     this.sunLight.intensity = 2.9 + system.star.luminosity * 0.45;
     for (const planet of system.planets) {
-      const pv = new PlanetVisual(planet, this.textures);
+      const pv = new PlanetVisual(planet, this.textures, true);
       this.planetVisuals.set(planet.id, pv);
       this.scene.add(pv.group);
     }
@@ -467,6 +510,7 @@ class SpaceFlightEngine {
     this.hullTempC = 22;
     this.isLanded = false;
     this.landedBodyId = null;
+    this.clearEva();
     this.gearDeployed = false;
     this.timeWarp = 1;
     this.autopilotMode = "none";
@@ -491,7 +535,7 @@ class SpaceFlightEngine {
     this.lastTrajectoryMs = 0;
     this.flushTelemetryNow();
   }
-  spawnAtPlanet(planetId, altitudeFraction = 0.24) {
+  spawnAtPlanet(planetId, altitudeFraction = 0.24, overlook = false) {
     if (planetId === "star-prime") {
       this.spawnAtCentralStar();
       return;
@@ -501,6 +545,7 @@ class SpaceFlightEngine {
     let spawnPos;
     let fwd;
     let up;
+    let overlookVel = null;
     if (planet.category === "comet") {
       const toStar = vecNorm(vecScale(bodyState.position, -1));
       const antiSun = vecScale(toStar, -1);
@@ -516,6 +561,12 @@ class SpaceFlightEngine {
       const aimDir = vecNorm(vecSub(aimTarget, spawnPos));
       fwd = new THREE.Vector3(...aimDir).normalize();
       up = new THREE.Vector3(0, 1, 0);
+    } else if (overlook && planet.category === "planet") {
+      const ov = computeOverlookSpawn(planet, this.system.planets, this.simTimeS);
+      spawnPos = ov.position;
+      fwd = new THREE.Vector3(...ov.forward).normalize();
+      up = new THREE.Vector3(...ov.up).normalize();
+      overlookVel = ov.velocity;
     } else {
       const effectiveAltFrac = planet.category === "asteroid" ? Math.max(altitudeFraction, 1.55) : planet.category === "dwarf_planet" ? Math.max(altitudeFraction, 0.62) : altitudeFraction;
       const spawn = computeCircularOrbitSpawn(planet, this.system.planets, this.simTimeS, effectiveAltFrac);
@@ -525,7 +576,7 @@ class SpaceFlightEngine {
     }
     this.shipPos = [...spawnPos];
     this.relVel = [0, 0, 0];
-    this.shipVel = [...bodyState.velocity];
+    this.shipVel = overlookVel ? [...overlookVel] : [...bodyState.velocity];
     this.angularVel.set(0, 0, 0);
     this.currentTurnRate = 0;
     this.throttle = 0.5;
@@ -534,6 +585,7 @@ class SpaceFlightEngine {
     this.hullTempC = 22;
     this.isLanded = false;
     this.landedBodyId = null;
+    this.clearEva();
     this.gearDeployed = false;
     this.timeWarp = 1;
     this.autopilotMode = "none";
@@ -570,6 +622,7 @@ class SpaceFlightEngine {
     this.gameState = state;
     if (state !== "playing") {
       this.keys.clear();
+      this.releaseEvaMouse();
       this.audio.silenceLoops();
     }
   }
@@ -577,6 +630,7 @@ class SpaceFlightEngine {
     this.overlayView = view;
     if (view !== "none") {
       this.keys.clear();
+      this.releaseEvaMouse();
     }
     if (view === "hangar") {
       this.orbitYaw = 0.62;
@@ -697,6 +751,12 @@ class SpaceFlightEngine {
     this.brakeHolding = false;
     this.autopilotMode = this.autopilotMode === mode ? "none" : mode;
     if (this.autopilotMode === "descent") {
+      // Capture the sub-ship point before any residual cruise velocity can move it.
+      const dom = findDominantBody(this.shipPos, this.system, this.simTimeS);
+      this.relVel = [0, 0, 0];
+      this.shipVel = dom.distanceKm <= dom.body.soiRadius ? [...dom.bodyVel] : [0, 0, 0];
+      this.hyperStopping = false;
+      this.hyperSpeedFactor = 0;
       this.timeWarp = 1;
       this.isLanded = false;
       this.landedBodyId = null;
@@ -705,11 +765,10 @@ class SpaceFlightEngine {
     this.flushTelemetryNow();
   }
   /**
-   * Immediately puts the spacecraft on a clean low scenic final approach (~460 m altitude above
-   * sunlit lush meadows, forests, grass tufts & rocks) with descent autopilot active so players
-   * experience close-level surface detail & touchdown seamlessly!
+   * Map/deep-space shortcut to a scenic site, separate from an in-orbit descent.
    */
   initiateLowApproach(planetId) {
+    this.clearEva();
     this.hyperSpeedActive = false;
     this.hyperSpeedFactor = 0;
     const id = planetId || this.targetBodyId;
@@ -793,7 +852,9 @@ class SpaceFlightEngine {
     dom.style.touchAction = "none";
     dom.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("pointermove", this.onPointerMove);
+    window.addEventListener("mousemove", this.onLockedMouseMove);
     window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerUp);
     dom.addEventListener("wheel", this.onWheel, { passive: true });
     dom.addEventListener("webglcontextlost", this.onContextLost);
   }
@@ -801,18 +862,14 @@ class SpaceFlightEngine {
     e.preventDefault();
   };
   onWindowBlur = () => {
+    this.releaseEvaMouse();
     this.keys.clear();
     this.isDragging = false;
     this.activePointerId = null;
     this.rollInput = 0;
   };
   onVisibilityChange = () => {
-    if (document.hidden) {
-      this.keys.clear();
-      this.isDragging = false;
-      this.activePointerId = null;
-      this.rollInput = 0;
-    }
+    if (document.hidden) this.onWindowBlur();
   };
   onKeyDown = (e) => {
     const tag = e.target?.tagName;
@@ -823,8 +880,13 @@ class SpaceFlightEngine {
     if (code === "Space" || code === "KeyW" || code === "KeyS" || code === "KeyA" || code === "KeyD") {
       e.preventDefault();
     }
+    if (e.repeat) return;
     this.keys.add(code);
-    if (!e.repeat) {
+    if (code === "KeyF") {
+      this.toggleEva();
+    } else if (this.eva) {
+      if (code === "Space") jumpEva(this.eva, this.eva.frame.body.surfaceGravity);
+    } else {
       if (code === "Space" || code === "KeyB") this.toggleHyperSpeed();
       else if (code === "KeyX") this.setThrottle(0);
       else if (code === "KeyZ") this.setThrottle(1);
@@ -849,14 +911,41 @@ class SpaceFlightEngine {
   onKeyUp = (e) => {
     this.keys.delete(e.code);
   };
+  get controllingEva() {
+    return this.eva && this.gameState === "playing" && this.overlayView === "none";
+  }
+  lockEvaMouse() {
+    const canvas = this.renderer.domElement;
+    if (!canvas.requestPointerLock || document.pointerLockElement === canvas) return;
+    canvas.requestPointerLock()?.then(() => {
+      if (!this.controllingEva) this.releaseEvaMouse();
+      else {
+        this.isDragging = false;
+        this.activePointerId = null;
+      }
+    }).catch(error => console.warn("Mouse lock unavailable; drag to look around.", error));
+  }
+  releaseEvaMouse() {
+    if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+    this.isDragging = false;
+    this.activePointerId = null;
+  }
+  onLockedMouseMove = (e) => {
+    if (this.controllingEva && document.pointerLockElement === this.renderer.domElement) {
+      lookEva(this.eva, e.movementX * 0.003, e.movementY * 0.003);
+    }
+  };
   onPointerDown = (e) => {
     if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
     this.audio.unlock();
+    const lockMouse = this.controllingEva && e.pointerType === "mouse";
+    if (lockMouse && document.pointerLockElement === this.renderer.domElement) return;
     this.isDragging = true;
     this.activePointerId = e.pointerId;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (lockMouse) this.lockEvaMouse();
+    else e.currentTarget.setPointerCapture(e.pointerId);
   };
   onPointerMove = (e) => {
     if (!this.isDragging || e.pointerId !== this.activePointerId) return;
@@ -864,7 +953,9 @@ class SpaceFlightEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
+    if (this.controllingEva) {
+      if (document.pointerLockElement !== this.renderer.domElement) lookEva(this.eva, dx * 0.005, dy * 0.005);
+    } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
       this.orbitYaw -= dx * 7e-3;
       this.orbitPitch = Math.max(-1.25, Math.min(1.25, this.orbitPitch + dy * 6e-3));
     } else if (this.gameState === "playing" && this.overlayView === "none" && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping && (dx !== 0 || dy !== 0)) {
@@ -891,7 +982,9 @@ class SpaceFlightEngine {
     this.activePointerId = null;
   };
   onWheel = (e) => {
-    if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
+    if (this.controllingEva) {
+      this.eva.distance = THREE.MathUtils.clamp(this.eva.distance + Math.sign(e.deltaY) * 0.35, 2.7, 8);
+    } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
       this.orbitDist = Math.max(0.016, Math.min(0.11, this.orbitDist * (1 + Math.sign(e.deltaY) * 0.1)));
     } else if (this.gameState === "playing" && this.overlayView === "none" && !this.hyperSpeedActive && !this.hyperStopping) {
       this.setThrottle(this.throttle + (e.deltaY < 0 ? 0.05 : -0.05));
@@ -961,9 +1054,11 @@ class SpaceFlightEngine {
     let moveFwd = 0;
     let moveRight = 0;
     if (isPlayingSim) {
-      if (this.keys.has("KeyQ")) rollIn += 1;
-      if (this.keys.has("KeyE")) rollIn -= 1;
-      rollIn = Math.max(-1, Math.min(1, rollIn + this.rollInput));
+      if (!this.eva) {
+        if (this.keys.has("KeyQ")) rollIn += 1;
+        if (this.keys.has("KeyE")) rollIn -= 1;
+        rollIn = Math.max(-1, Math.min(1, rollIn + this.rollInput));
+      }
       moveFwd = (this.keys.has("KeyW") ? 1 : 0) - (this.keys.has("KeyS") ? 1 : 0);
       moveRight = (this.keys.has("KeyD") ? 1 : 0) - (this.keys.has("KeyA") ? 1 : 0);
       if ((moveFwd !== 0 || moveRight !== 0 || rollIn !== 0) && this.autopilotMode !== "none" && !this.hyperSpeedActive && !this.hyperStopping) {
@@ -975,8 +1070,8 @@ class SpaceFlightEngine {
     }
     const maxSpeedKmS = this.computeMaxSpeedKmS();
     if (isPlayingSim && !this.hyperSpeedActive && !this.hyperStopping) {
-      if (this.isLanded && (moveFwd !== 0 || moveRight !== 0) && maxSpeedKmS > 0) {
-        const landedBody = this.system.planets.find((p) => p.id === this.landedBodyId) || dom.body;
+      if (this.isLanded && !this.eva && (moveFwd !== 0 || moveRight !== 0) && maxSpeedKmS > 0) {
+        const landedBody = this.findBody(this.landedBodyId) || dom.body;
         const takeoffWorldDir = rotateBodyLocalToWorld(landedBody, prevSimTimeS, this.landedLocalDir);
         this.isLanded = false;
         this.landedBodyId = null;
@@ -985,7 +1080,9 @@ class SpaceFlightEngine {
       }
       if (!this.isLanded) {
         if (this.autopilotMode === "descent") {
-          const surfUp = new THREE.Vector3(...surfaceNormal).normalize();
+          const surfUp = new THREE.Vector3(...localDir).lerp(
+            _vA.set(...surfaceNormal), 1 - THREE.MathUtils.smoothstep(terrainAltKm, 0.012, 0.35)
+          ).normalize();
           const levelFwd = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), surfUp);
           if (levelFwd.lengthSq() < 0.01) levelFwd.set(1, 0, 0);
           this.alignShipToward(levelFwd.normalize(), surfUp, dt, 4.5);
@@ -1097,8 +1194,8 @@ class SpaceFlightEngine {
         this.hyperStopping = false;
       }
     } else if (this.isLanded && this.landedBodyId) {
-      const landedBody = this.system.planets.find((p) => p.id === this.landedBodyId) || dom.body;
-      const bState = getBodyStateAtTime(landedBody, this.system.planets, this.simTimeS);
+      const landedBody = this.findBody(this.landedBodyId) || dom.body;
+      const bState = this.stateOfBody(landedBody, this.simTimeS);
       const { surfaceRadiusKm: sRad } = computeSurfaceNormalAndSlope(landedBody, this.landedLocalDir);
       const padHeight = this.gearDeployed ? this.builtShip.gearFootOffsetKm : 18e-4;
       const worldDir = rotateBodyLocalToWorld(landedBody, this.simTimeS, this.landedLocalDir);
@@ -1127,11 +1224,13 @@ class SpaceFlightEngine {
       let accelRateKmS2 = Math.max(maxSpeedKmS, vecLen(this.relVel) * 0.75, 0.04) / 1.05;
       if (isPlayingSim && this.autopilotMode === "descent") {
         hasMovementCommand = true;
-        if (terrainAltKm < 4.5 && !this.gearDeployed) {
+        if (!useStarRef) coRotW = 1;
+        const clearance = useStarRef ? distKm - this.system.star.radius : terrainAltKm;
+        if (clearance < 4.5 && !this.gearDeployed) {
           this.gearDeployed = true;
           this.audio.playChime(520);
         }
-        const sinkKmS = terrainAltKm > 8 ? Math.min(2.2, terrainAltKm * 0.08) : terrainAltKm > 1.2 ? 0.14 : terrainAltKm > 0.25 ? 0.032 : terrainAltKm > 0.04 ? 0.01 : 4e-3;
+        const sinkKmS = clearance > 8 ? clearance * 0.08 : clearance > 1.2 ? 0.14 : clearance > 0.25 ? 0.032 : clearance > 0.04 ? 0.01 : 4e-3;
         targetRelVel = vecScale(localDir, -sinkKmS);
         accelRateKmS2 = Math.max(sinkKmS * 2.5, 0.08);
       } else if (isPlayingSim && this.autopilotMode === "brake") {
@@ -1237,10 +1336,34 @@ class SpaceFlightEngine {
       const targetTemp = 22 + heatRate * (1.15 - this.shipSpecs.heatTolerance * 4e-3);
       this.hullTempC = THREE.MathUtils.damp(this.hullTempC, Math.min(950, targetTemp), 2.8, dt);
     }
+    if (this.eva) this.updateEva(isPlayingSim ? dt : 0, moveFwd, moveRight);
+    // Sun surface: touch down on the photosphere the same way planets are landed on
+    if (!this.isLanded && !this.hyperSpeedActive && !this.hyperStopping) {
+      const starR = this.system.star.radius;
+      const starClearKm = this.gearDeployed ? this.builtShip.gearFootOffsetKm : 18e-4;
+      const starDistKm = vecLen(this.shipPos);
+      if (starDistKm > 0 && starDistKm <= starR + starClearKm) {
+        const starUp = vecNorm(this.shipPos);
+        const radialVel = vecDot(this.relVel, starUp);
+        this.shipPos = vecScale(starUp, starR + starClearKm);
+        if (radialVel <= 0 || this.autopilotMode === "descent") {
+          this.isLanded = true;
+          this.landedBodyId = STAR_BODY_ID;
+          this.landedLocalDir = worldToBodyLocal(this.starBody, this.simTimeS, starUp);
+          this.relVel = [0, 0, 0];
+          this.shipVel = [0, 0, 0];
+          this.autopilotMode = "none";
+          this.audio.playTouchdown();
+        }
+      }
+    }
+    if (this.isLanded && this.landedBodyId === STAR_BODY_ID) {
+      this.hullTempC = THREE.MathUtils.damp(this.hullTempC, 950, 2.8, dt);
+    }
     // Recompute post-step relative state at current simTimeS so camera, LOD patches, props, and telemetry never lag behind planetary motion
     const postDom = this.isLanded && this.landedBodyId ? (() => {
-      const landedBody = this.system.planets.find((p) => p.id === this.landedBodyId) || dom.body;
-      const bState = getBodyStateAtTime(landedBody, this.system.planets, this.simTimeS);
+      const landedBody = this.findBody(this.landedBodyId) || dom.body;
+      const bState = this.stateOfBody(landedBody, this.simTimeS);
       return {
         body: landedBody,
         bodyPos: bState.position,
@@ -1332,12 +1455,135 @@ class SpaceFlightEngine {
     }
     this.emitNavMarkers(postDom, postRelVel);
   }
+  // Swaps a distant placeholder visual for the full-detail terrain mesh (one build per frame at most)
+  upgradePlanetVisual(planet) {
+    const old = this.planetVisuals.get(planet.id);
+    this.scene.remove(old.group);
+    old.dispose();
+    const pv = new PlanetVisual(planet, this.textures, false);
+    this.scene.add(pv.group);
+    this.planetVisuals.set(planet.id, pv);
+    return pv;
+  }
+  get starBody() {
+    if (this._starBodyFor !== this.system.star) {
+      this._starBody = makeStarSurfaceBody(this.system.star);
+      this._starBodyFor = this.system.star;
+    }
+    return this._starBody;
+  }
+  // Toggles on-foot mode: F leaves the landed ship (not on the Sun) and F again climbs back in near it
+  toggleEva() {
+    if (this.eva) {
+      this.exitEva();
+      return;
+    }
+    if (!this.isLanded || !this.landedBodyId || this.landedBodyId === STAR_BODY_ID || this.hyperSpeedActive || this.hyperStopping) return;
+    this.enterEva();
+  }
+  enterEva() {
+    const body = this.findBody(this.landedBodyId);
+    if (!body) return;
+    const t = this.simTimeS;
+    const bodyPos = this.stateOfBody(body, t).position;
+    const up = new THREE.Vector3(...rotateBodyLocalToWorld(body, t, this.landedLocalDir)).normalize();
+    const shipRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.shipQuat);
+    const side = shipRight.sub(up.clone().multiplyScalar(shipRight.dot(up))).normalize();
+    // Give the chase camera clearance from the deployed landing struts.
+    const offsetDir = new THREE.Vector3(...vecSub(this.shipPos, bodyPos)).addScaledVector(side, 0.0085).normalize();
+    const fwd = new THREE.Vector3().crossVectors(up, side).normalize();
+    this.eva = createEva(worldToBodyLocal(body, t, offsetDir.toArray()), worldToBodyLocal(body, t, fwd.toArray()));
+    if (!this.evaModel) {
+      this.evaModel = buildAstronautModel(this.textures);
+      this.scene.add(this.evaModel.group);
+    }
+    this.evaModel.group.visible = true;
+    this.timeWarp = 1;
+    this.audio.playChime(520);
+    this.updateEva(0, 0, 0);
+    this.lockEvaMouse();
+    this.flushTelemetryNow();
+  }
+  exitEva() {
+    if (this.eva.frame.distanceKm > EVA_BOARD_RANGE_KM) return;
+    this.clearEva();
+    this.audio.playChime(440);
+    this.flushTelemetryNow();
+  }
+  clearEva() {
+    if (!this.eva) return;
+    this.releaseEvaMouse();
+    this.keys.clear();
+    this.eva = null;
+    this.evaModel.group.visible = false;
+  }
+  evaGroundRadius(body, localDir, normal) {
+    const radius = this.planetVisuals.get(body.id).surfaceRadiusAt(_vA.fromArray(localDir), normal);
+    if (radius !== null) return radius;
+    if (!normal) return getSurfaceRadiusKm(body, localDir, 7);
+    const surface = computeSurfaceNormalAndSlope(body, localDir);
+    normal.fromArray(surface.normal);
+    return surface.surfaceRadiusKm;
+  }
+  updateEva(dt, moveFwd, moveRight) {
+    const e = this.eva;
+    const t = this.simTimeS;
+    const body = this.findBody(this.landedBodyId);
+    stepEva(e, dt, moveFwd, moveRight, e.frame?.radiusKm ?? body.radius, body.surfaceGravity);
+    const normal = _vC;
+    const radiusKm = this.evaGroundRadius(body, e.localDir, normal);
+    const up = new THREE.Vector3(...rotateBodyLocalToWorld(body, t, e.localDir)).normalize();
+    const fwd = new THREE.Vector3(...rotateBodyLocalToWorld(body, t, e.forward)).normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+    const center = new THREE.Vector3(...vecSub(this.stateOfBody(body, t).position, this.shipPos));
+    const model = this.evaModel;
+    model.group.position.copy(center).addScaledVector(up, radiusKm);
+    const distanceKm = _vA.copy(model.group.position).addScaledVector(up, e.height * 0.001).length();
+    e.frame = { body, center, radiusKm, up, fwd, right, distanceKm };
+    model.group.quaternion.setFromRotationMatrix(_mA.makeBasis(right, up, _vA.copy(fwd).negate()));
+    model.group.rotateY(-e.facingYaw);
+    normal.fromArray(rotateBodyLocalToWorld(body, t, normal.toArray()));
+    normal.applyQuaternion(_qA.copy(model.group.quaternion).invert());
+    model.animate(e, normal);
+  }
+  updateEvaCamera() {
+    const { frame: f, height, distance, pitch } = this.eva;
+    const look = _vCamLook.copy(this.evaModel.group.position)
+      .addScaledVector(f.up, (1.08 + height * 0.84) * 0.001)
+      .addScaledVector(f.right, 0.00037);
+    const camPos = this.camera.position.copy(look)
+      .addScaledVector(f.fwd, -Math.cos(pitch) * distance * 0.001)
+      .addScaledVector(f.up, Math.sin(pitch) * distance * 0.001);
+    const radial = _vB.copy(camPos).sub(f.center);
+    const radiusKm = radial.length();
+    const dir = worldToBodyLocal(f.body, this.simTimeS, radial.normalize().toArray());
+    const floor = this.evaGroundRadius(f.body, dir) + 0.00032;
+    if (radiusKm < floor) camPos.addScaledVector(radial, floor - radiusKm);
+    this.camera.up.copy(f.up);
+    this.camera.lookAt(look);
+    this.currentCamPos.copy(camPos);
+    this.currentCamUp.copy(f.up);
+  }
+  findBody(id) {
+    if (id === STAR_BODY_ID) return this.starBody;
+    return this.system.planets.find((p) => p.id === id) || null;
+  }
+  stateOfBody(body, simTimeS) {
+    if (body.id === STAR_BODY_ID) return { position: [0, 0, 0], velocity: [0, 0, 0] };
+    return getBodyStateAtTime(body, this.system.planets, simTimeS);
+  }
   updateCamera(dt, planetUpVec, terrainAltKm) {
     this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.4);
     const shake = this.cameraTrauma * this.cameraTrauma * 9e-4;
     _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
     _vUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
     _vRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
+    this.hangarFillLight.position.copy(_vUp).addScaledVector(_vRight, -0.85).addScaledVector(_vForward, -0.48);
+    this.hangarFillLight.intensity = 0.74 * THREE.MathUtils.smoothstep(terrainAltKm, 2, 55);
+    if (this.eva && this.gameState === "playing" && this.overlayView === "none") {
+      this.updateEvaCamera();
+      return;
+    }
     if (this.gameState === "title") {
       this.titleOrbitAngle += dt * 0.065;
       const sway = Math.sin(this.titleOrbitAngle) * 55e-4;
@@ -1367,7 +1613,6 @@ class SpaceFlightEngine {
       this.hangarFillLight.intensity = 1.25;
       return;
     }
-    this.hangarFillLight.intensity = 0;
     if (this.cameraMode === "cockpit") {
       this.camera.position.copy(_vUp).multiplyScalar(17e-4).addScaledVector(_vForward, 46e-4);
       this.camera.up.copy(_vUp);
@@ -1488,7 +1733,7 @@ class SpaceFlightEngine {
       this.hemiLight.groundColor.setHex(724760);
       this.hemiLight.intensity = this.overlayView === "hangar" ? 0.55 : 0.08;
     }
-    this.scene.environmentIntensity = this.overlayView === "hangar" ? 0.92 : 0.34 + insideAtmo * dayFactor * Math.min(0.36, 0.14 + atmoOpt.opticalDepth * 0.14);
+    this.scene.environmentIntensity = this.overlayView === "hangar" ? 0.92 : 0.64 + insideAtmo * dayFactor * Math.min(0.36, 0.14 + atmoOpt.opticalDepth * 0.14);
     _vA.copy(shipDirOnDom).negate();
     const prox = Math.max(0, 1 - terrainAltKm / (dom.body.radius * 1.4));
     const subPlanetSunlit = Math.max(0, sunElevAtShip);
@@ -1523,8 +1768,9 @@ class SpaceFlightEngine {
         localSkyOrder: 500
       }
     ];
+    let detailUpgradesThisFrame = 0;
     for (const planet of this.system.planets) {
-      const pv = this.planetVisuals.get(planet.id);
+      let pv = this.planetVisuals.get(planet.id);
       if (!pv) continue;
       const state = getBodyStateAtTime(planet, this.system.planets, this.simTimeS);
       _vC.set(
@@ -1533,6 +1779,10 @@ class SpaceFlightEngine {
         state.position[2] - this.shipPos[2]
       );
       const isDom = !this.orbitingStarMode && planet.id === dom.body.id;
+      if (pv.lowRes && detailUpgradesThisFrame < 1 && (isDom || _vC.length() < planet.radius * PLANET_DETAIL_RANGE)) {
+        detailUpgradesThisFrame++;
+        pv = this.upgradePlanetVisual(planet);
+      }
       const alt = isDom ? terrainAltKm : _vC.length() - planet.radius;
       pv.update(_vC, _vSunDir, this.system.star.colorHex, shipDirOnDom, alt, isDom, this.simTimeS, camPos);
       const dx = _vC.x - camPos.x;
@@ -1657,7 +1907,7 @@ class SpaceFlightEngine {
       targetName = targetBody.name;
       targetDistKm = vecLen(vecSub(tState.position, this.shipPos));
     }
-    const flightPhase = starDominant ? (this.hyperSpeedActive || this.hyperStopping) ? "hyperdrive" : "orbit" : classifyFlightPhase(
+    const flightPhase = starDominant ? (this.hyperSpeedActive || this.hyperStopping) ? "hyperdrive" : this.isLanded ? "landed" : "orbit" : classifyFlightPhase(
       this.isLanded,
       terrainAltKm,
       dom.body,
@@ -1667,6 +1917,12 @@ class SpaceFlightEngine {
     );
     const dominantBodyCategory = starDominant ? "star" : dom.body.category;
     this.callbacks.onTelemetry({
+      eva: this.eva && {
+        speed: this.eva.speed, height: this.eva.height,
+        distanceM: this.eva.frame.distanceKm * 1000,
+        canBoard: this.eva.frame.distanceKm <= EVA_BOARD_RANGE_KM,
+        mouseLocked: document.pointerLockElement === this.renderer.domElement
+      },
       altitudeKm: Math.max(0, effDistKm - effRad),
       terrainAltitudeM: starDominant ? Math.max(0, (effDistKm - effRad) * 1e3) : Math.max(0, terrainAltKm * 1e3),
       speedMs: vecLen(effVel) * 1e3,
@@ -1684,7 +1940,7 @@ class SpaceFlightEngine {
       dominantBodyName: starDominant ? this.system.star.name : dom.body.name,
       dominantBodyCategory,
       dominantBodyBiome: dom.body.biome,
-      dominantBodyLandable: starDominant ? false : dom.body.landable,
+      dominantBodyLandable: starDominant ? true : dom.body.landable,
       targetBodyId: targetId,
       targetBodyName: targetName,
       targetDistanceKm: targetDistKm,
@@ -1752,7 +2008,9 @@ class SpaceFlightEngine {
     const dom = this.renderer.domElement;
     dom.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("pointermove", this.onPointerMove);
+    window.removeEventListener("mousemove", this.onLockedMouseMove);
     window.removeEventListener("pointerup", this.onPointerUp);
+    window.removeEventListener("pointercancel", this.onPointerUp);
     dom.removeEventListener("wheel", this.onWheel);
     dom.removeEventListener("webglcontextlost", this.onContextLost);
     this.bloom?.dispose();
@@ -1762,6 +2020,8 @@ class SpaceFlightEngine {
     this.pulsarVisual?.dispose();
     this.neighborStarsVisual?.dispose();
     this.hyperdriveVisual.dispose();
+    this.clearEva();
+    this.evaModel?.dispose();
     this.builtShip.dispose();
     this.backdrop.dispose();
     this.scene.environment?.dispose();

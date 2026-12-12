@@ -57,6 +57,36 @@ function buildNormalFromHeight(heightCanvas, strength) {
   outCtx.putImageData(outImg, 0, 0);
   return outCanvas;
 }
+function createSuitFabric() {
+  const size = 256;
+  const [cloth, ctx] = makeCanvas(size);
+  const [height, hctx] = makeCanvas(size);
+  const color = ctx.createImageData(size, size);
+  const relief = hctx.createImageData(size, size);
+  const random = createPRNG(731);
+  const tau = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const u = tau * x / size;
+      const v = tau * y / size;
+      const weave = Math.cos(32 * u) * Math.cos(32 * v);
+      const folds = Math.sin(6 * v + 2 * Math.sin(3 * u)) + 0.5 * Math.cos(11 * v - 4 * u);
+      const seam = x % 64 < 3 || y % 128 < 3;
+      const stitch = x % 64 === 5 && y % 6 < 4;
+      const tone = 235 + 8 * weave + 7 * folds + random() * 10 - (seam ? 45 : 0);
+      color.data.set([tone, tone, tone + 2, 255], i);
+      relief.data[i] = 125 + 10 * weave + 36 * folds + (stitch ? 40 : seam ? -46 : 0);
+      relief.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(color, 0, 0);
+  hctx.putImageData(relief, 0, 0);
+  return {
+    map: configureTexture(cloth, true, 4),
+    normalMap: configureTexture(buildNormalFromHeight(height, 1.8), false, 4)
+  };
+}
 function computeLinearMeanRGB(canvas) {
   const ctx = canvas.getContext("2d");
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -64,10 +94,14 @@ function computeLinearMeanRGB(canvas) {
   let sg = 0;
   let sb = 0;
   const count = canvas.width * canvas.height;
+  const linear = Array.from({ length: 256 }, (_, i) => {
+    const x = i / 255;
+    return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  });
   for (let i = 0; i < data.length; i += 4) {
-    sr += Math.pow(Math.max(1e-4, data[i] / 255), 2.2);
-    sg += Math.pow(Math.max(1e-4, data[i + 1] / 255), 2.2);
-    sb += Math.pow(Math.max(1e-4, data[i + 2] / 255), 2.2);
+    sr += linear[data[i]];
+    sg += linear[data[i + 1]];
+    sb += linear[data[i + 2]];
   }
   return [
     Math.max(0.01, sr / count),
@@ -100,6 +134,53 @@ function makeTileNoise2D(period, seed) {
     return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
   };
 }
+// Tileable Worley / Voronoi noise. Returns a reused object { f1, f2, id }:
+// f1 = distance to nearest feature point, f2 = second nearest (f2 - f1 gives cell borders),
+// id = random per-cell value in [0,1) for tonal variation between plates / clods.
+function makeTileWorley2D(period, seed) {
+  const rng = createPRNG(seed);
+  const px = new Float32Array(period * period);
+  const py = new Float32Array(period * period);
+  const pid = new Float32Array(period * period);
+  for (let i = 0; i < period * period; i++) {
+    px[i] = rng();
+    py[i] = rng();
+    pid[i] = rng();
+  }
+  const out = { f1: 0, f2: 0, id: 0 };
+  return (u, v) => {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    let f1 = 1e9;
+    let f2 = 1e9;
+    let id = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cx = ix + dx;
+        const cy = iy + dy;
+        const wx = ((cx % period) + period) % period;
+        const wy = ((cy % period) + period) % period;
+        const idx = wy * period + wx;
+        const ex = cx + px[idx] - x;
+        const ey = cy + py[idx] - y;
+        const d = Math.sqrt(ex * ex + ey * ey);
+        if (d < f1) {
+          f2 = f1;
+          f1 = d;
+          id = pid[idx];
+        } else if (d < f2) {
+          f2 = d;
+        }
+      }
+    }
+    out.f1 = f1;
+    out.f2 = f2;
+    out.id = id;
+    return out;
+  };
+}
 function fbmTile2D(u, v, layers) {
   let sum = 0;
   let amp = 0.5;
@@ -121,10 +202,11 @@ function createSpaceEnvironmentMap(renderer) {
   canvas.height = h;
   const grad = ctx.createLinearGradient(0, 0, 0, h);
   grad.addColorStop(0, "#070b14");
-  grad.addColorStop(0.35, "#132238");
-  grad.addColorStop(0.49, "#39557a");
-  grad.addColorStop(0.52, "#222b38");
-  grad.addColorStop(0.72, "#10141b");
+  grad.addColorStop(0.35, "#263445");
+  grad.addColorStop(0.46, "#7591ad");
+  grad.addColorStop(0.49, "#c0d1df");
+  grad.addColorStop(0.52, "#495969");
+  grad.addColorStop(0.72, "#222832");
   grad.addColorStop(1, "#090b10");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
@@ -290,23 +372,28 @@ function createProceduralTextureLibrary(renderer) {
   const [solarCanvas, sc] = makeCanvas(512);
   sc.fillStyle = "#071226";
   sc.fillRect(0, 0, 512, 512);
-  const cols = 8;
-  const rows = 16;
+  const cols = 24;
+  const rows = 8;
   const cw = 512 / cols;
   const ch = 512 / rows;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const shade = 16 + Math.floor(rng() * 16);
-      sc.fillStyle = `rgb(${8 + Math.floor(shade * 0.35)},${24 + shade},${58 + shade * 2})`;
-      sc.fillRect(c * cw + 2, r * ch + 2, cw - 4, ch - 4);
-      sc.fillStyle = "rgba(175, 200, 232, 0.32)";
-      sc.fillRect(c * cw + cw * 0.33, r * ch + 2, 1, ch - 4);
-      sc.fillRect(c * cw + cw * 0.66, r * ch + 2, 1, ch - 4);
+      sc.fillStyle = `rgb(${17 + shade},${31 + shade},${60 + shade * 1.25})`;
+      sc.fillRect(c * cw + 1, r * ch + 2, cw - 2, ch - 4);
+      sc.fillStyle = "rgba(195, 211, 230, 0.65)";
+      sc.fillRect(c * cw, r * ch, 1.35, ch);
+      sc.fillRect(c * cw, r * ch, cw, 3);
     }
   }
-  sc.strokeStyle = "#7e8fa6";
-  sc.lineWidth = 3;
-  sc.strokeRect(1.5, 1.5, 509, 509);
+  sc.fillStyle = "#c8c5b8";
+  for (let x = 128; x < 512; x += 128) sc.fillRect(x - 2, 0, 4, 512);
+  sc.fillRect(0, 252, 512, 8);
+  sc.strokeStyle = "#bebfbd";
+  sc.lineWidth = 5;
+  sc.strokeRect(2.5, 2.5, 507, 507);
+  sc.fillRect(0, 0, 512, 12);
+  sc.fillRect(0, 500, 512, 12);
   const TSIZE = 512;
   const [grassAlbCanvas, ga] = makeCanvas(TSIZE);
   const [grassHgtCanvas, gh] = makeCanvas(TSIZE);
@@ -315,6 +402,7 @@ function createProceduralTextureLibrary(renderer) {
     const n2 = makeTileNoise2D(16, 2102);
     const n3 = makeTileNoise2D(32, 2103);
     const n4 = makeTileNoise2D(64, 2104);
+    const n5g = makeTileNoise2D(160, 2105);
     const imgA = ga.createImageData(TSIZE, TSIZE);
     const imgH = gh.createImageData(TSIZE, TSIZE);
     const dA = imgA.data;
@@ -324,7 +412,7 @@ function createProceduralTextureLibrary(renderer) {
       for (let x = 0; x < TSIZE; x++) {
         const u = x / TSIZE;
         const macro = fbmTile2D(u, v, [n1, n2, n3]);
-        const micro = n4(u, v);
+        const micro = n4(u, v) * 0.6 + n5g(u, v) * 0.4;
         const tussock = Math.max(0, Math.min(1, (macro - 0.3) * 2.4));
         const hollow = Math.max(0, Math.min(1, (0.48 - macro) * 2.8));
         const r = 34 + tussock * 96 - hollow * 24 + (micro - 0.5) * 44;
@@ -386,6 +474,9 @@ function createProceduralTextureLibrary(renderer) {
     const n3 = makeTileNoise2D(24, 4103);
     const n4 = makeTileNoise2D(48, 4104);
     const n5 = makeTileNoise2D(96, 4105);
+    const n6 = makeTileNoise2D(192, 4106);
+    const plates = makeTileWorley2D(9, 4107);
+    const pits = makeTileWorley2D(31, 4108);
     const imgA = ra.createImageData(TSIZE, TSIZE);
     const imgH = rh.createImageData(TSIZE, TSIZE);
     const imgR = rr.createImageData(TSIZE, TSIZE);
@@ -403,10 +494,19 @@ function createProceduralTextureLibrary(renderer) {
         const ridge1 = Math.max(0, 1 - Math.sqrt(r1v * r1v + 0.025));
         const ridge2 = Math.max(0, 1 - Math.sqrt(r2v * r2v + 0.025));
         const crack = Math.pow(ridge1 * 0.65 + ridge2 * 0.35, 2.2);
-        const grain = n5(u, v);
-        const height = Math.max(0, Math.min(1, base * 0.54 + crack * 0.38 + grain * 0.08));
+        const grain = n5(u, v) * 0.6 + n6(u, v) * 0.4;
+        // Voronoi plates: fractured rock with dark seams between blocks and per-plate tone shifts
+        const pl = plates(u, v);
+        const seam = Math.max(0, Math.min(1, (pl.f2 - pl.f1) / 0.09));
+        const seamSoft = seam * seam * (3 - 2 * seam);
+        // Pitting: small dark vesicles scattered over the surface
+        const pt = pits(u, v);
+        const pit = Math.max(0, Math.min(1, pt.f1 / 0.16));
+        const height = Math.max(0, Math.min(1,
+          base * 0.42 + crack * 0.26 + grain * 0.15 + seamSoft * 0.12 - (1 - seamSoft) * 0.10 - (1 - pit) * 0.05 + 0.02));
         const crevice = crack < 0.22 ? 0.55 + crack * 2 : 1;
-        const lum = (92 + height * 92 + (grain - 0.5) * 24) * crevice;
+        const plateTone = (pl.id - 0.5) * 30;
+        const lum = (88 + height * 100 + (grain - 0.5) * 38 + plateTone) * crevice * (0.6 + 0.4 * seamSoft) * (0.74 + 0.26 * pit);
         const idx = (y * TSIZE + x) * 4;
         dA[idx] = Math.max(0, Math.min(255, Math.round(lum * 1.02)));
         dA[idx + 1] = Math.max(0, Math.min(255, Math.round(lum * 0.99)));
@@ -417,7 +517,7 @@ function createProceduralTextureLibrary(renderer) {
         dH[idx + 1] = hv;
         dH[idx + 2] = hv;
         dH[idx + 3] = 255;
-        const rv = Math.max(120, Math.min(250, Math.round((0.72 + (1 - height) * 0.25) * 255)));
+        const rv = Math.max(120, Math.min(250, Math.round((0.66 + (1 - height) * 0.28 + (1 - pit) * 0.06) * 255)));
         dR[idx] = rv;
         dR[idx + 1] = rv;
         dR[idx + 2] = rv;
@@ -436,6 +536,8 @@ function createProceduralTextureLibrary(renderer) {
     const n2 = makeTileNoise2D(20, 5102);
     const n3 = makeTileNoise2D(48, 5103);
     const n4 = makeTileNoise2D(96, 5104);
+    const n5 = makeTileNoise2D(192, 5105);
+    const clods = makeTileWorley2D(22, 5106);
     const imgA = sa.createImageData(TSIZE, TSIZE);
     const imgH = sh.createImageData(TSIZE, TSIZE);
     const dA = imgA.data;
@@ -445,9 +547,12 @@ function createProceduralTextureLibrary(renderer) {
       for (let x = 0; x < TSIZE; x++) {
         const u = x / TSIZE;
         const base = fbmTile2D(u, v, [n1, n2, n3]);
-        const fine = n4(u, v);
-        const h = base * 0.70 + fine * 0.30;
-        const lum = 108 + h * 84 + (fine - 0.5) * 28;
+        const fine = n4(u, v) * 0.65 + n5(u, v) * 0.35;
+        const cl = clods(u, v);
+        const clodEdge = Math.max(0, Math.min(1, (cl.f2 - cl.f1) / 0.12));
+        const clodSoft = clodEdge * clodEdge * (3 - 2 * clodEdge);
+        const h = Math.max(0, Math.min(1, base * 0.56 + fine * 0.24 + clodSoft * 0.20));
+        const lum = 106 + h * 88 + (fine - 0.5) * 34 + (cl.id - 0.5) * 22 - (1 - clodSoft) * 16;
         const idx = (y * TSIZE + x) * 4;
         dA[idx] = Math.max(0, Math.min(255, Math.round(lum * 1.08)));
         dA[idx + 1] = Math.max(0, Math.min(255, Math.round(lum * 0.96)));
@@ -547,7 +652,7 @@ function createProceduralTextureLibrary(renderer) {
       pc.moveTo(x0, y0);
       pc.lineTo(x1, y1);
       pc.stroke();
-      const steps = Math.max(14, Math.floor(length * 0.55));
+      const steps = Math.max(14, Math.floor(length * 0.26));
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const px = x0 + (x1 - x0) * t;
@@ -556,7 +661,7 @@ function createProceduralTextureLibrary(renderer) {
         for (const side of [-1, 1]) {
           for (let k = 0; k < 3; k++) {
             const nAng = angle + side * (0.42 + prng() * 0.78) + (prng() - 0.5) * 0.28;
-            const nLen = (24 + prng() * 34) * (0.55 + fanWidth * 0.65);
+            const nLen = (8 + prng() * 18) * (0.55 + fanWidth * 0.65);
             const nx = px + Math.cos(nAng) * nLen;
             const ny = py + Math.sin(nAng) * nLen;
             const bright = 0.42 + t * 0.34 + prng() * 0.24;
@@ -564,7 +669,7 @@ function createProceduralTextureLibrary(renderer) {
             const cg = Math.min(255, Math.round(74 * bright + 28));
             const cb = Math.min(255, Math.round(38 * bright + 16));
             pc.strokeStyle = `rgb(${cr},${cg},${cb})`;
-            pc.lineWidth = 2.4 + prng() * 1.8;
+            pc.lineWidth = 1.4 + prng() * 1.6;
             pc.beginPath();
             pc.moveTo(px, py);
             pc.lineTo(nx, ny);
@@ -573,13 +678,13 @@ function createProceduralTextureLibrary(renderer) {
         }
       }
       if (depth === 0) {
-        for (let b = 0; b < 11; b++) {
-          const bt = 0.08 + b / 10 * 0.8;
+        for (let b = 0; b < 9; b++) {
+          const bt = 0.08 + b / 8 * 0.8;
           const bx = x0 + (x1 - x0) * bt;
           const by = y0 + (y1 - y0) * bt;
-          const sideLen = length * (0.62 - bt * 0.4);
-          drawNeedleSprig(bx, by, angle - 0.68 - prng() * 0.18, sideLen, 1);
-          drawNeedleSprig(bx, by, angle + 0.68 + prng() * 0.18, sideLen, 1);
+          const sideLen = length * (0.54 - bt * 0.46);
+          drawNeedleSprig(bx, by, angle - 1.1 - prng() * 0.42, sideLen, 1);
+          drawNeedleSprig(bx, by, angle + 1.1 + prng() * 0.42, sideLen, 1);
         }
       }
     };
@@ -680,26 +785,16 @@ function createProceduralTextureLibrary(renderer) {
   {
     const pbrng = createPRNG(6411);
     pbc.fillStyle = "#261a10";
-    pbc.fillRect(122, 214, 12, 40);
-    const tiers = [
-      { y: 218, w: 84, h: 42 },
-      { y: 182, w: 72, h: 40 },
-      { y: 146, w: 58, h: 38 },
-      { y: 112, w: 45, h: 34 },
-      { y: 78, w: 32, h: 30 },
-      { y: 48, w: 20, h: 24 }
-    ];
-    for (const tier of tiers) {
-      for (let k = 0; k < 42; k++) {
-        const ang = (k / 41 - 0.5) * 2;
-        const px = 128 + ang * tier.w * (0.42 + pbrng() * 0.58);
-        const py = tier.y - (1 - Math.abs(ang)) * tier.h * 0.62 + (pbrng() - 0.5) * 16;
-        const r = 10 + pbrng() * 13;
-        const light = 0.36 + (1 - tier.y / 240) * 0.28 + (1 - Math.abs(ang)) * 0.14 + (pbrng() - 0.5) * 0.18;
-        pbc.fillStyle = `rgb(${Math.min(255, Math.round(36 * light + 12))},${Math.min(255, Math.round(64 * light + 20))},${Math.min(255, Math.round(28 * light + 10))})`;
-        pbc.beginPath();
-        pbc.arc(px, py, r, 0, Math.PI * 2);
-        pbc.fill();
+    pbc.fillRect(123, 28, 10, 228);
+    for (let k = 0; k < 34; k++) {
+      const t = k / 34;
+      const length = (112 - 86 * t) * (0.62 + pbrng() * 0.48);
+      for (const side of [-1, 1]) {
+        pbc.save();
+        pbc.translate(128, 194 - 170 * t);
+        pbc.rotate(side * (1.93 - 0.92 * t + (pbrng() - 0.5) * 0.48));
+        pbc.drawImage(pineCanvas, -length * 0.29, -length, length * 0.58, length);
+        pbc.restore();
       }
     }
   }
@@ -864,177 +959,8 @@ function createProceduralTextureLibrary(renderer) {
     }
   };
 }
-function createDeepSpaceBackdrop(seed) {
-  const group = new THREE.Group();
-  const rng = createPRNG(seed + 4201);
-  const starCount = 4500;
-  const positions = new Float32Array(starCount * 3);
-  const colors = new Float32Array(starCount * 3);
-  const sizes = new Float32Array(starCount);
-  const spectralColors = [
-    [0.74, 0.85, 1],
-    [0.92, 0.95, 1],
-    [1, 0.96, 0.88],
-    [1, 0.84, 0.66],
-    [1, 0.72, 0.56]
-  ];
-  for (let i = 0; i < starCount; i++) {
-    const inBand = rng() < 0.42;
-    const theta = rng() * Math.PI * 2;
-    const phi = inBand ? Math.PI * 0.5 + (rng() - 0.5) * 0.48 + (rng() - 0.5) * 0.22 : Math.acos(2 * rng() - 1);
-    const x = Math.sin(phi) * Math.cos(theta);
-    let y = Math.cos(phi);
-    let z = Math.sin(phi) * Math.sin(theta);
-    const tilt = 0.49;
-    const ny = y * Math.cos(tilt) - z * Math.sin(tilt);
-    const nz = y * Math.sin(tilt) + z * Math.cos(tilt);
-    y = ny;
-    z = nz;
-    positions[i * 3] = x * 36e5;
-    positions[i * 3 + 1] = y * 36e5;
-    positions[i * 3 + 2] = z * 36e5;
-    const palette = spectralColors[Math.floor(rng() * spectralColors.length)];
-    const brightness = Math.pow(rng(), 2.4) * 0.88 + 0.14;
-    colors[i * 3] = palette[0] * brightness;
-    colors[i * 3 + 1] = palette[1] * brightness;
-    colors[i * 3 + 2] = palette[2] * brightness;
-    sizes[i] = 1 + Math.pow(rng(), 4) * 2.6;
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  starGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  starGeo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
-  const starMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uStarVisibility: { value: 1 }
-    },
-    vertexShader: `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute float aSize;
-      varying vec3 vColor;
-      void main() {
-        vColor = color;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * mvPos;
-        gl_PointSize = aSize;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: `
-      #include <common>
-      #include <logdepthbuf_pars_fragment>
-      uniform float uStarVisibility;
-      varying vec3 vColor;
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (uStarVisibility < 0.01) discard;
-        vec2 c = gl_PointCoord - 0.5;
-        float d = length(c) * 2.0;
-        float alpha = smoothstep(1.0, 0.15, d) * uStarVisibility;
-        gl_FragColor = vec4(vColor, alpha);
-      }
-    `,
-    vertexColors: true,
-    transparent: true,
-    depthWrite: false,
-    depthTest: true,
-    blending: THREE.AdditiveBlending
-  });
-  const stars = new THREE.Points(starGeo, starMat);
-  stars.frustumCulled = false;
-  stars.renderOrder = -100;
-  group.add(stars);
-  const skyGeo = new THREE.SphereGeometry(42e5, 32, 24);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      uSeed: { value: seed % 1e3 * 0.01 },
-      uStarVisibility: { value: 1 }
-    },
-    vertexShader: `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: `
-      #include <common>
-      #include <logdepthbuf_pars_fragment>
-      varying vec3 vDir;
-      uniform float uSeed;
-      uniform float uStarVisibility;
-
-      float hash(vec3 p) {
-        p = fract(p * 0.3183099 + 0.1);
-        p *= 17.0;
-        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-      }
-
-      float noise(vec3 x) {
-        vec3 i = floor(x);
-        vec3 f = fract(x);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
-              mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-          mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
-              mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-      }
-
-      float fbm(vec3 p) {
-        float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) {
-          v += a * noise(p);
-          p *= 2.07;
-          a *= 0.5;
-        }
-        return v;
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec3 d = normalize(vDir);
-        float tilt = -0.49;
-        vec3 gd = vec3(d.x, d.y * cos(tilt) - d.z * sin(tilt), d.y * sin(tilt) + d.z * cos(tilt));
-        float band = exp(-abs(gd.y) * 5.2);
-        float n1 = fbm(gd * 3.2 + uSeed);
-        float dust = smoothstep(0.36, 0.72, fbm(gd * 7.5 - uSeed * 2.0));
-        vec3 coreColor = vec3(0.075, 0.095, 0.135) * band * n1 * (1.0 - dust * 0.65);
-        vec3 warmCore = vec3(0.10, 0.085, 0.065) * pow(band, 2.2) * smoothstep(0.3, 0.85, n1) * max(0.0, gd.x * 0.5 + 0.5);
-        vec3 bg = vec3(0.003, 0.005, 0.009) + (coreColor + warmCore) * uStarVisibility;
-        gl_FragColor = vec4(bg, 1.0);
-      }
-    `
-  });
-  const skySphere = new THREE.Mesh(skyGeo, skyMat);
-  skySphere.frustumCulled = false;
-  skySphere.renderOrder = -110;
-  group.add(skySphere);
-  return {
-    group,
-    setDaytimeSkyVisibility: (vis) => {
-      const clamped = Math.max(0, Math.min(1, vis));
-      starMat.uniforms.uStarVisibility.value = clamped;
-      skyMat.uniforms.uStarVisibility.value = clamped;
-      stars.visible = clamped > 0.01;
-    },
-    dispose: () => {
-      starGeo.dispose();
-      starMat.dispose();
-      skyGeo.dispose();
-      skyMat.dispose();
-    }
-  };
-}
 export {
-  createDeepSpaceBackdrop,
   createProceduralTextureLibrary,
+  createSuitFabric,
   createSpaceEnvironmentMap
 };

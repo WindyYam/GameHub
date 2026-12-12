@@ -8,7 +8,7 @@ function computeTerrainLodMorph(altitudeKm, planetRadiusKm) {
   const alt = Math.max(0, altitudeKm);
   const mesoOuterAlt = Math.min(185, Math.max(36, R * 0.92));
   const mesoFullAlt = Math.min(48, mesoOuterAlt * 0.34);
-  const microOuterAlt = Math.min(34, Math.max(10, R * 0.42));
+  const microOuterAlt = Math.min(mesoFullAlt, 34, Math.max(10, R * 0.42));
   const microFullAlt = Math.min(8.5, microOuterAlt * 0.28);
   const mesoActive = alt < mesoOuterAlt;
   const microActive = alt < microOuterAlt;
@@ -17,10 +17,10 @@ function computeTerrainLodMorph(altitudeKm, planetRadiusKm) {
   const treeFade = 1 - smoothstep(2.6, 7.5, alt);
   const rockFade = 1 - smoothstep(2.2, 6.5, alt);
   const shadowFade = 1 - smoothstep(1, 3.2, alt);
-  const grassFade = 1 - smoothstep(0.85, 2.8, alt);
+  const grassFade = 1 - smoothstep(0.06, 0.18, alt);
   const farTreeFade = 1 - smoothstep(5.5, 14, alt);
   const farRockFade = 1 - smoothstep(4, 10.5, alt);
-  const farGrassFade = 1 - smoothstep(1.8, 5.2, alt);
+  const farGrassFade = 1 - smoothstep(0.08, 0.22, alt);
   return {
     mesoActive,
     microActive,

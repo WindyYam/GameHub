@@ -169,15 +169,34 @@ test("computeTerrainLodMorph and computePatchEdgeMorph produce smooth zero-pop t
   assert.equal(computePatchEdgeMorph(-0.5, 0.49), 0);
   const midEdge = computePatchEdgeMorph(0.38, 0.1);
   assert.ok(midEdge > 0.1 && midEdge < 0.9, `transition apron must smoothly interpolate, got ${midEdge}`);
-  const sys = generateSolarSystem(getHomeStarNode());
-  const home = sys.planets.find((p) => p.biome === "terrestrial");
-  const dir = [0.57735, 0.57735, 0.57735];
-  const globalSample = samplePlanetTerrain(dir, home.terrain, 4, 0, 0);
-  const patchBorderSample = samplePlanetTerrain(dir, home.terrain, 6, 0, 0);
-  assert.ok(
-    Math.abs(globalSample.elevationKm - patchBorderSample.elevationKm) < 1e-4,
-    "patch border with mesoWeight=0 must match global sphere height continuously"
-  );
+  for (const radius of [20, 64, 100, 1600]) {
+    for (let alt = 0; alt < 36; alt += 0.25) {
+      const lod = computeTerrainLodMorph(alt, radius);
+      if (lod.microActive) assert.equal(lod.mesoWeight, 1, "child must morph from a resolved parent");
+    }
+  }
+});
+test("rotating terrain preserves the same regional relief and coast from orbit to touchdown", () => {
+  const home = generateSolarSystem(getHomeStarNode()).planets.find((p) => p.biome === "terrestrial");
+  let land = 0;
+  let sea = 0;
+  for (let i = 0; i < 96; i++) {
+    const y = (i + 0.5) / 48 - 1;
+    const r = Math.sqrt(1 - y * y);
+    const dir = [r * Math.cos(i * 2.4), y, r * Math.sin(i * 2.4)];
+    const orbit = samplePlanetTerrain(dir, home.terrain, 5);
+    const world = rotateBodyLocalToWorld(home, 150, dir);
+    const local = worldToBodyLocal(home, 150, world);
+    const ground = samplePlanetTerrain(local, home.terrain, 7);
+    assert.ok(Math.abs(ground.regionalHeight - orbit.rawNormalized) < 1e-9);
+    assert.ok(Math.abs(ground.elevationKm - orbit.elevationKm) < 0.004, "fine displacement must stay under 4 m");
+    if (Math.abs(orbit.rawNormalized - home.terrain.oceanLevel) > 0.00013) {
+      assert.equal(orbit.isOcean, ground.isOcean);
+    }
+    if (orbit.isOcean) sea++;
+    else land++;
+  }
+  assert.ok(land > 0 && sea > 0);
 });
 test("computeAtmosphereOpticalProfile shifts sky gradient tint, horizon height, and star visibility by thickness", () => {
   const thin = computeAtmosphereOpticalProfile(true, 0.22, 28, 420, [0.84, 0.48, 0.3], [1, 0.68, 0.38]);

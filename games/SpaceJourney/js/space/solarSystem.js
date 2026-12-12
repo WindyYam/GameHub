@@ -373,7 +373,7 @@ function makeBiomeConfig(biome, rng, radius, seed) {
       };
     case "ringed_ice_giant":
       return {
-        landable: false,
+        landable: true,
         atmosphere: {
           enabled: true,
           height: radius * 0.14,
@@ -397,13 +397,15 @@ function makeBiomeConfig(biome, rng, radius, seed) {
           peakColor: [0.78, 0.93, 1],
           craterDensity: 0,
           ridgeSharpness: 0.1,
-          roughnessBase: 0.55
+          roughnessBase: 0.55,
+          // Solid icy-rock core beneath the methane cloud deck
+          coreColor: [0.4, 0.5, 0.6]
         }
       };
     case "gas_giant":
     default:
       return {
-        landable: false,
+        landable: true,
         atmosphere: {
           enabled: true,
           height: radius * 0.13,
@@ -427,7 +429,9 @@ function makeBiomeConfig(biome, rng, radius, seed) {
           peakColor: [0.89, 0.82, 0.7],
           craterDensity: 0,
           ridgeSharpness: 0.1,
-          roughnessBase: 0.65
+          roughnessBase: 0.65,
+          // Solid rocky-metallic core beneath the ammonia cloud deck
+          coreColor: [0.36, 0.3, 0.24]
         }
       };
   }

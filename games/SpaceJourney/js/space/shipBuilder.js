@@ -1,12 +1,53 @@
 import * as THREE from "three";
 import { FINISH_PALETTES, computeShipSpecs } from "./orbitalMechanics.js";
 import { createEnginePlumeMaterial, createEntryPlasmaMaterial } from "./shaders.js";
+
+// ExtrudeGeometry emits UVs in model units; match the panel pitch to the box-mapped parts.
+function scalePanelUVs(geometry) {
+  const uv = geometry.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 7, uv.getY(i) / 7);
+}
+
+function buildBellGeometry() {
+  // Radius, axial position and finish, from the mounting flange around the lip to the liner.
+  const profile = [
+    [0.46, 0, 0x535960], [0.46, 0.52, 0x66686a], [0.36, 0.57, 0x262931],
+    [0.54, 0.93, 0x674735], [0.63, 1.13, 0x968779], [0.66, 1.14, 0xb2a997],
+    [0.68, 1.22, 0x473c34], [0.65, 1.23, 0x352f30], [0.76, 1.56, 0x897c73],
+    [0.79, 1.58, 0xc5bcb1], [0.81, 1.64, 0x504036], [0.78, 1.65, 0x484043],
+    [0.86, 2.08, 0x776b66], [0.88, 2.09, 0xc7beb4], [0.88, 2.15, 0xada7a0],
+    [0.82, 2.15, 0x524943], [0.80, 2.10, 0x1d1d20], [0.69, 1.58, 0x574538],
+    [0.56, 1.16, 0x43352b], [0.54, 1.14, 0x907864], [0.52, 1.09, 0x252123],
+    [0.32, 0.54, 0x0c0b0b]
+  ];
+  const geometry = new THREE.LatheGeometry(profile.map(([r, z]) => new THREE.Vector2(r, z)), 32);
+  const colors = new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3), 3);
+  const palette = profile.map(([, , color]) => new THREE.Color(color));
+  for (let i = 0; i < colors.count; i++) {
+    const color = palette[i % profile.length];
+    colors.setXYZ(i, color.r, color.g, color.b);
+  }
+  geometry.setAttribute("color", colors);
+  return geometry.rotateX(Math.PI / 2);
+}
+
 function buildCustomShip(config, textures) {
   const root = new THREE.Group();
   const shipScaleKm = 1e-3;
   root.scale.setScalar(shipScaleKm);
   const finish = FINISH_PALETTES[config.finish];
   const specs = computeShipSpecs(config);
+  const solar = config.utility === "solar_wings";
+  const panelY = config.wings === "swept" ? 1.18 : 0.28;
+  const fittings = [];
+  const steel = 0x929799;
+  const graphite = 0x292e35;
+  const aluminum = 0xcac6bb;
+  function fitting(color, x, y, z, width, height, depth, tilt = 0) {
+    const matrix = new THREE.Matrix4().makeRotationZ(tilt);
+    matrix.scale(new THREE.Vector3(width, height, depth)).setPosition(x, y, z);
+    fittings.push({ matrix, color });
+  }
   const primaryColor = new THREE.Color(finish.primaryHex);
   if (primaryColor.r > 0.75 && primaryColor.g > 0.75 && primaryColor.b > 0.75) {
     primaryColor.multiplyScalar(0.84);
@@ -50,15 +91,17 @@ function buildCustomShip(config, textures) {
     roughness: 0.88,
     envMapIntensity: 0.3
   });
-  const titaniumNozzleMat = new THREE.MeshPhysicalMaterial({
-    color: 3488840,
-    metalness: 0.88,
-    roughness: 0.32,
-    anisotropy: 0.75,
-    clearcoat: 0.18,
-    clearcoatRoughness: 0.35,
-    envMapIntensity: 0.95
+  const titaniumMat = new THREE.MeshStandardMaterial({
+    color: steel,
+    metalness: 0.72,
+    roughness: 0.31,
+    envMapIntensity: 1.3
   });
+  const bellMat = titaniumMat.clone();
+  bellMat.color.setHex(0xffffff);
+  bellMat.vertexColors = true;
+  bellMat.metalness = 0.58;
+  bellMat.envMapIntensity = 1.85;
   const goldFoilMat = new THREE.MeshPhysicalMaterial({
     color: 13933618,
     metalness: 0.92,
@@ -82,10 +125,13 @@ function buildCustomShip(config, textures) {
   const solarMat = new THREE.MeshPhysicalMaterial({
     color: 16777215,
     map: textures.solarCellMap,
-    metalness: 0.48,
-    roughness: 0.16,
-    clearcoat: 0.85,
-    envMapIntensity: 0.95
+    metalness: 0.24,
+    roughness: 0.36,
+    clearcoat: 0.42,
+    emissive: 0x151b25,
+    emissiveMap: textures.solarCellMap,
+    emissiveIntensity: 1.8,
+    envMapIntensity: 1.25
   });
   const radiatorMat = new THREE.MeshStandardMaterial({
     color: 3483172,
@@ -110,6 +156,7 @@ function buildCustomShip(config, textures) {
       bevelSegments: 3
     });
     fuselageGeo.translate(0, 0, -5.25);
+    scalePanelUVs(fuselageGeo);
     const fuselage = new THREE.Mesh(fuselageGeo, primaryMat);
     fuselage.castShadow = true;
     fuselage.receiveShadow = true;
@@ -121,7 +168,7 @@ function buildCustomShip(config, textures) {
       new THREE.Vector2(1.58, 1.2),
       new THREE.Vector2(1.85, 0)
     ];
-    const noseGeo = new THREE.LatheGeometry(nosePts, 20);
+    const noseGeo = new THREE.LatheGeometry(nosePts.reverse(), 24);
     noseGeo.rotateX(-Math.PI / 2);
     noseGeo.scale(1.12, 0.72, 1);
     const nose = new THREE.Mesh(noseGeo, primaryMat);
@@ -135,10 +182,42 @@ function buildCustomShip(config, textures) {
     const spine = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 7.6), secondaryMat);
     spine.position.set(0, 1.52, 0.8);
     root.add(spine);
-    const dockingRing = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.12, 12, 24), titaniumNozzleMat);
+    const dockingRing = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.095, 8, 32), titaniumMat);
     dockingRing.rotation.x = Math.PI / 2;
     dockingRing.position.set(0, 1.82, 0.4);
     root.add(dockingRing);
+    const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.59, 0.78, 0.32, 24), secondaryMat);
+    hatch.position.set(0, 1.68, 0.4);
+    root.add(hatch);
+    fitting(graphite, 0, 0, 5.81, 3.32, 2.14, 0.12);
+    fitting(steel, 0, 1.79, 3.64, 1.08, 0.095, 1.96);
+    const socketGeo = new THREE.TorusGeometry(0.23, 0.052, 6, 16);
+    for (const side of [-1, 1]) {
+      fitting(steel, side * 1.81, 0, 5.86, 0.14, 2.68, 0.16, side * 0.29);
+      fitting(aluminum, side * 1.52, 1.15, 5.86, 0.38, 0.12, 0.18);
+      fitting(graphite, side * 1.05, 1.47, 0.64, 0.76, 0.12, 8.1);
+      fitting(steel, side * 1.47, 1.52, 0.65, 0.08, 0.15, 8.25);
+      for (let i = 0; i < 4; i++) {
+        fitting(i === 2 ? graphite : steel, side * 1.03, 1.55, i * 1.96 - 2.26, 0.72, 0.08, 1.86);
+        fitting(aluminum, side * 0.64, 1.64, i * 1.96 - 2.26, 0.07, 0.11, 1.82);
+      }
+      for (let i = 0; i < 7; i++) {
+        fitting(steel, side * 1.03, 1.61, 1.0 + 0.22 * i, 0.65, 0.08, 0.08);
+      }
+      for (const z of [2.72, 4.54]) {
+        fitting(graphite, side * 0.45, 1.85, z, 0.10, 0.06, 0.15);
+        fitting(aluminum, side * 0.45, 1.89, z, 0.055, 0.035, 0.065);
+      }
+      fitting(steel, side * 0.85, 1.07, 5.93, 1.54, 0.065, 0.18);
+      fitting(0x9d7348, side * 1.54, 0.33, 5.92, 0.045, 1.28, 0.09);
+      fitting(steel, side * 1.46, 0.33, 5.92, 0.045, 1.28, 0.09);
+      const socket = new THREE.Mesh(socketGeo, titaniumMat);
+      socket.position.set(side * 1.06, 0.64, 5.99);
+      root.add(socket);
+      fitting(0x101217, side * 1.06, 0.64, 5.93, 0.42, 0.42, 0.105);
+      fitting(aluminum, side * 0.36, 1.88, 0.4, 0.065, 0.085, 0.76);
+      fitting(steel, 0, 1.88, 0.4 + side * 0.35, 0.72, 0.085, 0.07);
+    }
   } else if (config.hull === "meridian") {
     const habGeo = new THREE.CylinderGeometry(1.85, 2.05, 8.8, 24);
     habGeo.rotateX(Math.PI / 2);
@@ -203,8 +282,10 @@ function buildCustomShip(config, textures) {
   canopyGroup.add(noseStripe);
   root.add(canopyGroup);
   const wingSpanOffset = config.hull === "atlas" ? 3.8 : config.hull === "meridian" ? 2.3 : 2.05;
+  const panelStart = wingSpanOffset + (config.hull === "meridian" ? 1.28 : 0.55);
   if (config.wings === "delta") {
-    const wingSpan = 5.4;
+    // Solar arrays occupy the outer span; keep the lifting roots and cant the fins inboard.
+    const wingSpan = solar ? 0.78 : 5.4;
     const wingShape = new THREE.Shape();
     wingShape.moveTo(0, -4.4);
     wingShape.lineTo(wingSpan, 1.8);
@@ -219,6 +300,7 @@ function buildCustomShip(config, textures) {
       bevelSegments: 2
     });
     wingGeo.rotateX(Math.PI / 2);
+    scalePanelUVs(wingGeo);
     for (const side of [-1, 1]) {
       const rootX = side * (wingSpanOffset - 0.35);
       const wing = new THREE.Mesh(wingGeo, primaryMat);
@@ -226,11 +308,16 @@ function buildCustomShip(config, textures) {
       wing.position.set(rootX, -0.32, 0.35);
       wing.castShadow = true;
       root.add(wing);
-      const tipX = rootX + side * (wingSpan - 0.08);
+      const tipX = solar ? side * (wingSpanOffset - 0.48) : rootX + side * (wingSpan - 0.08);
       const fin = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.15, 2.35), secondaryMat);
-      fin.position.set(tipX + side * 0.2, 0.62, 3.15);
-      fin.rotation.z = side * -0.22;
+      fin.position.set(tipX + side * 0.2, solar ? 1.32 : 0.62, 3.15);
+      fin.rotation.z = side * (solar ? -0.42 : -0.22);
       root.add(fin);
+      if (solar) {
+        fitting(aluminum, tipX + side * 0.64, 2.31, 3.15, 0.21, 0.07, 2.36, fin.rotation.z);
+        fitting(steel, fin.position.x, 1.32, 4.35, 0.22, 2.15, 0.08, fin.rotation.z);
+        continue;
+      }
       const tipTrim = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.36, 2.2), accentMat);
       tipTrim.position.set(tipX + side * 0.36, 1.38, 3.15);
       tipTrim.rotation.z = side * -0.22;
@@ -252,6 +339,7 @@ function buildCustomShip(config, textures) {
       bevelSegments: 2
     });
     wingGeo.rotateX(Math.PI / 2);
+    scalePanelUVs(wingGeo);
     for (const side of [-1, 1]) {
       const wing = new THREE.Mesh(wingGeo, primaryMat);
       wing.scale.x = side;
@@ -281,22 +369,13 @@ function buildCustomShip(config, textures) {
   }
   const plumeMaterials = [];
   const throatMaterials = [];
-  const nozzlePoints = [
-    new THREE.Vector2(0.34, 0),
-    new THREE.Vector2(0.28, 0.35),
-    new THREE.Vector2(0.62, 1.15),
-    new THREE.Vector2(0.88, 2.15),
-    new THREE.Vector2(0.84, 2.15),
-    new THREE.Vector2(0.56, 1.15)
-  ];
-  const bellGeo = new THREE.LatheGeometry(nozzlePoints, 24);
-  bellGeo.rotateX(Math.PI / 2);
-  const engineAftZ = config.hull === "meridian" ? 6.4 : 5.4;
+  const bellGeo = buildBellGeometry();
+  const engineAftZ = config.hull === "meridian" ? 6.4 : config.hull === "atlas" ? 4.7 : 5.65;
   const nozzleOffsets = config.engine === "methalox" ? [
-    [0, 0.35, engineAftZ],
+    [0, 0.52, engineAftZ],
     [-1.25, -0.45, engineAftZ],
     [1.25, -0.45, engineAftZ]
-  ] : config.engine === "nerva" ? [[0, 0, engineAftZ + 0.5]] : [
+  ] : config.engine === "nerva" ? [[0, 0, engineAftZ]] : [
     [-1.35, 0, engineAftZ],
     [1.35, 0, engineAftZ]
   ];
@@ -306,13 +385,13 @@ function buildCustomShip(config, textures) {
     const nozzleGroup = new THREE.Group();
     nozzleGroup.position.set(nx, ny, nz);
     const scale = config.engine === "nerva" ? 1.45 : config.engine === "vasimr" ? 1.05 : 0.92;
-    const bell = new THREE.Mesh(bellGeo, titaniumNozzleMat);
+    const bell = new THREE.Mesh(bellGeo, bellMat);
     bell.scale.setScalar(scale);
     bell.castShadow = true;
     bell.receiveShadow = true;
     nozzleGroup.add(bell);
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.68 * scale, 0.09, 8, 20), goldFoilMat);
-    collar.position.z = 1 * scale;
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.54 * scale, 0.046, 6, 24), titaniumMat);
+    collar.position.z = 0.94 * scale;
     nozzleGroup.add(collar);
     const throatMat = new THREE.MeshStandardMaterial({
       color: 1053464,
@@ -338,18 +417,22 @@ function buildCustomShip(config, textures) {
   const engineLight = new THREE.PointLight(new THREE.Color(specs.plumeColorOuter), 0, 0.036, 0);
   engineLight.position.set(0, -0.4, engineAftZ + 6.5);
   root.add(engineLight);
-  if (config.utility === "solar_wings") {
+  if (solar) {
+    const panelGeo = new THREE.BoxGeometry(5.35, 0.068, 2.35);
     for (const side of [-1, 1]) {
-      const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 5.2, 8), titaniumNozzleMat);
-      boom.rotation.z = Math.PI / 2;
-      boom.position.set(side * (wingSpanOffset + 2.4), 0.72, 1.4);
-      root.add(boom);
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.08, 2.2), solarMat);
-      panel.position.set(side * (wingSpanOffset + 2.8), 0.72, 1.4);
-      root.add(panel);
+      fitting(graphite, side * (panelStart - 0.2), panelY, 1.52, 0.16, 0.18, 3.72);
+      for (const z of [-0.12, 3.16]) {
+        fitting(steel, side * (panelStart - 0.8), panelY, z, 1.8, 0.14, 0.14);
+        fitting(graphite, side * (panelStart - 0.42), panelY, z, 0.25, 0.3, 0.37);
+        const panel = new THREE.Mesh(panelGeo, solarMat);
+        panel.position.set(side * (panelStart + 2.675), panelY, z);
+        panel.rotation.z = z > 0 ? -side * 0.064 : 0;
+        if (z > 0) panel.position.y -= 0.17;
+        root.add(panel);
+      }
     }
   } else if (config.utility === "deep_dish") {
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.8, 10), titaniumNozzleMat);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.8, 10), titaniumMat);
     mast.position.set(0, 2.15, 2.1);
     root.add(mast);
     const dishPts = [
@@ -378,6 +461,16 @@ function buildCustomShip(config, textures) {
       root.add(dropTank);
     }
   }
+  if (fittings.length) {
+    const hardware = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({
+      map: textures.hullPanelMap, metalness: 0.48, roughness: 0.4, envMapIntensity: 1.25
+    }), fittings.length);
+    fittings.forEach(({ matrix, color }, i) => {
+      hardware.setMatrixAt(i, matrix);
+      hardware.setColorAt(i, new THREE.Color(color));
+    });
+    root.add(hardware);
+  }
   const gearPivots = [];
   const gearPositions = [
     [-2.2, -1.2, -3.4],
@@ -389,7 +482,7 @@ function buildCustomShip(config, textures) {
   for (const [gx, gy, gz] of gearPositions) {
     const pivot = new THREE.Group();
     pivot.position.set(gx, gy, gz);
-    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, legLen, 10), titaniumNozzleMat);
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, legLen, 10), titaniumMat);
     strut.position.y = -legLen * 0.5;
     pivot.add(strut);
     const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, legLen * 0.45, 10), secondaryMat);
@@ -411,10 +504,12 @@ function buildCustomShip(config, textures) {
   }
   const navGeo = new THREE.SphereGeometry(0.14, 8, 8);
   const portLight = new THREE.Mesh(navGeo, new THREE.MeshBasicMaterial({ color: 16726832, toneMapped: false }));
-  portLight.position.set(-(wingSpanOffset + 1.2), 0.2, -1.2);
+  if (solar) portLight.position.set(-panelStart - 0.14, panelY, -1.26);
+  else portLight.position.set(-(wingSpanOffset + 1.2), 0.2, -1.2);
   root.add(portLight);
   const stbdLight = new THREE.Mesh(navGeo, new THREE.MeshBasicMaterial({ color: 3458905, toneMapped: false }));
-  stbdLight.position.set(wingSpanOffset + 1.2, 0.2, -1.2);
+  stbdLight.position.copy(portLight.position);
+  stbdLight.position.x *= -1;
   root.add(stbdLight);
   const rcsCones = [];
   const rcsMat = new THREE.MeshBasicMaterial({
@@ -476,7 +571,7 @@ function buildCustomShip(config, textures) {
   root.add(contactShadow);
   root.traverse((obj) => {
     const m = obj;
-    if (m.isMesh && m !== contactShadow && m !== plasmaMesh && !rcsCones.some((r) => r.mesh === m)) {
+    if (m.isMesh && !m.material.transparent) {
       m.castShadow = true;
       m.receiveShadow = true;
     }
@@ -496,6 +591,7 @@ function buildCustomShip(config, textures) {
     dispose: () => {
       shadowTex.dispose();
       root.traverse((obj) => {
+        if (obj.isInstancedMesh) obj.dispose();
         if (obj.geometry) obj.geometry.dispose();
         const mat = obj.material;
         if (Array.isArray(mat)) mat.forEach((m) => m.dispose());

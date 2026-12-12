@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { terrainHeightGLSL } from "./prng.js";
 import { computeAtmosphereOpticalProfile, computeVolumetricCloudBand } from "./terrainLod.js";
 const GLSL_NOISE_LIB = (
   /* glsl */
@@ -73,43 +74,21 @@ const GLSL_NOISE_LIB = (
     return v;
   }
 
-  float ridged4(vec3 p) {
-    float v = 0.0;
-    float a = 0.52;
-    float weight = 1.0;
-    for (int i = 0; i < 4; i++) {
-      float nv = vnoise(p);
-      float s = max(0.0, 1.0 - sqrt(nv * nv + 0.012));
-      s = s * s * weight;
-      weight = clamp(s * 1.85, 0.0, 1.0);
-      v += s * a;
-      p = OCT_ROT * p * 2.14 + vec3(-9.2, 4.7, 15.3);
-      a *= 0.48;
-    }
-    return v;
+  #ifndef TERRAIN_VERTEX
+  // Recover the tangent gradient from one height evaluation, including at the poles.
+  vec3 surfaceGradient(vec3 dir, float height) {
+    vec3 dx = dFdx(dir);
+    vec3 dy = dFdy(dir);
+    vec3 rx = cross(dy, dir);
+    vec3 ry = cross(dir, dx);
+    float det = dot(dx, rx);
+    return (rx * dFdx(height) + ry * dFdy(height)) * sign(det) / max(abs(det), 1e-12);
   }
+  #endif
 
-  // Fast 3D Worley billow noise (inverted cellular distance = puffy cauliflower cumulus domes!)
-  float worleyBillow(vec3 p) {
-    vec3 id = floor(p);
-    vec3 f = fract(p);
-    float minDist = 1.0;
-    for (int z = -1; z <= 1; z++) {
-      for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-          vec3 nb = vec3(float(x), float(y), float(z));
-          vec3 pt = hash33(id + nb);
-          vec3 diff = nb + pt - f;
-          minDist = min(minDist, dot(diff, diff));
-        }
-      }
-    }
-    return clamp(1.0 - sqrt(minDist), 0.0, 1.0);
-  }
-
-  // Procedural orbital cyclonic cloud density (shared by cloud deck AND planet cloud-shadow projection)
-  float sampleCloudDensity(vec3 dir, float timeS, float seedOffset, float coverage) {
-    float drift = timeS * 0.0014;
+  // Body-local weather shared by the cloud layer and its projected shadows.
+  float sampleCloudDensity(vec3 dir, float timeS, float seedOffset, float coverage, float footprint) {
+    float drift = timeS * 0.000018;
     float cd = cos(drift);
     float sd = sin(drift);
     vec3 p = vec3(dir.x * cd - dir.z * sd, dir.y, dir.x * sd + dir.z * cd);
@@ -119,15 +98,22 @@ const GLSL_NOISE_LIB = (
     float w2 = fbm3(q * 2.25 + vec3(w1 * 1.4, -w1 * 0.9, w1 * 1.1));
     vec3 warped = q + vec3(w2 * 1.05, w1 * 0.44, -w2 * 0.98);
 
-    float macro = fbm5(warped * 1.45) * 0.5 + 0.5;
-    float detail = fbm3(warped * 4.8 + vec3(3.1, -2.4, 1.7)) * 0.5 + 0.5;
-    float cirrus = fbm3(vec3(warped.x * 7.2, warped.y * 11.0, warped.z * 7.2)) * 0.5 + 0.5;
-    float wisps = macro * 0.65 + detail * 0.25 + cirrus * 0.14 - (1.0 - macro) * 0.14;
+    float front = fbm5(warped * 1.85);
+    float scud = fbm3(warped * 14.0 + vec3(3.1, -2.4, 1.7));
+    float wisps = fbm3(warped * vec3(38.0, 118.0, 52.0) + scud * 0.72);
+    float cells = vnoise(p * 510.0 + scud * 1.8) * (1.0 - smoothstep(0.001, 0.004, footprint));
+    float small = vnoise(p * 1450.0 + wisps) * (1.0 - smoothstep(0.0004, 0.0016, footprint));
+    float field = front + scud * 0.51 + wisps * mix(0.31, 0.12, smoothstep(0.002, 0.01, footprint))
+      + cells * 0.20 + small * 0.10;
+    float threshold = mix(0.25, -0.12, clamp(coverage, 0.0, 1.0));
+    return smoothstep(threshold - 0.052, threshold + 0.23, field) * (0.91 + 0.21 * cells + 0.18 * small);
+  }
 
-    float latBand = 0.95 + 0.14 * cos(dir.y * 6.5);
-    float raw = wisps * latBand;
-    float thresh = mix(0.62, 0.34, clamp(coverage, 0.0, 1.0));
-    return smoothstep(thresh - 0.10, thresh + 0.20, raw);
+  float cloudTransmission(vec3 d, vec3 localSun, float layer, float time, float seed, float coverage, float footprint) {
+    float sunHeight = max(0.0, dot(localSun, d));
+    float offset = sqrt(sunHeight * sunHeight + layer * (2.0 + layer)) - sunHeight;
+    vec3 shadowDir = normalize(d + localSun * offset);
+    return 1.0 - min(1.0, sampleCloudDensity(shadowDir, time, seed * 0.25, coverage, footprint)) * 0.56;
   }
 
   // AAA Filmic ACES curve matching Three.js ACESFilmicToneMapping exposure pipeline
@@ -142,6 +128,12 @@ const GLSL_NOISE_LIB = (
 `
 );
 function createPlanetSurfaceMaterial(planet, textures) {
+  const cloudBand = computeVolumetricCloudBand(
+    planet.atmosphere.cloudAltitude,
+    planet.terrain.maxElevation,
+    planet.terrain.hasOcean,
+    planet.terrain.oceanLevel
+  );
   const biomeCode = planet.biome === "terrestrial" ? 0 : planet.biome === "arid_canyon" ? 1 : planet.biome === "cryogenic" ? 2 : planet.biome === "volcanic" ? 3 : planet.biome === "gas_giant" ? 4 : planet.biome === "barren_crater" ? 5 : planet.biome === "ocean_archipelago" ? 6 : planet.biome === "emerald_jungle" ? 7 : planet.biome === "ringed_ice_giant" ? 8 : planet.biome === "dwarf_ice" ? 9 : planet.biome === "comet_nucleus" ? 10 : 11;
   const atmoProfile = computeAtmosphereOpticalProfile(
     planet.atmosphere.enabled,
@@ -156,8 +148,11 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uSunDir: { value: new THREE.Vector3(1, 0, 0) },
       uSunColor: { value: new THREE.Color(16774370) },
       uPlanetCenter: { value: new THREE.Vector3() },
+      uPatchOrigin: { value: new THREE.Vector3() },
+      uPatchWorldOrigin: { value: new THREE.Vector3() },
       uPlanetRadius: { value: planet.radius },
       uAtmoHeight: { value: planet.atmosphere.enabled ? planet.atmosphere.height : 0 },
+      uScaleHeight: { value: planet.atmosphere.scaleHeight },
       uAtmoPressure: { value: planet.atmosphere.enabled ? planet.atmosphere.surfacePressureAtm : 0 },
       uOpticalDepth: { value: atmoProfile.opticalDepth },
       uAerialScale: { value: atmoProfile.aerialHazeScale },
@@ -169,6 +164,8 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uCloudCoverage: { value: planet.atmosphere.enabled ? planet.atmosphere.cloudCoverage : 0 },
       uTime: { value: 0 },
       uSeed: { value: planet.terrain.seed % 1e3 * 0.137 },
+      uTerrainSeed: { value: planet.terrain.seed >>> 0 },
+      uRidgeSharpness: { value: planet.terrain.ridgeSharpness ?? 0.5 },
       uBiome: { value: biomeCode },
       uHasOcean: { value: planet.terrain.hasOcean ? 1 : 0 },
       uOceanLevel: { value: planet.terrain.oceanLevel },
@@ -178,8 +175,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uMidColor: { value: new THREE.Vector3(...planet.terrain.midColor) },
       uHighColor: { value: new THREE.Vector3(...planet.terrain.highColor) },
       uPeakColor: { value: new THREE.Vector3(...planet.terrain.peakColor) },
-      uCraterDensity: { value: planet.terrain.craterDensity },
       uRoughnessBase: { value: planet.terrain.roughnessBase },
+      uCoreColor: { value: new THREE.Vector3(...(planet.terrain.coreColor || [0.3, 0.3, 0.3])) },
+      uCloudAltKm: { value: planet.atmosphere.cloudAltitude || 1 },
+      uWeatherHeight: { value: (cloudBand.baseAlt + cloudBand.topAlt) * 0.5 },
       uCamAltitudeKm: { value: 200 },
       uDiscardNormal: { value: new THREE.Vector3(0, 1, 0) },
       uDiscardUAxis: { value: new THREE.Vector3(1, 0, 0) },
@@ -208,23 +207,65 @@ function createPlanetSurfaceMaterial(planet, textures) {
       #include <common>
       #include <logdepthbuf_pars_vertex>
       attribute float aRawElev;
+      attribute float aFeatures;
+      varying float vFeatures;
+      #ifdef NEAR_TERRAIN
+        uniform mat3 uInvBodyMat;
+        uniform vec3 uSunDir;
+        uniform float uWeatherHeight;
+        uniform float uCloudCoverage;
+        uniform float uTime;
+        uniform float uSeed;
+        attribute vec2 aRegional;
+        varying vec2 vRegional;
+        varying float vCloudShadow;
+        varying vec3 vDetail;
+        #define TERRAIN_VERTEX
+        ${GLSL_NOISE_LIB}
+      #endif
+      #ifdef TERRAIN_PATCH
+        attribute vec4 aParent;
+        attribute vec2 aParentElev;
+        uniform float uPatchWeight;
+        uniform vec3 uPatchOrigin;
+        uniform vec3 uPatchWorldOrigin;
+      #endif
       varying vec3 vWorldPos;
       varying vec3 vLocalDir;
       varying vec3 vWorldNormal;
-      varying float vElevNorm;
       varying float vRawElev;
 
       uniform float uPlanetRadius;
-      uniform float uMaxElev;
 
       void main() {
         float r = length(position);
         vLocalDir = position / max(0.0001, r);
-        vElevNorm = (r - uPlanetRadius) / max(0.001, uMaxElev);
         vRawElev = aRawElev;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vFeatures = aFeatures;
+        vec3 n = normal;
+        #ifdef TERRAIN_PATCH
+          float offset = aParent.w * (1.0 - uPatchWeight);
+          r += offset;
+          // Subtract in body space before rotation, while the operands are still exact.
+          vec3 relative = (position - uPatchOrigin) + vLocalDir * offset;
+          vec4 wp = vec4(mat3(modelMatrix) * relative + uPatchWorldOrigin, 1.0);
+          n = mix(aParent.xyz, n, uPatchWeight);
+          vRawElev = mix(aParentElev.x, aRawElev, uPatchWeight);
+          vFeatures = mix(aParentElev.y, aFeatures, uPatchWeight);
+        #else
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+        #endif
+        #ifdef NEAR_TERRAIN
+          // Interpolate small local offsets, not planet-sized texture coordinates.
+          vec3 anchor = floor(normalize(uPatchOrigin) * uPlanetRadius);
+          vDetail = (vLocalDir * uPlanetRadius - anchor) * 54.0 + mod(anchor * 54.0, 100.0);
+          vRegional = aRegional;
+          float layer = max(0.0, uWeatherHeight - (r - uPlanetRadius)) / r;
+          vCloudShadow = uCloudCoverage > 0.04 ? cloudTransmission(vLocalDir, uInvBodyMat * uSunDir,
+            layer, uTime, uSeed, uCloudCoverage, 0.0) : 1.0;
+        #endif
         vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vWorldNormal = normalize(mat3(modelMatrix) * n);
         gl_Position = projectionMatrix * viewMatrix * wp;
         #include <logdepthbuf_vertex>
       }
@@ -242,6 +283,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uniform vec3 uPlanetCenter;
       uniform float uPlanetRadius;
       uniform float uAtmoHeight;
+      uniform float uScaleHeight;
       uniform float uAtmoPressure;
       uniform float uOpticalDepth;
       uniform float uAerialScale;
@@ -253,6 +295,8 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uniform float uCloudCoverage;
       uniform float uTime;
       uniform float uSeed;
+      uniform highp uint uTerrainSeed;
+      uniform float uRidgeSharpness;
       uniform int uBiome;
       uniform float uHasOcean;
       uniform float uOceanLevel;
@@ -262,8 +306,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uniform vec3 uMidColor;
       uniform vec3 uHighColor;
       uniform vec3 uPeakColor;
-      uniform float uCraterDensity;
       uniform float uRoughnessBase;
+      uniform vec3 uCoreColor;
+      uniform float uCloudAltKm;
+      uniform float uWeatherHeight;
       uniform float uCamAltitudeKm;
       uniform vec3 uDiscardNormal;
       uniform vec3 uDiscardUAxis;
@@ -289,18 +335,27 @@ function createPlanetSurfaceMaterial(planet, textures) {
       varying vec3 vWorldPos;
       varying vec3 vLocalDir;
       varying vec3 vWorldNormal;
-      varying float vElevNorm;
       varying float vRawElev;
+      varying float vFeatures;
+      #ifdef NEAR_TERRAIN
+        varying vec2 vRegional;
+        varying float vCloudShadow;
+        varying vec3 vDetail;
+        #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
+          uniform highp sampler2DShadow directionalShadowMap[NUM_DIR_LIGHT_SHADOWS];
+        #endif
+      #endif
 
       ${GLSL_NOISE_LIB}
+      ${terrainHeightGLSL}
 
-      // World-locked triplanar PBR albedo sampling (sRGB -> linear!)
+      // sRGB texture samplers already return linear albedo.
       vec3 sampleTriplanarColor(sampler2D tex, vec3 p, vec3 blend) {
         vec3 cx = texture2D(tex, p.zy).rgb;
         vec3 cy = texture2D(tex, p.xz).rgb;
         vec3 cz = texture2D(tex, p.xy).rgb;
-        vec3 srgb = cx * blend.x + cy * blend.y + cz * blend.z;
-        return pow(max(srgb, vec3(0.0001)), vec3(2.2));
+        return cx * blend.x + cy * blend.y + cz * blend.z;
       }
 
       vec3 safeNormalize(vec3 v, vec3 fallback) {
@@ -324,42 +379,6 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 ny = vec3(n.x + ty.x, n.y * max(0.55, abs(ty.z)), n.z + ty.y);
         vec3 nz = vec3(n.x + tz.x, n.y + tz.y, n.z * max(0.55, abs(tz.z)));
         return safeNormalize(nx * blend.x + ny * blend.y + nz * blend.z, n);
-      }
-
-      // Fixed world-space macro relief (NEVER shifts with camera distance!)
-      float evalMacroRelief(vec3 d, out float moisture, out float ridgeVal, out float craterRim) {
-        vec3 sp = d + vec3(uSeed * 0.7, -uSeed * 0.4, uSeed * 0.5);
-        float warp = fbm3(sp * 2.4);
-        vec3 wp = sp + vec3(warp * 0.24, -warp * 0.19, warp * 0.22);
-
-        float continents = fbm5(wp * 2.2);
-        float ridges = ridged4(wp * 6.2);
-        ridgeVal = ridges;
-        float meso = ridged4(sp * 22.0) * 0.24 + fbm3(sp * 48.0) * 0.10;
-
-        craterRim = 0.0;
-        float craterH = 0.0;
-        if (uCraterDensity > 0.05) {
-          vec3 cp = sp * 11.0;
-          vec3 ci = floor(cp);
-          vec3 cf = fract(cp) - 0.5;
-          if (hash31(ci + 19.3) < uCraterDensity * 0.72) {
-            float rad = 0.18 + 0.16 * hash31(ci + 7.1);
-            float t = length(cf) / rad;
-            if (t < 1.0) {
-              craterH = (t * t - 1.0) * 0.24;
-            } else if (t < 1.38) {
-              float rt = (t - 1.0) / 0.38;
-              float rim = sin((1.0 - rt) * 1.5707);
-              craterH = rim * rim * 0.095;
-              craterRim = rim;
-            }
-          }
-        }
-
-        moisture = fbm3(sp * 3.8 + vec3(5.2, -3.1, 8.4)) * 0.5 + 0.5;
-        float mask = smoothstep(-0.32, 0.35, continents);
-        return continents * 0.52 + ridges * (0.46 * mask + 0.12) + meso * (0.45 + 0.55 * mask) + craterH;
       }
 
       // Multi-octave directional ocean wave normal perturbation (swell + chop + capillary ripples)
@@ -432,24 +451,25 @@ function createPlanetSurfaceMaterial(planet, textures) {
         float distToCam = length(viewVec);
         vec3 V = viewVec / max(0.0001, distToCam);
 
-        // Continuous log-distance sliding 2-octave cascade (seamless infinite zoom from 260km -> 10m with ZERO swap!)
-        vec3 kmPos = d * max(120.0, uPlanetRadius) + vec3(uSeed * 3.7, -uSeed * 2.9, uSeed * 4.1);
-        float detailFade = 1.0 - smoothstep(18.0, 240.0, distToCam);
-        float normalFade = 1.0 - smoothstep(4.0, 110.0, distToCam);
-        float logOct = clamp(log2(max(0.06, distToCam) / 0.12) / log2(3.0), 0.0, 2.99);
-        float octLo = floor(logOct);
-        float octFrac = smoothstep(0.0, 1.0, fract(logOct));
-        float freqLo = 82.0 / pow(3.0, octLo);
-        float freqHi = freqLo / 3.0;
-        vec3 pLo = kmPos * freqLo + vec3(0.17, 0.53, 0.29) * octLo;
-        vec3 pHi = kmPos * freqHi + vec3(0.17, 0.53, 0.29) * (octLo + 1.0);
-        float bandNear = 1.0 - smoothstep(0.35, 9.0, distToCam);
-        float bandMid = 1.0 - smoothstep(3.5, 58.0, distToCam);
+        // Both scales stay anchored. Mip filtering removes subpixel detail, not the material.
+        vec3 kmPos = d * uPlanetRadius + vec3(uSeed * 3.7, -uSeed * 2.9, uSeed * 4.1);
+        float detailFade = 1.0 - smoothstep(0.35, 3.0, distToCam);
+        float normalFade = 1.0 - smoothstep(0.2, 2.0, distToCam);
+        float octFrac = 0.36;
+        vec3 pLo = kmPos * 54.0;
+        #ifdef NEAR_TERRAIN
+          pLo = vDetail + mod(vec3(uSeed * 3.7, -uSeed * 2.9, uSeed * 4.1) * 54.0, 100.0);
+        #endif
+        vec3 pHi = kmPos * 5.7 + vec3(0.17, 0.53, 0.29);
+        float bandNear = 1.0 - smoothstep(0.15, 1.8, distToCam);
 
         // ========================
         // GAS GIANT (4) & RINGED ICE GIANT (8)
         // ========================
-        if (uBiome == 4 || uBiome == 8) {
+        // Gas & ice giants: banded cloud tops above the deck, solid core revealed below it
+        bool isGiant = (uBiome == 4 || uBiome == 8);
+        vec3 gasColor = vec3(0.0);
+        if (isGiant) {
           vec3 N = normalize(vWorldNormal);
           float lat = d.y;
           float speedMult = (uBiome == 8) ? 0.0030 : 0.0018;
@@ -481,38 +501,38 @@ function createPlanetSurfaceMaterial(planet, textures) {
 
           vec3 lit = col * (uSunColor * diff * 1.45 + vec3(0.012, 0.016, 0.026));
           lit += uMieColor * twilight * 0.20 + uRayleighColor * rim * 0.56;
-          lit = acesFilmic(lit * 1.05);
-          lit = pow(lit, vec3(1.0 / 2.2));
-          gl_FragColor = vec4(lit, 1.0);
-          return;
+          gasColor = lit;
         }
 
         // ========================
         // SOLID LANDABLE WORLDS: ZERO-SHIFT MEAN-PRESERVING MACRO -> MICRO PBR
         // ========================
-        float moisture, ridgeVal, craterRim;
-        float hMacro = evalMacroRelief(d, moisture, ridgeVal, craterRim);
-
-        float coastMicro = fbm3(d * 34.0 + uSeed) * 0.018;
-        float rawElev = vRawElev + coastMicro * (1.0 - smoothstep(0.0, 0.22, abs(vRawElev - uOceanLevel)));
-        float elevGeo = vElevNorm + coastMicro * (1.0 - smoothstep(0.0, 0.18, abs(vElevNorm - uOceanLevel)));
-
-        vec3 sphereUp = normalize(vWorldPos - uPlanetCenter);
+        vec3 climate = d + vec3(uSeed * 0.7, -uSeed * 0.4, uSeed * 0.5);
+        float moisture = fbm3(climate * 3.8 + vec3(5.2, -3.1, 8.4)) * 0.5 + 0.5;
+        float craterRim = smoothstep(0.002, 0.055, vFeatures);
+        bool temperate = uBiome == 0 || uBiome == 6 || uBiome == 7;
+        float footprint = length(fwidth(d));
         vec3 refAxis = abs(d.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 T = normalize(cross(refAxis, d));
         vec3 B = cross(d, T);
-
-        // Smooth macro normal shading that gently hands off to displaced geometry + PBR normal maps
-        float epsMacro = 0.0016;
-        float m1, r1, c1, m2, r2, c2;
-        float hT = evalMacroRelief(normalize(d + T * epsMacro), m1, r1, c1);
-        float hB = evalMacroRelief(normalize(d + B * epsMacro), m2, r2, c2);
-        vec3 gradMacro = (T * (hT - hMacro) + B * (hB - hMacro)) / epsMacro;
-        float gradLen2 = dot(gradMacro, gradMacro);
-        if (gradLen2 > 25.0) gradMacro *= 5.0 * inversesqrt(gradLen2);
-
+        float coastNoise = fbm3(d * 34.0 + uSeed);
+        #ifdef NEAR_TERRAIN
+          // At metre spacing all regional bands are resolved by the grid.
+          float hMacro = vRegional.x;
+          float relief = vRegional.y;
+        #else
+          float relief;
+          float hMacro = regionalTerrain(d, uTerrainSeed, uRidgeSharpness,
+            uHasOcean > 0.5 ? uOceanLevel : -0.25, vFeatures, relief);
+        #endif
+        float rawElev = mix(vRawElev, hMacro, smoothstep(0.03, 0.16, distToCam));
+        float elevGeo = rawElev;
+        float ridgeVal = clamp(0.58 + relief * 6.0, 0.0, 1.0);
+        vec3 sphereUp = normalize(uBodyMat * d);
         vec3 baseNormal = safeNormalize(vWorldNormal, sphereUp);
-        vec3 surfNormal = safeNormalize(baseNormal - (uBodyMat * gradMacro) * mix(0.032, 0.004, bandMid), baseNormal);
+        vec3 slopes = surfaceGradient(d, hMacro) * (uMaxElev / uPlanetRadius);
+        vec3 regionalN = normalize(sphereUp - uBodyMat * slopes * 1.35);
+        vec3 surfNormal = normalize(mix(baseNormal, regionalN, smoothstep(0.12, 1.5, distToCam)));
         vec3 localSurfN = safeNormalize(uInvBodyMat * surfNormal, d);
 
         // True terrain slope (0 = level meadow, 1 = vertical cliff)
@@ -525,7 +545,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
         float iceCap = smoothstep(0.76, 0.91, absLat + (elevGeo - 0.15) * 0.14);
 
         // Coastline & true bathymetry synced to unclamped CPU terrain height
-        float oceanCut = uOceanLevel + 0.004;
+        float oceanCut = uOceanLevel;
         bool isOcean = (uHasOcean > 0.5) && (rawElev < oceanCut);
 
         // Real-kilometer body-locked triplanar coordinates (zero swimming as camera moves or planet spins!)
@@ -579,12 +599,22 @@ function createPlanetSurfaceMaterial(planet, textures) {
               : vec3(0.02, 0.23, 0.32);
 
             albedo = mix(deepWater, shallowScatter, shelf * 0.85) + seabedCol * transmittance * 0.42;
+            if (temperate) {
+              float shallows = exp(-depth * (uBiome == 6 ? 22.0 : 32.0));
+              vec3 ocean = uOceanColor * vec3(0.32, 0.195, 0.155) + vec3(0.004, 0.004, 0.003);
+              vec3 reef = shallowScatter * vec3(0.58, 0.52, 0.42);
+              albedo = mix(ocean, reef, shallows) * (1.0 + coastNoise * 0.42);
+            }
 
             // Animated rolling coastal surf foam (attenuates cleanly at orbital altitudes so space view stays natural!)
             float foamDistFade = 1.0 - smoothstep(4.5, 42.0, distToCam);
-            float surfWave = 0.5 + 0.5 * sin(depth * 320.0 - uTime * 2.2 + fbm3(kmPos * 9.5) * 4.0);
-            float foamNoise = fbm3(kmPos * 32.0 + vec3(uTime * 0.12, 0.0, -uTime * 0.09)) * 0.5 + 0.5;
-            float shoreFoam = smoothstep(0.009, 0.0, depth) * smoothstep(0.32, 0.78, foamNoise * 0.65 + surfWave * 0.55) * mix(0.22, 1.0, foamDistFade);
+            float surfWave = 0.5;
+            float foamNoise = 0.5;
+            if (foamDistFade > 0.0) {
+              surfWave += 0.5 * sin(depth * 320.0 - uTime * 2.2 + fbm3(kmPos * 9.5) * 4.0);
+              foamNoise += fbm3(kmPos * 32.0 + vec3(uTime * 0.12, 0.0, -uTime * 0.09)) * 0.5;
+            }
+            float shoreFoam = (1.0 - smoothstep(0.0, 0.009, depth)) * smoothstep(0.32, 0.78, foamNoise * 0.65 + surfWave * 0.55) * mix(0.22, 1.0, foamDistFade);
             float openCap = smoothstep(0.76, 0.94, foamNoise) * bandNear * 0.24 * (1.0 - shelf);
             float totalFoam = clamp(shoreFoam * 0.80 + openCap, 0.0, 0.88);
             // Surf foam fades out on the night side and blends toward the land tone, so the coastline never reads as a white line in the dark
@@ -595,6 +625,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
 
             N = evalOceanWaveNormal(sphereUp, normalize(uBodyMat * T), normalize(uBodyMat * B), kmPos, distToCam, uTime, shelf);
             roughness = mix(mix(0.055, 0.12, shelf), 0.58, totalFoam);
+            if (temperate) roughness = mix(0.25 + coastNoise * 0.065, 0.58, totalFoam);
             creviceAO = 1.0;
 
             // Polar sea ice sheets on terrestrial/cryo worlds
@@ -610,32 +641,14 @@ function createPlanetSurfaceMaterial(planet, textures) {
             ? clamp((elevGeo - oceanCut) / max(0.24, 0.88 - oceanCut), 0.0, 1.0)
             : clamp((elevGeo + 0.42) / 1.18, 0.0, 1.0);
 
-          // Fixed-frequency body-locked multi-scale ground micro-relief (never swims as camera moves or planet spins!)
+          // The fine patch already resolves physical displacement. Add only sub-grid grain.
           vec3 microReliefN = localSurfN;
           float microClump = 1.0;
           if (normalFade > 0.01) {
-            float hMid = fbm3(kmPos * 7.5);
-            float epsMid = 0.016;
-            float hxMid = fbm3(kmPos * 7.5 + T * epsMid * 7.5);
-            float hzMid = fbm3(kmPos * 7.5 + B * epsMid * 7.5);
-            vec3 gradMid = (T * (hxMid - hMid) + B * (hzMid - hMid)) / (epsMid * 7.5);
-
-            float hNear = hMid;
-            vec3 gradNear = vec3(0.0);
-            if (bandNear > 0.01) {
-              hNear = fbm3(kmPos * 22.0);
-              float epsNear = 0.0055;
-              float hxNear = fbm3(kmPos * 22.0 + T * epsNear * 22.0);
-              float hzNear = fbm3(kmPos * 22.0 + B * epsNear * 22.0);
-              gradNear = (T * (hxNear - hNear) + B * (hzNear - hNear)) / (epsNear * 22.0);
-            }
-            vec3 mGrad = gradMid * (1.0 - bandNear * 0.45) + gradNear * bandNear;
-            mGrad -= localSurfN * dot(mGrad, localSurfN);
-            float mg2 = dot(mGrad, mGrad);
-            if (mg2 > 4.0) mGrad *= 2.0 * inversesqrt(mg2);
-            microReliefN = safeNormalize(localSurfN - mGrad * (0.12 * normalFade), localSurfN);
-            float clumpVal = mix(hMid, hNear, bandNear * 0.55);
-            microClump = mix(1.0, clamp(0.86 + 0.28 * (clumpVal * 0.5 + 0.5), 0.76, 1.18), detailFade * 0.75);
+            float clump = vnoise(kmPos * 7.5) + vnoise(kmPos * 22.0) * 0.46;
+            microClump = 1.0 + 0.24 * clump * normalFade;
+            vec3 grad = surfaceGradient(d, clump) / (uPlanetRadius * 12.0);
+            microReliefN = safeNormalize(localSurfN - clamp(grad, -1.0, 1.0) * (0.1 * normalFade), localSurfN);
           }
 
           // Wet darkened coastal fringe right above the waterline (only on water worlds!)
@@ -643,8 +656,9 @@ function createPlanetSurfaceMaterial(planet, textures) {
             ? smoothstep(0.022, 0.0, elevT) * (1.0 - cliffMask * 0.55)
             : 0.0;
 
-          if (uBiome == 0 || uBiome == 6 || uBiome == 7) {
-            float beach = (uHasOcean > 0.5) ? smoothstep(0.048, 0.0, elevT) * (1.0 - cliffMask) : 0.0;
+          if (temperate) {
+            float beachWidth = 0.012;
+            float beach = (uHasOcean > 0.5) ? (1.0 - smoothstep(0.0, beachWidth, elevT)) * (1.0 - cliffMask) : 0.0;
 
             // World-locked biome colors evaluated identically at ALL altitudes (zero far-to-close drift!)
             vec3 deepForest = uBiome == 7
@@ -661,21 +675,27 @@ function createPlanetSurfaceMaterial(planet, textures) {
               ? vec3(0.075, 0.242, 0.102)
               : vec3(0.182, 0.205, 0.068);
 
-            float meadowVar = smoothstep(0.28, 0.74, fbm3(kmPos * 0.85 + uSeed) * 0.5 + 0.5);
+            float kmFootprint = footprint * uPlanetRadius;
+            float cover = fbm3(kmPos * 0.85 + uSeed) * (1.0 - smoothstep(0.14, 1.3, kmFootprint));
+            float meadowVar = smoothstep(-0.27, 0.23, cover);
+            pHi += cover * 0.54;
+            pLo += cover * 1.8;
             vec3 macroLush = mix(meadowGreen, deepForest, smoothstep(0.30, 0.76, moisture));
             macroLush = mix(macroLush, sunlitGrass, meadowVar * 0.56);
 
             if (uBiome == 0) {
-              float aridMask = smoothstep(0.58, 0.88, (1.0 - moisture) + (1.0 - absLat) * 0.15);
-              macroLush = mix(macroLush, vec3(0.26, 0.18, 0.10), aridMask * 0.55);
+              float aridMask = smoothstep(0.56, 0.74, (1.0 - moisture) + (1.0 - absLat) * 0.12 + coastNoise * 0.24);
+              macroLush = mix(macroLush, vec3(0.235, 0.15, 0.085), aridMask * 0.85);
             }
 
             // World-locked earthy clearings & hillside outcrops (consistent from orbit to landing!)
             float dirtClearing = smoothstep(0.56, 0.82, fbm3(kmPos * 1.45 + vec3(4.1, -1.7, 2.9)) * 0.5 + 0.5) * (1.0 - cliffMask);
             float rockyOutcrop = smoothstep(0.58, 0.80, fbm3(kmPos * 2.6 + vec3(-2.7, 5.1, 1.4)) * 0.5 + 0.5) * smoothstep(0.012, 0.068, slope);
-            float soilMask = clamp(dirtClearing * 0.62 + talusMask * 0.68, 0.0, 0.85);
+            float soilMask = clamp(dirtClearing * 0.75 + talusMask * 0.68, 0.0, 0.85);
             float rockElev = smoothstep(0.42, 0.74, elevT);
             float totalRockMask = clamp(rockElev * 0.82 + cliffMask * 0.96 + rockyOutcrop * 0.85, 0.0, 1.0);
+            totalRockMask *= 0.68;
+            soilMask *= 0.56;
 
             // Mask-gated 2-octave mean-preserving PBR detail + crisp signed-hemisphere normals!
             vec3 grassDetail = vec3(1.0);
@@ -695,12 +715,15 @@ function createPlanetSurfaceMaterial(planet, textures) {
                   sampleTriplanarColor(uGrassAlbedo, pHi, triBlend),
                   octFrac
                 );
+                #ifdef NEAR_TERRAIN
+                  float grain = 1.0 - smoothstep(0.008, 0.085, distToCam);
+                  vec3 fine = sampleTriplanarColor(uGrassAlbedo, pLo * 7.0, triBlend);
+                  gComb = mix(gComb, fine, 0.68 * grain);
+                #endif
                 vec3 gRatio = pow(clamp(gComb / uGrassMean, vec3(0.32), vec3(2.05)), vec3(1.36));
                 grassDetail = mix(vec3(1.0), gRatio, detailFade);
                 if (normalFade > 0.01) {
-                  vec3 n1 = sampleTriplanarNormal(uGrassNormal, pLo, microReliefN, triBlend, 0.42 * normalFade);
-                  vec3 n2 = sampleTriplanarNormal(uGrassNormal, pHi, microReliefN, triBlend, 0.32 * normalFade);
-                  triGrassN = normalize(mix(n1, n2, octFrac));
+                  triGrassN = sampleTriplanarNormal(uGrassNormal, pLo, microReliefN, triBlend, 0.42 * normalFade);
                 }
               }
               if (soilMask * (1.0 - totalRockMask) * (1.0 - beach) > 0.02) {
@@ -712,9 +735,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
                 vec3 sRatio = pow(clamp(sComb / uSoilMean, vec3(0.32), vec3(2.00)), vec3(1.34));
                 soilDetail = mix(vec3(1.0), sRatio, detailFade);
                 if (normalFade > 0.01) {
-                  vec3 n1 = sampleTriplanarNormal(uSoilNormal, pLo * 0.92, microReliefN, triBlend, 0.44 * normalFade);
-                  vec3 n2 = sampleTriplanarNormal(uSoilNormal, pHi * 0.92, microReliefN, triBlend, 0.34 * normalFade);
-                  triSoilN = normalize(mix(n1, n2, octFrac));
+                  triSoilN = sampleTriplanarNormal(uSoilNormal, pLo * 0.92, microReliefN, triBlend, 0.44 * normalFade);
                 }
               }
               if (totalRockMask > 0.02) {
@@ -726,9 +747,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
                 vec3 rRatio = pow(clamp(rComb / uRockMean, vec3(0.28), vec3(2.15)), vec3(1.38));
                 rockDetail = mix(vec3(1.0), rRatio, detailFade);
                 if (normalFade > 0.01) {
-                  vec3 n1 = sampleTriplanarNormal(uRockNormal, pLo * 0.85, microReliefN, triBlend, 0.48 * normalFade);
-                  vec3 n2 = sampleTriplanarNormal(uRockNormal, pHi * 0.85, microReliefN, triBlend, 0.38 * normalFade);
-                  triRockN = normalize(mix(n1, n2, octFrac));
+                  triRockN = sampleTriplanarNormal(uRockNormal, pLo * 0.85, microReliefN, triBlend, 0.48 * normalFade);
                 }
               }
               if (beach > 0.02) {
@@ -740,9 +759,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
                 vec3 dRatio = pow(clamp(dComb / uSandMean, vec3(0.40), vec3(1.85)), vec3(1.30));
                 sandDetail = mix(vec3(1.0), dRatio, detailFade);
                 if (normalFade > 0.01) {
-                  vec3 n1 = sampleTriplanarNormal(uSandNormal, pLo * 0.88, microReliefN, triBlend, 0.42 * normalFade);
-                  vec3 n2 = sampleTriplanarNormal(uSandNormal, pHi * 0.88, microReliefN, triBlend, 0.32 * normalFade);
-                  triSandN = normalize(mix(n1, n2, octFrac));
+                  triSandN = sampleTriplanarNormal(uSandNormal, pLo * 0.88, microReliefN, triBlend, 0.42 * normalFade);
                 }
               }
             }
@@ -759,11 +776,17 @@ function createPlanetSurfaceMaterial(planet, textures) {
             vec3 beachBase = uBiome == 6 ? vec3(0.52, 0.45, 0.30) : vec3(0.42, 0.36, 0.25);
             albedo = mix(albedo, beachBase * sandDetail, beach * 0.88);
             albedo *= mix(1.0, 0.54, wetShoreMask);
+            creviceAO *= clamp(0.92 + relief * 5.4 + cover * 0.46, 0.50, 1.16);
 
             vec3 detailN = mix(triGrassN, triSoilN, soilMask);
             detailN = mix(detailN, triRockN, totalRockMask);
             detailN = mix(detailN, triSandN, beach * 0.90);
             N = normalize(mix(surfNormal, uBodyMat * detailN, normalFade * mix(0.92, 1.0, totalRockMask)));
+            float grainScale = smoothstep(0.25, 1.8, distToCam) * (1.0 - smoothstep(0.04, 0.65, kmFootprint));
+            if (grainScale > 0.0) {
+              vec3 grain = sampleTriplanarColor(uGrassAlbedo, kmPos * 1.23 + cover * 0.4, triBlend);
+              albedo *= mix(vec3(1.0), clamp(grain / uGrassMean, 0.6, 1.4), 0.38 * grainScale);
+            }
 
             if (uBiome == 7) {
               float bioVein = smoothstep(0.75, 0.93, moisture) * smoothstep(0.26, 0.04, elevT) * (1.0 - cliffMask);
@@ -780,9 +803,11 @@ function createPlanetSurfaceMaterial(planet, textures) {
             roughness = mix(roughness, 0.22, wetShoreMask);
           } else {
             // Exotic Rocky / Arid Canyon / Cryogenic / Volcanic / Barren / Dwarf / Comet / Asteroid worlds!
-            vec3 cLow = mix(uLowColor, uMidColor, smoothstep(0.0, 0.44, elevT));
-            vec3 cHigh = mix(uHighColor, uPeakColor, smoothstep(0.46, 0.92, elevT));
-            vec3 macroCol = mix(cLow, cHigh, smoothstep(0.28, 0.74, elevT));
+            vec3 cLow = isGiant ? uCoreColor * 0.84 : mix(uLowColor, uMidColor, smoothstep(0.0, 0.44, elevT));
+            vec3 cHigh = isGiant ? uCoreColor * 1.10 : mix(uHighColor, uPeakColor, smoothstep(0.46, 0.92, elevT));
+            vec3 macroCol = isGiant
+              ? mix(cLow, cHigh, fbm3(kmPos * 1.6 + uSeed) * 0.5 + 0.5)
+              : mix(cLow, cHigh, smoothstep(0.28, 0.74, elevT));
 
             float strata = 0.90 + 0.14 * fbm3(vec3(d.x * 20.0, (hMacro + d.y * 0.4) * 14.0, d.z * 20.0) + uSeed);
             float rockMix = clamp(cliffMask + elevT * 0.42, 0.0, 1.0);
@@ -845,7 +870,12 @@ function createPlanetSurfaceMaterial(planet, textures) {
             }
 
             vec3 detailRatio = mix(plainDetail, rockDetail, rockMix);
-            albedo = macroCol * detailRatio * microClump * mix(1.0, strata, cliffMask * 0.86);
+            // Large-scale mineral mottling and iron-stained patches (world-locked, visible from orbit to landing)
+            float mottle = fbm3(kmPos * 2.9 + vec3(2.0, -1.0, 4.0)) * 0.5 + 0.5;
+            float stain = smoothstep(0.58, 0.82, fbm3(kmPos * 1.1 + vec3(-3.0, 2.0, 0.5)) * 0.5 + 0.5);
+            vec3 mottleCol = mix(vec3(1.0), mix(vec3(0.86, 0.90, 0.96), vec3(1.10, 1.02, 0.94), mottle), 0.55);
+            albedo = macroCol * detailRatio * microClump * mottleCol * mix(1.0, strata, cliffMask * 0.86);
+            albedo = mix(albedo, albedo * vec3(1.18, 0.92, 0.78), stain * (1.0 - cliffMask) * 0.45);
             albedo = mix(albedo, uPeakColor * 0.95 * rockDetail, craterRim * 0.42);
             albedo *= mix(1.0, 0.56, wetShoreMask);
 
@@ -878,16 +908,28 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 sunIrradiance = uSunColor * sunAtmoTint * 2.55;
 
         // Richer albedo so the ground keeps its colour from orbit (ACES tone curve otherwise washes it out)
-        albedo = max(vec3(0.0), mix(vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), albedo, 1.12));
+        float saturation = temperate ? (isOcean ? 0.93 : 0.88) : 1.12;
+        albedo = max(vec3(0.0), mix(vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), albedo, saturation));
 
         // Real-time cloud shadows projected onto planet terrain & oceans
-        float cloudShadow = 1.0;
-        if (uCloudCoverage > 0.04 && terminator > 0.01) {
-          vec3 shadowDir = normalize(d + normalize(uInvBodyMat * sunDir) * 0.020);
-          float cd = sampleCloudDensity(shadowDir, uTime, uSeed * 0.25, uCloudCoverage);
-          float shadowStrength = mix(0.62, 0.28, 1.0 - smoothstep(1.0, 20.0, uCamAltitudeKm));
-          cloudShadow = 1.0 - cd * shadowStrength;
-        }
+        #ifdef NEAR_TERRAIN
+          float cloudShadow = vCloudShadow;
+        #else
+          float cloudShadow = 1.0;
+          if (uCloudCoverage > 0.04 && terminator > 0.01) {
+            float height = (isOcean ? oceanCut : rawElev) * uMaxElev;
+            float layer = max(0.0, uWeatherHeight - height) / (uPlanetRadius + height);
+            cloudShadow = cloudTransmission(d, uInvBodyMat * sunDir, layer, uTime, uSeed, uCloudCoverage, footprint);
+          }
+        #endif
+        #if defined(NEAR_TERRAIN) && defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          vec3 sc = (directionalShadowMatrix[0] * vec4(vWorldPos, 1.0)).xyz;
+          float edge = max(abs(sc.x - 0.5), abs(sc.y - 0.5));
+          if (edge < 0.5 && sc.z > 0.0 && sc.z < 1.0) {
+            float lit = texture(directionalShadowMap[0], sc - vec3(0.0, 0.0, 0.00016));
+            cloudShadow *= mix(0.14 + 0.86 * lit, 1.0, smoothstep(0.40, 0.50, edge));
+          }
+        #endif
 
         // Physically calibrated GGX specular (strong on water/wet sand/ice/metallic asteroids)
         float specStrength = isOcean
@@ -900,6 +942,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
           ? 0.32
           : (0.045 + (1.0 - roughness) * 0.24);
         float spec = ggxSpecular(N, V, sunDir, roughness) * specStrength * terminator * cloudShadow;
+        if (temperate && isOcean) spec *= 0.031;
         float oneMinusNdotV = max(1e-4, 1.0 - max(0.0, dot(N, V)));
         float fresnel = pow(oneMinusNdotV, 4.6);
 
@@ -922,6 +965,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
           vec3 skyRefl = mix(vec3(0.010, 0.022, 0.052), skyReflCol, daySkyFactor);
           color = mix(color, skyRefl, fresnel * 0.78);
         }
+        if (temperate) {
+          color *= isOcean ? 0.42 : 0.51;
+          color += uRayleighColor * daySkyFactor * smoothstep(0.2, 40.0, distToCam) * (0.009 + 0.034 * oneMinusNdotV);
+        }
 
         // ========================
         // THICKNESS-DEPENDENT AERIAL PERSPECTIVE (Thin = Crystal Clear; Thick = Rich Tinted Horizon Haze!)
@@ -931,8 +978,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
           float dayFactor = smoothstep(-0.16, 0.30, ndlSphere);
           float twilight = exp(-pow((ndlSphere - 0.01) * (7.2 / max(0.55, uSunsetStrength)), 2.0));
 
-          float insideAtmo = 1.0 - smoothstep(0.0, uAtmoHeight * 1.05, uCamAltitudeKm);
-          float aerialDist = 1.0 - exp(-distToCam * 0.018 * uAerialScale);
+          float radialAlt = max(0.0, length(cameraPosition - uPlanetCenter) - uPlanetRadius);
+          float insideAtmo = (1.0 - smoothstep(0.0, uAtmoHeight * 0.94, radialAlt))
+            * exp(-radialAlt / max(1.0, uScaleHeight * 1.45));
+          float aerialDist = 1.0 - exp(-distToCam * 0.024 * uAerialScale);
           float orbitLimbHaze = pow(viewGrazing, mix(4.2, 2.5, clamp(uOpticalDepth * 0.4, 0.0, 1.0))) * clamp(0.32 + uOpticalDepth * 0.22, 0.14, 0.72) * (1.0 - insideAtmo);
           float hazeAmount = clamp(mix(orbitLimbHaze, aerialDist * clamp(0.42 + uOpticalDepth * 0.16, 0.18, 0.78), insideAtmo), 0.0, 0.80);
 
@@ -948,15 +997,20 @@ function createPlanetSurfaceMaterial(planet, textures) {
 
         // Subtle shoreline wet-sand AA feathering so coastlines never stair-step across coarse global triangles
         if (uHasOcean > 0.5 && uBiome != 3) {
-          float shoreFeather = 1.0 - smoothstep(0.0, 0.008, abs(rawElev - oceanCut));
+          float shoreFeather = 1.0 - smoothstep(0.0, temperate ? 0.002 : 0.008, abs(rawElev - oceanCut));
           if (shoreFeather > 0.01) {
             // Wet-sand shoreline lit with the same terms as the surrounding surface, so it fades with the land at night
             vec3 wetSandAlb = uBiome == 6 ? vec3(0.44, 0.38, 0.26) : vec3(0.28, 0.25, 0.18);
             vec3 wetSandLit = wetSandAlb * (sunIrradiance * directDiffuse * cloudShadow + hemiAmbient + starlightAmb);
-            color = mix(color, wetSandLit, shoreFeather * 0.36);
+            color = mix(color, wetSandLit, shoreFeather * (temperate ? 0.18 : 0.36));
           }
         }
 
+        if (isGiant) {
+          // Below the cloud deck the solid core shows; above it the banded cloud tops remain
+          float solidMix = 1.0 - smoothstep(max(uCloudAltKm, 1.0) * 0.55, max(uCloudAltKm, 1.0) * 1.05, uCamAltitudeKm);
+          color = mix(gasColor, color, solidMix);
+        }
         color = acesFilmic(color * 1.05);
         color = pow(max(vec3(1e-5), color), vec3(1.0 / 2.2));
         float dither8 = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
@@ -1087,7 +1141,8 @@ function createAtmosphereMaterial(planet) {
         float atmoThickness = max(1.0, uAtmoRadius - uPlanetRadius);
         float camR = length(camRel);
         float camAlt = max(0.0, camR - uPlanetRadius);
-        float insideAtmo = 1.0 - smoothstep(0.0, atmoThickness * 0.94, camAlt);
+        float insideAtmo = (1.0 - smoothstep(0.0, atmoThickness * 0.94, camAlt))
+          * exp(-camAlt / max(1.0, uScaleHeight * 1.45));
 
         const int STEPS = 12;
         float stepSize = rayLen / float(STEPS);
@@ -1143,6 +1198,11 @@ function createAtmosphereMaterial(planet) {
 
         // Inside-atmosphere thickness-dependent sky gradient dome!
         float glareLift = 0.0;
+        float orbitalAir = (1.0 - insideAtmo) * smoothstep(0.1, 0.7, uOpticalDepth);
+        float outerFade = exp(-max(0.0, rayMinR - uPlanetRadius) / (atmoThickness * 0.095));
+        alpha *= mix(1.0, 0.35 + 0.65 * outerFade, orbitalAir);
+        col *= mix(vec3(1.0), vec3(0.55, 0.65, 0.84) * (0.36 + 0.64 * outerFade), orbitalAir);
+        col += vec3(0.52, 0.61, 0.66) * orbitalAir * outerFade * outerFade * alpha;
         if (insideAtmo > 0.01) {
           vec3 camUp = camRel / max(0.0001, camR);
           float viewElev = clamp(dot(rd, camUp), 0.0, 1.0);
@@ -1225,12 +1285,8 @@ function createCloudLayerMaterial(planet) {
       `
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      varying vec3 vNormalWorld;
-      varying vec3 vLocalDir;
       varying vec3 vWorldPos;
       void main() {
-        vLocalDir = normalize(position);
-        vNormalWorld = normalize(mat3(modelMatrix) * normal);
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -1262,8 +1318,6 @@ function createCloudLayerMaterial(planet) {
       uniform float uAtmoHeight;
       uniform mat3 uInvBodyMat;
 
-      varying vec3 vNormalWorld;
-      varying vec3 vLocalDir;
       varying vec3 vWorldPos;
 
       ${GLSL_NOISE_LIB}
@@ -1287,17 +1341,6 @@ function createCloudLayerMaterial(planet) {
         return mix(p2, p1, 0.72) * 0.26;
       }
 
-      // Large-scale region & cluster masks: slowly varying, so evaluated once per pixel rather than per march step
-      vec2 cloudRegionCluster(vec3 rel, float cov) {
-        float r = length(rel);
-        vec3 dir = normalize(uInvBodyMat * (rel / max(0.001, r)));
-        vec3 pKm = dir * uPlanetRadius + vec3(uTime * 0.014, uSeed * 4.7, -uTime * 0.009);
-        float region = smoothstep(0.32, 0.68, fbm3(pKm * 0.028 + vec3(uSeed * 1.3, -uSeed * 0.8, uSeed * 2.2)) * 0.5 + 0.5);
-        float clusterRaw = fbm3(pKm * 0.034 + vec3(uSeed * 1.9, -uSeed * 0.7, uSeed * 1.3)) * 0.5 + 0.5;
-        float clusterLo = mix(0.58, 0.42, clamp(cov, 0.0, 1.0));
-        return vec2(region, smoothstep(clusterLo, clusterLo + 0.16, clusterRaw));
-      }
-
       // Sun colour & sky ambient evaluated at a point's own local up, so each cloud is lit by the side of the planet it sits over
       void cloudSunLight(vec3 up, vec3 sunD, vec3 rayleigh, vec3 mie, out vec3 sunC, out vec3 amb, out float dayM, out float sunsetB) {
         float sunElev = dot(up, sunD);
@@ -1310,42 +1353,31 @@ function createCloudLayerMaterial(planet) {
       }
 
       // Fast macro volumetric cumulus shape modulated by planetary & regional weather systems
-      float sampleCumulusMacro(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov, vec2 rc, out vec3 pKm, out float hNorm) {
+      float sampleCumulusMacro(vec3 worldPos, float cloudBaseR, float cloudTopR, float localCov, out vec3 pKm, out float hNorm) {
         vec3 rel = worldPos - uPlanetCenter;
         float r = length(rel);
         hNorm = clamp((r - cloudBaseR) / max(0.5, cloudTopR - cloudBaseR), 0.0, 1.0);
         pKm = vec3(0.0);
-        if (hNorm <= 0.001 || hNorm >= 0.999) return 0.0;
+        if (localCov <= 0.02 || hNorm <= 0.001 || hNorm >= 0.999) return 0.0;
 
         vec3 dir = normalize(uInvBodyMat * (rel / max(0.001, r)));
         pKm = dir * uPlanetRadius + vec3(uTime * 0.014, uSeed * 4.7, -uTime * 0.009);
 
-        // Clustering (region & cluster masks precomputed per pixel): patches of cloud separated by clear sky
-        float region = rc.x;
-        float cluster = rc.y;
-        float fairWeather = max(0.0, region - 0.56) * 1.95 * smoothstep(0.12, 0.48, cov) * cluster;
-        float localCov = clamp(macroWeather * (0.08 + 0.92 * cluster) * (0.72 + 0.28 * region) + fairWeather, 0.0, 1.0);
-        if (localCov <= 0.02) return 0.0;
-
         // Flat condensation cloud base + rounded towering cauliflower dome top scaled by local weather intensity
         float topCutoff = clamp(0.48 + localCov * 0.52, 0.48, 1.0);
-        float heightProfile = smoothstep(0.0, 0.12, hNorm) * smoothstep(topCutoff, 0.18, hNorm);
+        float heightProfile = smoothstep(0.0, 0.12, hNorm) * (1.0 - smoothstep(0.18, topCutoff, hNorm));
         if (heightProfile <= 0.001) return 0.0;
 
-        float wRaw = fbm3(pKm * 0.14 + vec3(uSeed * 2.1, 0.0, -uSeed * 1.4)) * 0.5 + 0.5;
-        float weather = smoothstep(0.26, 0.60, wRaw) * smoothstep(0.03, 0.68, localCov);
-        float wMain = worleyBillow(vec3(pKm.x * 0.36, pKm.y * 0.36 + hNorm * 1.25, pKm.z * 0.36));
-
-        float baseShape = weather * (0.36 + 0.64 * wMain) * heightProfile;
-        float thresh = mix(0.30, 0.11, localCov);
-        return smoothstep(thresh, thresh + 0.22, baseShape) * (0.48 + 0.52 * localCov);
+        vec3 cell = pKm * 0.24 + dir * (hNorm * 1.8);
+        float billow = 0.78 - 0.38 * abs(vnoise(cell)) + 0.18 * vnoise(cell * 2.6);
+        return smoothstep(0.025, 0.62, billow * heightProfile * localCov);
       }
 
       // Full-detail volumetric cumulus density with crisp cauliflower edge carving
-      float sampleVolumetricCumulus(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov, vec2 rc) {
+      float sampleVolumetricCumulus(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather) {
         vec3 pKm;
         float hNorm;
-        float cloud = sampleCumulusMacro(worldPos, cloudBaseR, cloudTopR, macroWeather, cov, rc, pKm, hNorm);
+        float cloud = sampleCumulusMacro(worldPos, cloudBaseR, cloudTopR, macroWeather, pKm, hNorm);
         if (cloud <= 0.002) return 0.0;
 
         float wFine = vnoise(pKm * 1.15 + vec3(4.1, hNorm * 2.6, 1.7)) * 0.5 + 0.5;
@@ -1356,18 +1388,39 @@ function createCloudLayerMaterial(planet) {
       void main() {
         #include <logdepthbuf_fragment>
 
-        vec3 d = normalize(vLocalDir);
-        vec3 N = normalize(vNormalWorld);
         vec3 sunDir = normalize(uSunDir);
-        vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 camRel = cameraPosition - uPlanetCenter;
         float camRadialAlt = max(0.0, length(camRel) - uPlanetRadius);
 
-        // Volumetric clouds only, at every altitude (the orbital texture deck is disabled)
+        // Resolve distant weather as a single layer, retaining the volume for fly-throughs.
+        float orbital = smoothstep(15.0, 95.0, camRadialAlt - uCloudTopAlt);
+        vec3 ro = cameraPosition;
+        vec3 rd = normalize(vWorldPos - cameraPosition);
+        vec4 deck = vec4(0.0);
+        if (orbital > 0.0) {
+          float radius = uPlanetRadius + 0.5 * (uCloudBaseAlt + uCloudTopAlt);
+          vec2 hit = raySphereCloud(ro, rd, uPlanetCenter, radius);
+          vec3 up = normalize(camRel + rd * min(hit.x, -dot(camRel, rd)));
+          vec3 local = uInvBodyMat * up;
+          float density = sampleCloudDensity(local, uTime, uSeed, uCoverage, length(fwidth(local)));
+          vec3 gradient = surfaceGradient(local, density);
+          vec3 normal = normalize(local - gradient * 0.0011);
+          float facing = max(0.0, dot(normal, uInvBodyMat * sunDir));
+          float day = smoothstep(-0.10, 0.32, dot(up, sunDir));
+          float view = max(0.0, dot(up, -rd));
+          vec3 light = vec3(0.12, 0.14, 0.18) + vec3(1.0, 0.98, 0.93) * facing * (0.29 + 0.42 * density);
+          light += uRayleighColor * 0.095 * (1.0 - view);
+          deck.rgb = pow(acesFilmic(light * uCloudTint * day), vec3(1.0 / 2.2));
+          deck.a = min(density, 1.0) * smoothstep(0.12, 0.38, view) * uOpacityMult * (0.12 + 0.84 * day);
+          if (orbital >= 1.0) {
+            if (deck.a < 0.008) discard;
+            gl_FragColor = deck;
+            return;
+          }
+        }
+
         vec4 volCol = vec4(0.0);
         {
-          vec3 ro = cameraPosition;
-          vec3 rd = normalize(vWorldPos - cameraPosition);
           vec3 camUp = normalize(camRel);
           float elevAngle = dot(rd, camUp);
 
@@ -1395,12 +1448,21 @@ function createCloudLayerMaterial(planet) {
           }
 
           if (validRay && tEnd > tStart + 0.05) {
-            const int MARCH_STEPS = 28;
+            const int MARCH_STEPS = 16;
             float marchLen = tEnd - tStart;
             float stepLen = marchLen / float(MARCH_STEPS);
-            vec3 weatherDir = normalize((ro + rd * (0.5 * (tStart + tEnd))) - uPlanetCenter);
-            float macroWeather = sampleCloudDensity(weatherDir, uTime, uSeed, uCoverage);
-            vec2 rc = cloudRegionCluster(weatherDir, uCoverage);
+            // Oblique rays cross several weather cells. Anchor each sample to the
+            // same rotating field as the orbital layer, including inside the deck.
+            vec3 weatherDir = normalize(camRel + rd * (0.5 * (tStart + tEnd)));
+            float mid = sampleCloudDensity(uInvBodyMat * weatherDir, uTime, uSeed, uCoverage, 0.0);
+            float edgeWeight = smoothstep(1.0, 6.0, marchLen * length(cross(rd, weatherDir)));
+            vec2 edges = vec2(mid);
+            if (edgeWeight > 0.0) {
+              vec3 a = normalize(camRel + rd * (tStart + marchLen * 0.12));
+              vec3 b = normalize(camRel + rd * (tEnd - marchLen * 0.12));
+              edges = mix(edges, vec2(sampleCloudDensity(uInvBodyMat * a, uTime, uSeed, uCoverage, 0.0),
+                sampleCloudDensity(uInvBodyMat * b, uTime, uSeed, uCoverage, 0.0)), edgeWeight);
+            }
 
             // Full-cell sub-step jitter eliminates horizontal contour slicing across thick cumulus towers
             float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -1423,31 +1485,27 @@ function createCloudLayerMaterial(planet) {
             float weightSum = 0.0;
 
             for (int i = 0; i < MARCH_STEPS; i++) {
-              float t = tStart + (float(i) + jitter) * stepLen;
+              if (max(mid, max(edges.x, edges.y)) <= 0.02) break;
+              float f = (float(i) + jitter) / float(MARCH_STEPS);
+              float macroWeather = mix(mid, f < 0.5 ? edges.x : edges.y, smoothstep(0.0, 0.38, abs(f - 0.5)));
+              float t = tStart + f * marchLen;
               vec3 pos = ro + rd * t;
-              float dens = sampleVolumetricCumulus(pos, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc);
+              float dens = sampleVolumetricCumulus(pos, cloudBaseR, cloudTopR, macroWeather);
               if (dens > 0.008) {
-                vec3 sunColS;
-                vec3 ambS;
-                float dayS;
-                float sunsetS;
-                cloudSunLight(normalize(pos - uPlanetCenter), sunDir, uRayleighColor, uMieColor, sunColS, ambS, dayS, sunsetS);
                 vec3 dummyP;
                 float dummyH;
-                float sunOD = 0.0;
-                sunOD += sampleCumulusMacro(pos + sunDir * 0.65, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc, dummyP, dummyH) * 0.72;
-                sunOD += sampleCumulusMacro(pos + sunDir * 1.80, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc, dummyP, dummyH) * 1.25;
+                float sunOD = sampleCumulusMacro(pos + sunDir * 1.45, cloudBaseR, cloudTopR, macroWeather, dummyP, dummyH);
 
                 float hFrac = clamp((length(pos - uPlanetCenter) - cloudBaseR) / (cloudTopR - cloudBaseR), 0.0, 1.0);
                 float beer = max(exp(-sunOD * 2.35), 0.16 * exp(-sunOD * 0.42));
                 float topSunBoost = 0.32 + 0.85 * smoothstep(0.08, 0.72, hFrac);
                 float powder = 1.0 - 0.52 * exp(-dens * 4.5);
 
-                vec3 directScatter = sunColS * beer * topSunBoost * powder * (0.68 + phase * 1.45);
-                vec3 ambScatter = ambS * (0.58 + 0.55 * hFrac);
+                vec3 directScatter = midSunCol * beer * topSunBoost * powder * (0.68 + phase * 1.45);
+                vec3 ambScatter = midAmb * (0.85 + 0.55 * hFrac);
                 vec3 sampleCol = uCloudTint * (directScatter + ambScatter);
 
-                float stepAlpha = 1.0 - exp(-dens * min(stepLen, 1.15) * 1.08);
+                float stepAlpha = 1.0 - exp(-dens * min(stepLen, 1.45) * 0.64);
                 lightEnergy += transmittance * sampleCol * stepAlpha;
                 transmittance *= (1.0 - stepAlpha);
                 avgDist += t * stepAlpha;
@@ -1464,18 +1522,19 @@ function createCloudLayerMaterial(planet) {
               vec3 horizonSky = mix(uRayleighColor * vec3(0.56, 0.78, 1.05) + vec3(0.14, 0.22, 0.32), uMieColor * 1.10, midSunsetBand * 0.65) * midDayMask;
               vCol = mix(vCol, horizonSky, clamp(horizonMist * 0.52, 0.0, 0.70));
 
-              float horizEdgeFade = camRadialAlt < uCloudBaseAlt ? smoothstep(0.008, 0.10, elevAngle) : 1.0;
+              float horizEdgeFade = mix(smoothstep(0.008, 0.14, elevAngle), 1.0,
+                smoothstep(uCloudBaseAlt - 2.0, uCloudBaseAlt, camRadialAlt));
               vAlpha *= horizEdgeFade * uOpacityMult * 0.96;
-              vCol = acesFilmic(vCol * 1.05);
+              vCol = acesFilmic(vCol * 0.72);
               vCol = pow(vCol, vec3(1.0 / 2.2));
               volCol = vec4(vCol, clamp(vAlpha, 0.0, 0.96));
             }
           }
         }
 
-        float totalAlpha = clamp(volCol.a, 0.0, 0.96);
+        float totalAlpha = mix(volCol.a, deck.a, orbital);
         if (totalAlpha < 0.008) discard;
-        vec3 finalRgb = volCol.rgb;
+        vec3 finalRgb = mix(volCol.rgb * volCol.a, deck.rgb * deck.a, orbital) / totalAlpha;
         gl_FragColor = vec4(finalRgb, totalAlpha);
       }
     `

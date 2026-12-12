@@ -158,6 +158,7 @@ export function createFlightHud(callbacks) {
 
     <!-- Unified Collapsible Bottom Flight Dock -->
     <div class="flight-dock-wrap">
+      <div class="surface-controls hidden" data-role="surface-controls"></div>
       <button type="button" tabindex="-1" data-action="toggle-dock" aria-label="Show Flight Controls" title="Show Flight Controls" class="dock-toggle-btn" data-role="dock-toggle">
         ${icon('chevronUp', 14)}
         <span>Show Controls</span>
@@ -247,6 +248,7 @@ export function createFlightHud(callbacks) {
   const hullTempEl = root.querySelector('[data-role="hull-temp"]');
 
   const muteBtn = root.querySelector('[data-role="mute-btn"]');
+  const surfaceControls = root.querySelector('[data-role="surface-controls"]');
   const dockToggleBtn = root.querySelector('[data-role="dock-toggle"]');
   const flightDockEl = root.querySelector('[data-role="flight-dock"]');
   const throttleSlider = root.querySelector('#hud-throttle');
@@ -334,7 +336,7 @@ export function createFlightHud(callbacks) {
     } else if (action === 'brake') {
       callbacks.onBrake();
     } else if (action === 'land') {
-      if ((lastTelemetry?.altitudeKm ?? 0) > 28) {
+      if (lastTelemetry?.flightPhase === 'deep_space' && lastTelemetry.autopilotMode !== 'descent') {
         callbacks.onLowApproach();
       } else {
         callbacks.onAutopilot('descent');
@@ -375,6 +377,16 @@ export function createFlightHud(callbacks) {
   function updateTelemetry(t) {
     lastTelemetry = t;
     root.dataset.flightPhase = t.flightPhase;
+    root.classList.toggle('on-foot', !!t.eva);
+    const canExit = t.flightPhase === 'landed' && t.dominantBodyCategory !== 'star';
+    surfaceControls.classList.toggle('hidden', !canExit && !t.eva);
+    if (t.eva) {
+      const look = t.eva.mouseLocked ? 'Mouse look · Esc release' : 'Click or drag to look';
+      const board = t.eva.canBoard ? 'F Board' : 'Return to ship';
+      surfaceControls.textContent = `WASD Move · Space Jump · ${look} · Wheel Zoom · ${board} (${Math.round(t.eva.distanceM)} m)`;
+    } else if (canExit) {
+      surfaceControls.textContent = 'F Exit ship';
+    }
 
     const hyperOpacity = Math.max(0, Math.min(1, t.hyperSpeedFactor));
     hyperVignetteEl.style.opacity = hyperOpacity > 0.02 ? String(hyperOpacity * 0.72) : '0';
@@ -398,7 +410,7 @@ export function createFlightHud(callbacks) {
         : t.dominantBodyCategory.replace('_', ' ').toUpperCase();
     domMetaEl.textContent = `${t.systemName} · ${catLabel}`;
 
-    phaseLabelEl.textContent = PHASE_LABELS[t.flightPhase] || t.flightPhase.toUpperCase();
+    phaseLabelEl.textContent = t.eva ? 'ON FOOT' : PHASE_LABELS[t.flightPhase] || t.flightPhase.toUpperCase();
     phaseLabelEl.className = 'telemetry-phase ' + (
       t.flightPhase === 'hyperdrive'
         ? 'phase-hyperdrive'
@@ -409,12 +421,12 @@ export function createFlightHud(callbacks) {
         : 'phase-orbit'
     );
 
-    const vel = formatVelocity(t.speedMs);
+    const vel = t.eva ? { value: t.eva.speed.toFixed(1), unit: 'm/s' } : formatVelocity(t.speedMs);
     velValEl.textContent = vel.value;
     velUnitEl.textContent = vel.unit;
     velWrapEl.classList.toggle('is-hyper', t.hyperSpeedActive);
 
-    const alt = formatAltitude(t.altitudeKm, t.terrainAltitudeM);
+    const alt = t.eva ? { value: t.eva.height.toFixed(1), unit: 'm AGL' } : formatAltitude(t.altitudeKm, t.terrainAltitudeM);
     altValEl.textContent = alt.value;
     altUnitEl.textContent = alt.unit;
 

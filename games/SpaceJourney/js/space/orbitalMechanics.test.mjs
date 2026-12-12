@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateSolarSystem, getBodyStateAtTime } from "./solarSystem.js";
 import { samplePlanetTerrain } from "./prng.js";
+import { computeOverlookSpawn } from "./orbitalMechanics.js";
 import {
   DEFAULT_SHIP_CONFIG,
   canEngageHyperdrive,
@@ -165,4 +166,35 @@ test("boosted engines provide strong planet launch TWR and anti-gravity cancels 
   const vCirc = Math.sqrt(earth.mu / orbR);
   const agOrbit = computeAntiGravityAccelKmS2([orbR, 0, 0], [0, 0, vCirc], earth, 130, 0, false);
   assert.ok(vecLen(agOrbit) < 1e-5, `Circular orbit should stay undisturbed by anti-gravity, got ${vecLen(agOrbit)}`);
+});
+
+test("every generated body, including gas and ice giants, has a landable surface", () => {
+  for (const seed of [4219, 9999, 31337]) {
+    const sys = generateSolarSystem(seed);
+    const giants = sys.planets.filter((p) => p.biome === "gas_giant" || p.biome === "ringed_ice_giant");
+    assert.ok(giants.length >= 1, `seed ${seed} should contain a giant`);
+    for (const p of sys.planets) {
+      assert.equal(p.landable, true, `${p.name} (${p.biome}) must be landable`);
+      if (giants.includes(p)) assert.ok(p.terrain.coreColor, `${p.name} needs a solid core colour`);
+    }
+  }
+});
+
+test("overlook spawn frames the day/night border at 4 radii in a circular orbit", () => {
+  const sys = generateSolarSystem(4219);
+  const planet = sys.planets[1];
+  const ov = computeOverlookSpawn(planet, sys.planets, 0);
+  const body = getBodyStateAtTime(planet, sys.planets, 0).position;
+  const rel = [0, 1, 2].map((i) => ov.position[i] - body[i]);
+  const dist = Math.hypot(...rel);
+  assert.ok(Math.abs(dist - planet.radius * 4) < planet.radius * 1e-9, "camera should sit at 4 radii");
+  const toStar = [0, 1, 2].map((i) => -body[i] / Math.hypot(...body));
+  const phase = (rel[0] * toStar[0] + rel[1] * toStar[1] + rel[2] * toStar[2]) / dist;
+  assert.ok(phase > 0.1 && phase < 0.2, "star phase angle should be low so the terminator is visible");
+  const radialUnit = rel.map((v) => v / dist);
+  const vRel = [0, 1, 2].map((i) => ov.velocity[i] - getBodyStateAtTime(planet, sys.planets, 0).velocity[i]);
+  const radialSpeed = vRel.reduce((acc, v, i) => acc + v * radialUnit[i], 0);
+  assert.ok(Math.abs(radialSpeed) < 1e-9, "relative velocity must be tangential");
+  const vCirc = Math.sqrt(planet.mu / (planet.radius * 4));
+  assert.ok(Math.abs(Math.hypot(...vRel) - vCirc) < vCirc * 1e-9, "relative speed should be circular");
 });

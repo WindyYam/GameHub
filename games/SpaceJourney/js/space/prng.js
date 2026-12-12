@@ -166,14 +166,34 @@ function volcanoField3D(nx, ny, nz, seed, density) {
   }
   return total;
 }
+// These bands are actual height, not an orbital normal-map illusion. Frequencies
+// are in planet radii; the same coefficients feed the WebGL height evaluator.
+const reliefBands = [
+  [48, 0.091], [103, 0.047], [219, 0.024], [467, 0.012],
+  [983, 0.0056], [2099, 0.0026], [4481, 0.0011], [9511, 0.00046]
+];
+function sampleRelief(nx, ny, nz, seed) {
+  const warp = fbm3D(nx * 37, ny * 37, nz * 37, seed + 433, 3) * 0.018;
+  const x = ny * 0.8 - nz * 0.6 + warp;
+  const y = nx * 0.8 + ny * 0.36 + nz * 0.48 - warp * 0.7;
+  const z = nx * 0.6 - ny * 0.48 - nz * 0.64 + warp * 0.4;
+  let height = 0;
+  for (let i = 0; i < reliefBands.length; i++) {
+    const band = reliefBands[i];
+    const f = band[0];
+    const n = noise3D(x * f, y * f, z * f, seed + 577 + i * 31);
+    height += (0.32 - Math.sqrt(n * n + 0.001)) * band[1];
+  }
+  return height;
+}
 function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microWeight) {
   const [nx, ny, nz] = dir;
   const s = terrain.seed;
-  const continents = fbm3D(nx * 1.9, ny * 1.9, nz * 1.9, s + 11, Math.min(4, detailOctaves));
-  const ridges = ridgedFbm3D(nx * 4.8, ny * 4.8, nz * 4.8, s + 101, Math.min(5, detailOctaves));
+  const continents = fbm3D(nx * 1.9, ny * 1.9, nz * 1.9, s + 11, 4);
+  const ridges = ridgedFbm3D(nx * 4.8, ny * 4.8, nz * 4.8, s + 101, 5);
   const regionalRidges = ridgedFbm3D(nx * 26, ny * 26, nz * 26, s + 307, 2) * 0.11;
-  const wMeso = mesoWeight !== void 0 ? Math.max(0, Math.min(1, mesoWeight)) : detailOctaves > 4 ? 1 : 0;
-  const wMicro = microWeight !== void 0 ? Math.max(0, Math.min(1, microWeight)) : detailOctaves > 5 ? 1 : 0;
+  const wMeso = mesoWeight ?? 1;
+  const wMicro = microWeight ?? (detailOctaves > 5 ? 1 : 0);
   const craters = craterField3D(nx, ny, nz, s, terrain.craterDensity);
   const mountainMask = Math.max(0, Math.min(1, (continents + 0.18) * 1.3));
   const sharp = terrain.ridgeSharpness ?? 0.5;
@@ -181,10 +201,12 @@ function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microW
   const ranges = mountainBelt3D(nx, ny, nz, s, sharp) * rangeMask * (0.34 + 0.30 * sharp);
   const volcanoes = volcanoField3D(nx, ny, nz, s, terrain.volcanoDensity ?? 0.15 * sharp);
   const baseH = continents * 0.58 + ridges * (0.34 + 0.28 * sharp) * mountainMask + craters + regionalRidges * (0.45 + 0.55 * mountainMask) + ranges + volcanoes;
-  const coastDamp = terrain.hasOcean ? Math.min(1, Math.max(0.12, Math.abs(baseH - terrain.oceanLevel) * 7.5)) : 1;
-  const mesoRidges = wMeso > 1e-3 ? (fbm3D(nx * 44, ny * 44, nz * 44, s + 433, 3) * 0.032 + fbm3D(nx * 88, ny * 88, nz * 88, s + 577, 2) * 0.018) * wMeso * coastDamp : 0;
-  const micro = wMicro > 1e-3 ? fbm3D(nx * 120, ny * 120, nz * 120, s + 709, 2) * 9e-4 * wMicro * (0.35 + 0.65 * coastDamp) : 0;
-  let h = baseH + mesoRidges * (0.45 + 0.55 * mountainMask) + micro;
+  const highland = Math.min(1, Math.max(0, (baseH - (terrain.hasOcean ? terrain.oceanLevel : -0.25)) * 5));
+  const relief = wMeso > 0 ? sampleRelief(nx, ny, nz, s) * wMeso : 0;
+  const mesoRidges = relief * (0.6 + 0.4 * highland);
+  const regionalHeight = baseH + mesoRidges;
+  const micro = wMicro > 0 ? fbm3D(nx * 21500, ny * 21500, nz * 21500, s + 709, 3) * 0.00013 * wMicro : 0;
+  let h = regionalHeight + micro;
   const rawNormalized = h;
   let isOcean = false;
   if (terrain.hasOcean && h < terrain.oceanLevel) {
@@ -233,6 +255,9 @@ function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microW
     b = lerp(b, 0.96, polarFactor * 0.85);
   }
   return {
+    features: craters + volcanoes,
+    relief,
+    regionalHeight,
     elevationKm: h * terrain.maxElevation,
     normalized: h,
     rawNormalized,
@@ -244,7 +269,71 @@ function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microW
     isOcean
   };
 }
+
+// Integer math here matches hash3 (including its unsigned wrap), unlike the
+// floating-point hash used for clouds. Craters and cones come from the mesh.
+const terrainHeightGLSL = /* glsl */ `
+  vec4 terrainHash(uvec4 n) {
+    n = (n ^ (n >> 13u)) * 1274126177u;
+    return vec4(n ^ (n >> 16u)) * (1.0 / 4294967296.0);
+  }
+  float terrainNoise(vec3 p, uint seed) {
+    uvec3 i = uvec3(ivec3(floor(p)));
+    uint h = i.x * 374761393u + i.y * 668265263u + i.z * 2147483647u + seed * 1597334677u;
+    uvec4 xy = h + uvec4(0u, 374761393u, 668265263u, 1043026656u);
+    vec3 f = fract(p);
+    vec3 t = f*f*f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec4 z = mix(terrainHash(xy), terrainHash(xy + 2147483647u), t.z);
+    vec2 y = mix(z.xy, z.zw, t.y);
+    return mix(y.x, y.y, t.x) * 2.0 - 1.0;
+  }
+  float terrainFbm(vec3 p, uint seed, int count) {
+    float sum = 0.0, weight = 1.0, norm = 0.0;
+    for (int i = 0; i < count; ++i) {
+      sum += weight * terrainNoise(p, seed + uint(i) * 31u);
+      norm += weight;
+      weight *= 0.5;
+      p *= 2.08;
+    }
+    return sum / norm;
+  }
+  float terrainRidges(vec3 p, uint seed, int count) {
+    float sum = 0.0, amp = 1.0, weight = 1.0, norm = 0.0;
+    for (int i = 0; i < count; ++i) {
+      float n = terrainNoise(p, seed + uint(i) * 53u);
+      float r = max(0.0, 1.0 - sqrt(n * n + 0.012));
+      r *= r * weight;
+      weight = min(1.0, r * 1.8);
+      sum += r * amp;
+      norm += amp;
+      p *= 2.12;
+      amp *= 0.48;
+    }
+    return sum / norm * 2.0 - 1.0;
+  }
+  float regionalTerrain(vec3 d, uint s, float sharp, float sea, float features, out float relief) {
+    float continents = terrainFbm(d * 1.9, s + 11u, 4);
+    float mountain = clamp((continents + 0.18) * 1.3, 0.0, 1.0);
+    float ranges = clamp((continents + 0.05) * 2.2, 0.0, 1.0);
+    float w1 = terrainFbm(d * 1.3, s + 611u, 2);
+    float w2 = terrainFbm(d * 1.3 + vec3(3.7,-1.9,0.8), s + 613u, 2);
+    float belt = terrainRidges(d * 2.6 + vec3(w1*0.9,w2*0.9,-w1*0.6), s + 601u, 3);
+    float crest = pow(max(0.0, (belt - 0.05) / 0.95), 2.0 + sharp * 1.6);
+    float base = continents * 0.58 + features + crest * ranges * (0.34 + 0.3 * sharp)
+      + terrainRidges(d * 4.8, s + 101u, 5) * (0.34 + sharp * 0.28) * mountain
+      + terrainRidges(d * 26.0, s + 307u, 2) * 0.11 * (0.45 + 0.55 * mountain);
+    vec3 p = vec3(0.8*d.y - 0.6*d.z, 0.8*d.x + 0.36*d.y + 0.48*d.z, 0.6*d.x - 0.48*d.y - 0.64*d.z)
+      + vec3(1.0,-0.7,0.4) * (terrainFbm(d * 37.0, s + 433u, 3) * 0.018);
+    relief = 0.0;
+    ${reliefBands.map(([freq, amp], i) => `{
+      float n = terrainNoise(p * ${freq}.0, s + ${577 + i * 31}u);
+      relief += (0.32 - sqrt(n*n + 0.001)) * ${amp};
+    }`).join("\n")}
+    return base + relief * (0.6 + 0.4 * clamp((base - sea) * 5.0, 0.0, 1.0));
+  }
+`;
 export {
+  terrainHeightGLSL,
   createPRNG,
   fbm3D,
   hashStringToSeed,

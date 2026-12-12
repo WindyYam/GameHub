@@ -55,6 +55,7 @@ function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
   const geo = new THREE.SphereGeometry(planet.radius, segmentsW, segmentsH);
   const pos = geo.attributes.position;
   const rawElevs = new Float32Array(pos.count);
+  const features = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
     const vy = pos.getY(i);
@@ -63,12 +64,14 @@ function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
     const nx = vx / len;
     const ny = vy / len;
     const nz = vz / len;
-    const sample = samplePlanetTerrain([nx, ny, nz], planet.terrain, 5, 0, 0);
+    const sample = samplePlanetTerrain([nx, ny, nz], planet.terrain, 5);
     const r = planet.radius + sample.elevationKm;
     pos.setXYZ(i, nx * r, ny * r, nz * r);
     rawElevs[i] = sample.rawNormalized;
+    features[i] = sample.features;
   }
   geo.setAttribute("aRawElev", new THREE.BufferAttribute(rawElevs, 1));
+  geo.setAttribute("aFeatures", new THREE.BufferAttribute(features, 1));
   geo.computeVertexNormals();
   const norm = geo.attributes.normal;
   const stride = segmentsW + 1;
@@ -84,6 +87,17 @@ function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
   }
   norm.needsUpdate = true;
   return geo;
+}
+const rockSpacing = 0.042;
+const treeSpacing = 0.054;
+const grassSpacing = 0.0048;
+function cutPatch(parent, spec) {
+  const uniforms = parent.material.uniforms;
+  uniforms.uDiscardNormal.value.copy(spec.normal);
+  uniforms.uDiscardUAxis.value.copy(spec.uAxis);
+  uniforms.uDiscardVAxis.value.copy(spec.vAxis);
+  uniforms.uDiscardCenterUV.value.set(spec.centerU, spec.centerV);
+  uniforms.uDiscardHalfSpan.value = (0.5 - 1.5 / spec.gridSize) * spec.spanUv;
 }
 function testOriginRayTriangle(dx, dy, dz, posAttr, i0, i1, i2, best) {
   const v0x = posAttr.getX(i0);
@@ -128,9 +142,13 @@ function testOriginRayTriangle(dx, dy, dz, posAttr, i0, i1, i2, best) {
 function finalizeHitSample(geo, best, out) {
   const rawAttr = geo.attributes.aRawElev;
   const normAttr = geo.attributes.normal;
+  const features = geo.attributes.aFeatures;
   const { i0, i1, i2, w0, w1, w2, t } = best;
   out.r = t;
+  const parent = geo.attributes.aParent;
+  if (parent) out.parentOffset = parent.getW(i0) * w0 + parent.getW(i1) * w1 + parent.getW(i2) * w2;
   out.rawElev = rawAttr.getX(i0) * w0 + rawAttr.getX(i1) * w1 + rawAttr.getX(i2) * w2;
+  out.features = features.getX(i0) * w0 + features.getX(i1) * w1 + features.getX(i2) * w2;
   const nx = normAttr.getX(i0) * w0 + normAttr.getX(i1) * w1 + normAttr.getX(i2) * w2;
   const ny = normAttr.getY(i0) * w0 + normAttr.getY(i1) * w1 + normAttr.getY(i2) * w2;
   const nz = normAttr.getZ(i0) * w0 + normAttr.getZ(i1) * w1 + normAttr.getZ(i2) * w2;
@@ -345,31 +363,19 @@ function createBiomeTreeCanopyGeometry(biome) {
     applySphericalCrownNormals(merged2, 0.66, 0.45);
     return merged2;
   }
-  const tiers = [
-    { y: 0.2, count: 4, w: 0.62, len: 0.62, tilt: 1.28, droop: 0.12, aoB: 0.56, aoT: 0.88 },
-    { y: 0.45, count: 4, w: 0.5, len: 0.5, tilt: 1.14, droop: 0.1, aoB: 0.7, aoT: 0.96 },
-    { y: 0.72, count: 4, w: 0.34, len: 0.34, tilt: 0.86, droop: 0.06, aoB: 0.84, aoT: 1.02 }
-  ];
-  let tierSpin = 0.25;
-  for (const tier of tiers) {
-    for (let i = 0; i < tier.count; i++) {
-      const yaw = tierSpin + i / tier.count * Math.PI * 2;
-      const card = createFrondCard(tier.w, tier.len, tier.droop, tier.aoB, tier.aoT);
-      card.rotateX(tier.tilt);
-      card.rotateY(yaw);
-      card.translate(0, tier.y, 0);
-      parts.push(card);
-    }
-    tierSpin += 0.62;
-  }
-  for (let i = 0; i < 2; i++) {
-    const core = createFrondCard(0.58, 0.84, 0.02, 0.68, 1.02);
-    core.rotateY(i / 2 * Math.PI + 0.35);
-    core.translate(0, 0.2, 0);
-    parts.push(core);
+  const rand = createPRNG(378);
+  for (let i = 0; i < 36; i++) {
+    const t = i / 36;
+    const spread = (1 - t * 0.82) * (0.52 + rand() * 0.18);
+    const branch = createFrondCard(spread * 0.88, spread, 0.018, 0.68 + t * 0.28, 1.1);
+    branch.rotateY((rand() - 0.5) * 1.2);
+    branch.rotateX(1.8 - t * 0.78 + rand() * 0.2);
+    branch.rotateY(i * 2.39996);
+    branch.translate(0, 0.29 + t * 0.63, 0);
+    parts.push(branch);
   }
   const merged = mergeTexturedGeometries(parts);
-  applySphericalCrownNormals(merged, 0.5, 0.48);
+  applySphericalCrownNormals(merged, 0.24, 0.85);
   return merged;
 }
 function createGrassTuftGeometry() {
@@ -442,7 +448,7 @@ function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm,
         #endif
         vec3 bbUpDir = length(bbOrigin) > 1e-4 ? normalize(bbOrigin) : vec3(0.0, 1.0, 0.0);
         vec3 bbWorldPos = (modelMatrix * vec4(bbOrigin, 1.0)).xyz;
-        vec3 bbToCam = normalize(cameraPosition - bbWorldPos);
+        vec3 bbToCam = normalize((cameraPosition - bbWorldPos) * mat3(modelMatrix));
         objectNormal = normalize(bbUpDir * 0.82 + bbToCam * 0.18);
         `
     ).replace(
@@ -461,7 +467,8 @@ function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm,
           vec3 bbCamUp = normalize(cross(bbToCam, bbRight));
           float tiltToCam = clamp(dot(bbToCam, bbUpDir), 0.0, 1.0) * 0.28;
           vec3 bbUp = normalize(mix(bbUpDir, bbCamUp, tiltToCam));
-          transformed = bbRight * (position.x * aBillboardScale.x) + bbUp * (position.y * aBillboardScale.y);
+          transformed = (bbRight * (position.x * aBillboardScale.x) + bbUp * (position.y * aBillboardScale.y)) * fadeOut;
+          vPropFade = uPropFade * fadeIn;
         }
         `
     );
@@ -473,7 +480,7 @@ function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm,
         #include <alphatest_fragment>
         if (vPropFade < 0.995) {
           float lodDither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-          if (vPropFade < lodDither) discard;
+          if (vPropFade < 1.0 - lodDither) discard;
         }
         `
     );
@@ -691,16 +698,15 @@ class PlanetVisual {
   microMat;
   mesoPatch;
   microPatch;
+  nearPatch;
   mesoGridSize = 80;
   microGridSize = 72;
   globalSegW = 288;
   globalSegH = 192;
   lastMesoKey = "";
   lastMicroKey = "";
-  lastMesoWeight = -1;
-  lastMicroWeight = -1;
-  lastMesoCenter = new THREE.Vector3(0, 1, 0);
-  lastMicroCenter = new THREE.Vector3(0, 1, 0);
+  lastNearKey = "";
+  lastNearSpec = { normal: new THREE.Vector3(), uAxis: new THREE.Vector3(), vAxis: new THREE.Vector3() };
   lastMesoSpec = {
     normal: new THREE.Vector3(0, 1, 0),
     uAxis: new THREE.Vector3(1, 0, 0),
@@ -722,7 +728,6 @@ class PlanetVisual {
     flipV: 1
   };
   _morphConformT = new Float32Array(0);
-  _morphParentNorm = new Float32Array(0);
   _parentSampleTmp = { r: 0, rawElev: 0, nx: 0, ny: 1, nz: 0 };
   _shipLocalPosTmp = new THREE.Vector3();
   _shipLocalDirTmp = new THREE.Vector3();
@@ -755,44 +760,47 @@ class PlanetVisual {
   rockFarCount = 1450;
   treeCount = 450;
   treeFarCount = 2800;
-  grassCount = 360;
+  grassCount = 1250;
   grassFarCount = 1550;
-  constructor(planet, textures) {
+  constructor(planet, textures, lowRes = false) {
     this.planet = planet;
+    // Low-res visuals are cheap placeholders for distant bodies; the engine upgrades them when the camera gets close
+    this.lowRes = lowRes;
     this.group = new THREE.Group();
     this.surfaceGroup = new THREE.Group();
     this.group.add(this.surfaceGroup);
     this.surfaceMat = createPlanetSurfaceMaterial(planet, textures);
-    const segW = planet.category === "planet" && planet.landable ? 288 : planet.category === "planet" ? 128 : 96;
-    const segH = planet.category === "planet" && planet.landable ? 192 : planet.category === "planet" ? 88 : 64;
+    const segW = lowRes ? 96 : planet.category === "planet" && planet.landable ? 288 : planet.category === "planet" ? 128 : 96;
+    const segH = lowRes ? 64 : planet.category === "planet" && planet.landable ? 192 : planet.category === "planet" ? 88 : 64;
     this.globalSegW = segW;
     this.globalSegH = segH;
     const globalGeo = buildGlobalPlanetGeometry(planet, segW, segH);
     this.globalMesh = new THREE.Mesh(globalGeo, this.surfaceMat);
     this.surfaceGroup.add(this.globalMesh);
-    this.mesoMat = this.surfaceMat.clone();
-    this.mesoMat.polygonOffset = true;
-    this.mesoMat.polygonOffsetFactor = -1;
-    this.mesoMat.polygonOffsetUnits = -1;
-    this.mesoMat.uniforms = {
-      ...this.surfaceMat.uniforms,
-      uDiscardNormal: { value: new THREE.Vector3(0, 1, 0) },
-      uDiscardUAxis: { value: new THREE.Vector3(1, 0, 0) },
-      uDiscardVAxis: { value: new THREE.Vector3(0, 0, 1) },
-      uDiscardCenterUV: { value: new THREE.Vector2(0, 0) },
-      uDiscardHalfSpan: { value: -1 }
+    const patchMaterial = (offset) => {
+      const mat = this.surfaceMat.clone();
+      mat.defines.TERRAIN_PATCH = 1;
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = mat.polygonOffsetUnits = offset;
+      mat.uniforms = {
+        ...this.surfaceMat.uniforms,
+        uPatchWeight: { value: 1 },
+        uDiscardNormal: { value: new THREE.Vector3(0, 1, 0) },
+        uDiscardUAxis: { value: new THREE.Vector3(1, 0, 0) },
+        uDiscardVAxis: { value: new THREE.Vector3(0, 0, 1) },
+        uDiscardCenterUV: { value: new THREE.Vector2(0, 0) },
+        uDiscardHalfSpan: { value: -1 }
+      };
+      return mat;
     };
-    this.microMat = this.surfaceMat.clone();
-    this.microMat.polygonOffset = true;
-    this.microMat.polygonOffsetFactor = -3;
-    this.microMat.polygonOffsetUnits = -3;
-    this.microMat.uniforms = {
-      ...this.surfaceMat.uniforms,
-      uDiscardNormal: { value: new THREE.Vector3(0, 1, 0) },
-      uDiscardUAxis: { value: new THREE.Vector3(1, 0, 0) },
-      uDiscardVAxis: { value: new THREE.Vector3(0, 0, 1) },
-      uDiscardCenterUV: { value: new THREE.Vector2(0, 0) },
-      uDiscardHalfSpan: { value: -1 }
+    this.mesoMat = patchMaterial(-1);
+    this.microMat = patchMaterial(-3);
+    this.nearMaterial = () => {
+      const mat = patchMaterial(-5);
+      mat.defines.NEAR_TERRAIN = 1;
+      mat.lights = true;
+      Object.assign(mat.uniforms, THREE.UniformsUtils.clone(THREE.UniformsLib.lights));
+      return mat;
     };
     this.mesoPatch = new THREE.Mesh(this.createPatchGeometry(this.mesoGridSize), this.mesoMat);
     this.mesoPatch.visible = false;
@@ -814,7 +822,7 @@ class PlanetVisual {
       metalness: 0.04,
       envMapIntensity: 0.35
     });
-    this.rockFadeUniforms = attachPropDistanceFade(rockMat, planet.radius, 1, 1.25);
+    this.rockFadeUniforms = attachPropDistanceFade(rockMat, planet.radius, 0.18, 0.25);
     const initWhite = new THREE.Color(1, 1, 1);
     this.rockInstanced = new THREE.InstancedMesh(rockGeo, rockMat, this.rockCount);
     this.rockInstanced.setColorAt(0, initWhite);
@@ -833,7 +841,7 @@ class PlanetVisual {
       envMapIntensity: 0.14,
       side: THREE.DoubleSide
     });
-    this.rockFarFadeUniforms = attachBillboardLodFade(rockFarMat, planet.radius, 1, 1.25, 3, 3.5);
+    this.rockFarFadeUniforms = attachBillboardLodFade(rockFarMat, planet.radius, 0.18, 0.25, 0.57, 0.74);
     this.rockFarInstanced = new THREE.InstancedMesh(rockFarGeo, rockFarMat, this.rockFarCount);
     this.rockFarInstanced.setColorAt(0, initWhite);
     this.rockFarInstanced.visible = false;
@@ -843,8 +851,8 @@ class PlanetVisual {
     const hasGeologySpires = planet.biome === "cryogenic" || planet.biome === "volcanic" || planet.biome === "arid_canyon";
     if (planet.landable && (hasVegetation || hasGeologySpires)) {
       if (hasVegetation) {
-        const trunkGeo = new THREE.CylinderGeometry(0.036, 0.088, 0.68, 6);
-        trunkGeo.translate(0, 0.32, 0);
+        const trunkGeo = new THREE.CylinderGeometry(0.009, 0.036, 0.91, 6);
+        trunkGeo.translate(0, 0.435, 0);
         const trunkMat = new THREE.MeshStandardMaterial({
           color: 16777215,
           map: textures.barkMap,
@@ -854,7 +862,7 @@ class PlanetVisual {
           metalness: 0,
           envMapIntensity: 0.2
         });
-        this.treeFadeUniforms.push(attachPropDistanceFade(trunkMat, planet.radius, 1.2, 1.45));
+        this.treeFadeUniforms.push(attachPropDistanceFade(trunkMat, planet.radius, 0.3, 0.42));
         this.treeTrunkInstanced = new THREE.InstancedMesh(trunkGeo, trunkMat, this.treeCount);
         this.treeTrunkInstanced.visible = false;
         this.treeTrunkInstanced.frustumCulled = false;
@@ -872,7 +880,7 @@ class PlanetVisual {
           polygonOffsetFactor: -4,
           polygonOffsetUnits: -4
         });
-        this.shadowFadeUniforms = attachPropDistanceFade(shadowMat, planet.radius, 1.1, 1.4);
+        this.shadowFadeUniforms = attachPropDistanceFade(shadowMat, planet.radius, 0.3, 0.42);
         this.treeShadowInstanced = new THREE.InstancedMesh(shadowGeo, shadowMat, this.treeCount);
         this.treeShadowInstanced.visible = false;
         this.treeShadowInstanced.frustumCulled = false;
@@ -901,16 +909,16 @@ class PlanetVisual {
       if (hasVegetation) {
         const fu = enhanceFoliageMaterial(
           canopyMat,
-          0.025,
+          0.012,
           planet.biome === "emerald_jungle" ? "#48c882" : "#6e9a46",
           planet.radius,
-          1.2,
-          1.45
+          0.3,
+          0.42
         );
         this.foliageUniforms.push(fu);
         this.treeFadeUniforms.push(fu);
       } else {
-        this.treeFadeUniforms.push(attachPropDistanceFade(canopyMat, planet.radius, 1.2, 1.45));
+        this.treeFadeUniforms.push(attachPropDistanceFade(canopyMat, planet.radius, 0.3, 0.42));
       }
       this.treeCanopyInstanced = new THREE.InstancedMesh(canopyGeo, canopyMat, this.treeCount);
       this.treeCanopyInstanced.setColorAt(0, initWhite);
@@ -929,7 +937,7 @@ class PlanetVisual {
         envMapIntensity: hasVegetation ? 0.16 : 0.35,
         side: THREE.DoubleSide
       });
-      this.treeFarFadeUniforms = attachBillboardLodFade(treeFarMat, planet.radius, 1.2, 1.45, 3.9, 4.45);
+      this.treeFarFadeUniforms = attachBillboardLodFade(treeFarMat, planet.radius, 0.3, 0.42, 0.92, 1.25);
       this.treeFarInstanced = new THREE.InstancedMesh(treeFarGeo, treeFarMat, this.treeFarCount);
       this.treeFarInstanced.setColorAt(0, initWhite);
       this.treeFarInstanced.visible = false;
@@ -947,7 +955,7 @@ class PlanetVisual {
           envMapIntensity: 0.2,
           side: THREE.DoubleSide
         });
-        const gu = enhanceFoliageMaterial(grassMat, 0.085, "#b8df68", planet.radius, 0.58, 0.78);
+        const gu = enhanceFoliageMaterial(grassMat, 0.085, "#b8df68", planet.radius, 0.032, 0.05);
         this.foliageUniforms.push(gu);
         this.grassFadeUniforms = gu;
         this.grassInstanced = new THREE.InstancedMesh(grassGeo, grassMat, this.grassCount);
@@ -966,7 +974,7 @@ class PlanetVisual {
           envMapIntensity: 0.16,
           side: THREE.DoubleSide
         });
-        this.grassFarFadeUniforms = attachBillboardLodFade(grassFarMat, planet.radius, 0.58, 0.78, 1.55, 1.95);
+        this.grassFarFadeUniforms = attachBillboardLodFade(grassFarMat, planet.radius, 0.032, 0.05, 0.078, 0.098);
         this.grassFarInstanced = new THREE.InstancedMesh(grassFarGeo, grassFarMat, this.grassFarCount);
         this.grassFarInstanced.setColorAt(0, initWhite);
         this.grassFarInstanced.visible = false;
@@ -1037,10 +1045,13 @@ class PlanetVisual {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geo.setAttribute("aRawElev", new THREE.BufferAttribute(rawElevs, 1));
+    geo.setAttribute("aFeatures", new THREE.BufferAttribute(new Float32Array(vertCount), 1));
+    geo.setAttribute("aParent", new THREE.BufferAttribute(new Float32Array(vertCount * 4), 4));
+    geo.setAttribute("aParentElev", new THREE.BufferAttribute(new Float32Array(vertCount * 2), 2));
     geo.setIndex(indices);
     return geo;
   }
-  rebuildWorldLockedPatch(mesh, gridSize, basis, centerU, centerV, spanUv, detailOctaves, baseMesoWeight, baseMicroWeight, morphLayer, outCenterDir, outSpec, skirtDropKm = 0) {
+  rebuildWorldLockedPatch(mesh, gridSize, basis, centerU, centerV, spanUv, parent, parentSpec, outSpec, skirtDropKm) {
     const geo = mesh.geometry;
     const pos = geo.attributes.position;
     const rawElevAttr = geo.attributes.aRawElev;
@@ -1048,7 +1059,12 @@ class PlanetVisual {
     const dirVec = new THREE.Vector3();
     const crossCheck = new THREE.Vector3().crossVectors(basis.uAxis, basis.vAxis);
     const flipV = crossCheck.dot(basis.normal) < 0 ? -1 : 1;
-    outCenterDir.copy(basis.normal).addScaledVector(basis.uAxis, centerU).addScaledVector(basis.vAxis, centerV).normalize();
+    // Reuse unblended samples on the overlapping grid, never the old apron.
+    const previous = outSpec.normal.equals(basis.normal) ? outSpec.samples : null;
+    const shiftX = Math.round((centerU - outSpec.centerU) * gridSize / spanUv);
+    const shiftZ = Math.round((centerV - outSpec.centerV) * gridSize * flipV / spanUv);
+    const samples = new Array(pos.count);
+    outSpec.samples = samples;
     outSpec.normal.copy(basis.normal);
     outSpec.uAxis.copy(basis.uAxis);
     outSpec.vAxis.copy(basis.vAxis);
@@ -1061,13 +1077,10 @@ class PlanetVisual {
     const vertCount = pos.count;
     if (this._morphConformT.length < vertCount) {
       this._morphConformT = new Float32Array(vertCount);
-      this._morphParentNorm = new Float32Array(vertCount * 3);
     }
     const conformT = this._morphConformT;
-    const parentNorm = this._morphParentNorm;
     const parentHit = this._parentSampleTmp;
-    const globalGeo = this.globalMesh.geometry;
-    const mesoGeo = this.mesoPatch.geometry;
+    const { aParent, aParentElev, aFeatures, aRegional } = geo.attributes;
 
     let idx = 0;
     for (let iz = 0; iz <= gridSize; iz++) {
@@ -1077,38 +1090,27 @@ class PlanetVisual {
       for (let ix = 0; ix <= gridSize; ix++) {
         const fx = ix / gridSize - 0.5;
         const u = centerU + fx * spanUv;
-        const edgeDist = Math.max(Math.abs(fx), Math.abs(fzRaw));
-        const edgeM = computePatchEdgeMorph(fx, fzRaw);
-        // No altitude or edge fade in the geometry detail: patch heights match the coarse mesh everywhere
-        const vertMesoW = baseMesoWeight;
-        const vertMicroW = morphLayer === "micro" ? baseMicroWeight : 0;
         dirVec.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-        const sample = samplePlanetTerrain(
-          [dirVec.x, dirVec.y, dirVec.z],
-          this.planet.terrain,
-          detailOctaves,
-          vertMesoW,
-          vertMicroW
-        );
+        const px = ix + shiftX;
+        const pz = iz + shiftZ;
+        const sample = previous && px >= 0 && px <= gridSize && pz >= 0 && pz <= gridSize
+          ? previous[pz * (gridSize + 1) + px]
+          : samplePlanetTerrain([dirVec.x, dirVec.y, dirVec.z], this.planet.terrain, parentSpec ? 7 : 5);
+        samples[idx] = sample;
+        if (aRegional) aRegional.setXY(idx, sample.regionalHeight, sample.relief);
         let r = R + sample.elevationKm;
         let rawElev = sample.rawNormalized;
-
-        const cT = smoothstep(0.22, 0.472, edgeDist);
-        conformT[idx] = 0;
-        if (cT > 0) {
-          const hitOk = morphLayer === "meso"
-            ? sampleGlobalSurface(globalGeo, this.globalSegW, this.globalSegH, dirVec.x, dirVec.y, dirVec.z, parentHit)
-            : samplePatchSurface(mesoGeo, this.lastMesoSpec, dirVec.x, dirVec.y, dirVec.z, parentHit);
-          if (hitOk) {
-            conformT[idx] = cT;
-            r = r * (1 - cT) + parentHit.r * cT;
-            rawElev = rawElev * (1 - cT) + parentHit.rawElev * cT;
-            const nIdx = idx * 3;
-            parentNorm[nIdx] = parentHit.nx;
-            parentNorm[nIdx + 1] = parentHit.ny;
-            parentNorm[nIdx + 2] = parentHit.nz;
-          }
-        }
+        const hit = parentSpec
+          ? samplePatchSurface(parent.geometry, parentSpec, dirVec.x, dirVec.y, dirVec.z, parentHit)
+          : sampleGlobalSurface(parent.geometry, this.globalSegW, this.globalSegH, dirVec.x, dirVec.y, dirVec.z, parentHit);
+        if (!hit) throw new Error(`Cannot sample parent terrain on ${this.planet.name}`);
+        const cT = 1 - computePatchEdgeMorph(fx, fzRaw);
+        conformT[idx] = cT;
+        r += (parentHit.r - r) * cT;
+        rawElev += (parentHit.rawElev - rawElev) * cT;
+        aParent.setXYZW(idx, parentHit.nx, parentHit.ny, parentHit.nz, parentHit.r - r);
+        aParentElev.setXY(idx, parentHit.rawElev, parentHit.features);
+        aFeatures.setX(idx, sample.features + (parentHit.features - sample.features) * cT);
 
         pos.setXYZ(idx, dirVec.x * r, dirVec.y * r, dirVec.z * r);
         rawElevAttr.setX(idx, rawElev);
@@ -1117,15 +1119,16 @@ class PlanetVisual {
     }
     pos.needsUpdate = true;
     rawElevAttr.needsUpdate = true;
+    aParent.needsUpdate = aParentElev.needsUpdate = aFeatures.needsUpdate = true;
+    if (aRegional) aRegional.needsUpdate = true;
     geo.computeVertexNormals();
     const normAttr = geo.attributes.normal;
     for (let i = 0; i < idx; i++) {
       const cT = conformT[i];
       if (cT > 0) {
-        const nIdx = i * 3;
-        const nx = normAttr.getX(i) * (1 - cT) + parentNorm[nIdx] * cT;
-        const ny = normAttr.getY(i) * (1 - cT) + parentNorm[nIdx + 1] * cT;
-        const nz = normAttr.getZ(i) * (1 - cT) + parentNorm[nIdx + 2] * cT;
+        const nx = normAttr.getX(i) * (1 - cT) + aParent.getX(i) * cT;
+        const ny = normAttr.getY(i) * (1 - cT) + aParent.getY(i) * cT;
+        const nz = normAttr.getZ(i) * (1 - cT) + aParent.getZ(i) * cT;
         const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
         normAttr.setXYZ(i, nx / len, ny / len, nz / len);
       }
@@ -1149,11 +1152,34 @@ class PlanetVisual {
       }
       pos.needsUpdate = true;
     }
+    geo.computeBoundingSphere();
   }
-  /**
-   * Deterministically populates world-locked sculpted boulders, realistic multi-frond pine/jungle
-   * groves with grounded contact shadows, and wispy meadow grass tufts!
-   */
+  // Walking and the chase camera need the rendered ground, including patch morphs.
+  surfaceRadiusAt(dir, normal) {
+    const spec = this.lastMicroSpec;
+    if (!this.microPatch?.visible) return null;
+    const denom = dir.dot(spec.normal);
+    if (denom <= 0.05) return null;
+    const u = dir.dot(spec.uAxis) / denom;
+    const v = dir.dot(spec.vAxis) / denom;
+    if (Math.max(Math.abs(u - spec.centerU), Math.abs(v - spec.centerV)) >= 0.49 * spec.spanUv) return null;
+    const hit = this.propSurface(dir, u, v);
+    if (normal) normal.set(hit.nx, hit.ny, hit.nz);
+    return hit.r;
+  }
+  // Scatter must rest on the actual triangle, not an unresolved peak or hollow.
+  propSurface(dir, u, v) {
+    const spec = this.lastNearSpec;
+    const near = this.nearPatch?.visible &&
+      Math.max(Math.abs(u - spec.centerU), Math.abs(v - spec.centerV)) < 0.48 * spec.spanUv;
+    const hit = this._parentSampleTmp;
+    const found = samplePatchSurface(near ? this.nearPatch.geometry : this.microPatch.geometry,
+      near ? spec : this.lastMicroSpec, dir.x, dir.y, dir.z, hit);
+    if (!found) throw new Error(`Cannot ground surface prop on ${this.planet.name}`);
+    const mesh = near ? this.nearPatch : this.microPatch;
+    hit.r += hit.parentOffset * (1 - mesh.material.uniforms.uPatchWeight.value);
+    return hit;
+  }
   rebuildSurfaceProps(basis, cellU, cellV) {
     if (!this.planet.landable) {
       this.rockInstanced.visible = false;
@@ -1171,14 +1197,14 @@ class PlanetVisual {
     const dir = new THREE.Vector3();
     const upVec = new THREE.Vector3(0, 1, 0);
     const tint = new THREE.Color();
-    const rockStepKm = 0.16;
+    const rockStepKm = rockSpacing;
     const rockStepUv = rockStepKm / R;
     const rockCenterI = Math.round(cellU * R / rockStepKm);
     const rockCenterJ = Math.round(cellV * R / rockStepKm);
     let rIdx = 0;
     for (let dj = -10; dj <= 10 && rIdx < this.rockCount; dj++) {
       for (let di = -10; di <= 10 && rIdx < this.rockCount; di++) {
-        if ((di * di + dj * dj) * rockStepKm * rockStepKm > 2.45) continue;
+        if (di * di + dj * dj > 100) continue;
         const gi = rockCenterI + di;
         const gj = rockCenterJ + dj;
         const h0 = hashCell(gi, gj, basis.face, seed + 101);
@@ -1188,11 +1214,11 @@ class PlanetVisual {
         const u = (gi + ju) * rockStepUv;
         const v = (gj + jv) * rockStepUv;
         dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-        const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 7);
-        if (sample.isOcean) continue;
+        const sample = this.propSurface(dir, u, v);
+        if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel) continue;
         const sizeRand = hashCell(gi, gj, basis.face, seed + 109);
-        const rockRadiusKm = 5e-3 + Math.pow(sizeRand, 2) * 0.022;
-        const rPos = R + sample.elevationKm - rockRadiusKm * 0.14;
+        const rockRadiusKm = 0.00032 + Math.pow(sizeRand, 3) * 0.0035;
+        const rPos = sample.r - rockRadiusKm * 0.14;
         dummy.position.copy(dir).multiplyScalar(rPos);
         dummy.quaternion.setFromUnitVectors(upVec, dir);
         dummy.rotateY(hashCell(gi, gj, basis.face, seed + 113) * Math.PI * 2);
@@ -1203,50 +1229,42 @@ class PlanetVisual {
         dummy.updateMatrix();
         this.rockInstanced.setMatrixAt(rIdx, dummy.matrix);
         const shade = 0.58 + hashCell(gi, gj, basis.face, seed + 139) * 0.34;
-        tint.setRGB(
-          Math.min(1, (0.58 + sample.color[0] * 0.28) * shade),
-          Math.min(1, (0.56 + sample.color[1] * 0.26) * shade),
-          Math.min(1, (0.52 + sample.color[2] * 0.24) * shade)
-        );
+        tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
         this.rockInstanced.setColorAt(rIdx, tint);
         rIdx++;
       }
     }
-    dummy.scale.set(0, 0, 0);
-    dummy.updateMatrix();
-    for (let i = rIdx; i < this.rockCount; i++) {
-      this.rockInstanced.setMatrixAt(i, dummy.matrix);
-    }
+    this.rockInstanced.count = rIdx;
     this.rockInstanced.instanceMatrix.needsUpdate = true;
     if (this.rockInstanced.instanceColor) this.rockInstanced.instanceColor.needsUpdate = true;
     this.rockInstanced.visible = rIdx > 0;
     if (this.treeCanopyInstanced) {
-      const treeStepKm = 0.155;
+      const treeStepKm = treeSpacing;
       const treeStepUv = treeStepKm / R;
       const tCenterI = Math.round(cellU * R / treeStepKm);
       const tCenterJ = Math.round(cellV * R / treeStepKm);
       let tIdx = 0;
       for (let dj = -12; dj <= 12 && tIdx < this.treeCount; dj++) {
         for (let di = -12; di <= 12 && tIdx < this.treeCount; di++) {
-          if ((di * di + dj * dj) * treeStepKm * treeStepKm > 3.45) continue;
+          if (di * di + dj * dj > 144) continue;
           const gi = tCenterI + di;
           const gj = tCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 211);
           const groveWave = Math.sin(gi * 0.34 + seed) * Math.cos(gj * 0.32 - seed * 0.5) + 0.45 * Math.sin((gi + gj) * 0.22);
-          const threshold = biome === "emerald_jungle" ? 0.8 : biome === "terrestrial" ? 0.72 : 0.54;
-          if (prob > threshold + groveWave * 0.3) continue;
+          const threshold = biome === "emerald_jungle" ? 0.75 : biome === "terrestrial" ? 0.46 : 0.36;
+          if (prob > threshold + groveWave * 0.68) continue;
           const ju = (hashCell(gi, gj, basis.face, seed + 223) - 0.5) * 0.9;
           const jv = (hashCell(gi, gj, basis.face, seed + 227) - 0.5) * 0.9;
           const u = (gi + ju) * treeStepUv;
           const v = (gj + jv) * treeStepUv;
           dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-          const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 7);
-          if (sample.isOcean) continue;
-          if (biome === "terrestrial" && (sample.normalized > 0.62 || Math.abs(dir.y) > 0.8)) continue;
+          const sample = this.propSurface(dir, u, v);
+          if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel + 0.004) continue;
+          if (biome === "terrestrial" && (sample.rawElev > 0.62 || Math.abs(dir.y) > 0.8)) continue;
           const hRand = hashCell(gi, gj, basis.face, seed + 229);
-          const treeHeightKm = 0.028 + hRand * 0.034;
-          const treeWidthKm = treeHeightKm * (0.78 + hashCell(gi, gj, basis.face, seed + 233) * 0.3);
-          const rPos = R + sample.elevationKm - 45e-4;
+          const treeHeightKm = 0.007 + hRand * 0.016;
+          const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
+          const rPos = sample.r - 0.00045;
           dummy.position.copy(dir).multiplyScalar(rPos);
           dummy.quaternion.setFromUnitVectors(upVec, dir);
           dummy.rotateY(hashCell(gi, gj, basis.face, seed + 239) * Math.PI * 2);
@@ -1259,7 +1277,8 @@ class PlanetVisual {
           }
           this.treeCanopyInstanced.setMatrixAt(tIdx, dummy.matrix);
           if (this.treeShadowInstanced) {
-            shadowDummy.position.copy(dir).multiplyScalar(R + sample.elevationKm + 16e-4);
+            shadowDummy.position.copy(dir).multiplyScalar(sample.r + 0.00025);
+            dir.set(sample.nx, sample.ny, sample.nz);
             shadowDummy.quaternion.setFromUnitVectors(upVec, dir);
             shadowDummy.scale.set(treeWidthKm * 1.1, treeWidthKm * 1.1, treeWidthKm * 1.1);
             shadowDummy.updateMatrix();
@@ -1283,13 +1302,9 @@ class PlanetVisual {
           tIdx++;
         }
       }
-      dummy.scale.set(0, 0, 0);
-      dummy.updateMatrix();
-      for (let i = tIdx; i < this.treeCount; i++) {
-        if (this.treeTrunkInstanced) this.treeTrunkInstanced.setMatrixAt(i, dummy.matrix);
-        if (this.treeShadowInstanced) this.treeShadowInstanced.setMatrixAt(i, dummy.matrix);
-        this.treeCanopyInstanced.setMatrixAt(i, dummy.matrix);
-      }
+      this.treeCanopyInstanced.count = tIdx;
+      if (this.treeTrunkInstanced) this.treeTrunkInstanced.count = tIdx;
+      if (this.treeShadowInstanced) this.treeShadowInstanced.count = tIdx;
       if (this.treeTrunkInstanced) {
         this.treeTrunkInstanced.instanceMatrix.needsUpdate = true;
         this.treeTrunkInstanced.visible = tIdx > 0;
@@ -1303,14 +1318,14 @@ class PlanetVisual {
       this.treeCanopyInstanced.visible = tIdx > 0;
     }
     if (this.grassInstanced) {
-      const grassStepKm = 0.1;
+      const grassStepKm = grassSpacing;
       const grassStepUv = grassStepKm / R;
       const gCenterI = Math.round(cellU * R / grassStepKm);
       const gCenterJ = Math.round(cellV * R / grassStepKm);
       let gIdx = 0;
-      for (let dj = -11; dj <= 11 && gIdx < this.grassCount; dj++) {
-        for (let di = -11; di <= 11 && gIdx < this.grassCount; di++) {
-          if ((di * di + dj * dj) * grassStepKm * grassStepKm > 1.15) continue;
+      for (let dj = -19; dj <= 19 && gIdx < this.grassCount; dj++) {
+        for (let di = -19; di <= 19 && gIdx < this.grassCount; di++) {
+          if (di * di + dj * dj > 361) continue;
           const gi = gCenterI + di;
           const gj = gCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 307);
@@ -1320,13 +1335,14 @@ class PlanetVisual {
           const u = (gi + ju) * grassStepUv;
           const v = (gj + jv) * grassStepUv;
           dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-          const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 7);
-          if (sample.isOcean || sample.normalized > 0.58) continue;
+          const sample = this.propSurface(dir, u, v);
+          if (sample.rawElev < this.planet.terrain.oceanLevel + 0.01 || sample.rawElev > 0.58) continue;
           const sRand = hashCell(gi, gj, basis.face, seed + 317);
-          const grassWKm = 0.014 + sRand * 0.015;
-          const grassHKm = 65e-4 + sRand * 75e-4;
-          const rPos = R + sample.elevationKm - 6e-4;
+          const grassWKm = 0.00065 + sRand * 0.00145;
+          const grassHKm = 0.0003 + sRand * 0.00055;
+          const rPos = sample.r - 0.00008;
           dummy.position.copy(dir).multiplyScalar(rPos);
+          dir.set(sample.nx, sample.ny, sample.nz);
           dummy.quaternion.setFromUnitVectors(upVec, dir);
           dummy.rotateY(hashCell(gi, gj, basis.face, seed + 331) * Math.PI * 2);
           dummy.scale.set(grassWKm, grassHKm, grassWKm);
@@ -1342,11 +1358,7 @@ class PlanetVisual {
           gIdx++;
         }
       }
-      dummy.scale.set(0, 0, 0);
-      dummy.updateMatrix();
-      for (let i = gIdx; i < this.grassCount; i++) {
-        this.grassInstanced.setMatrixAt(i, dummy.matrix);
-      }
+      this.grassInstanced.count = gIdx;
       this.grassInstanced.instanceMatrix.needsUpdate = true;
       if (this.grassInstanced.instanceColor) this.grassInstanced.instanceColor.needsUpdate = true;
       this.grassInstanced.visible = gIdx > 0;
@@ -1372,7 +1384,7 @@ class PlanetVisual {
     const dir = new THREE.Vector3();
     const tint = new THREE.Color();
 
-    const rockStepKm = 0.16;
+    const rockStepKm = rockSpacing;
     const rockStepUv = rockStepKm / R;
     const rCenterI = Math.round(cellU * R / rockStepKm);
     const rCenterJ = Math.round(cellV * R / rockStepKm);
@@ -1380,8 +1392,7 @@ class PlanetVisual {
     let rfIdx = 0;
     for (let dj = -24; dj <= 24 && rfIdx < this.rockFarCount; dj++) {
       for (let di = -24; di <= 24 && rfIdx < this.rockFarCount; di++) {
-        const dKmSq = (di * di + dj * dj) * rockStepKm * rockStepKm;
-        if (dKmSq < 0.3 || dKmSq > 15.2) continue;
+        if (di * di + dj * dj > 576) continue;
         const gi = rCenterI + di;
         const gj = rCenterJ + dj;
         const h0 = hashCell(gi, gj, basis.face, seed + 101);
@@ -1391,11 +1402,11 @@ class PlanetVisual {
         const u = (gi + ju) * rockStepUv;
         const v = (gj + jv) * rockStepUv;
         dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-        const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 6);
-        if (sample.isOcean) continue;
+        const sample = this.propSurface(dir, u, v);
+        if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel) continue;
         const sizeRand = hashCell(gi, gj, basis.face, seed + 109);
-        const rockRadiusKm = 5e-3 + Math.pow(sizeRand, 2) * 0.022;
-        const rPos = R + sample.elevationKm - rockRadiusKm * 0.14;
+        const rockRadiusKm = 0.00032 + Math.pow(sizeRand, 3) * 0.0035;
+        const rPos = sample.r - rockRadiusKm * 0.14;
         dummy.position.copy(dir).multiplyScalar(rPos);
         dummy.updateMatrix();
         this.rockFarInstanced.setMatrixAt(rfIdx, dummy.matrix);
@@ -1403,25 +1414,19 @@ class PlanetVisual {
         const hKm = rockRadiusKm * (0.5 + hashCell(gi, gj, basis.face, seed + 131) * 0.48);
         rockScales.setXY(rfIdx, wKm, hKm);
         const shade = 0.52 + hashCell(gi, gj, basis.face, seed + 139) * 0.3;
-        tint.setRGB(
-          Math.min(1, (0.52 + sample.color[0] * 0.28) * shade),
-          Math.min(1, (0.5 + sample.color[1] * 0.26) * shade),
-          Math.min(1, (0.46 + sample.color[2] * 0.24) * shade)
-        );
+        tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
         this.rockFarInstanced.setColorAt(rfIdx, tint);
         rfIdx++;
       }
     }
-    for (let i = rfIdx; i < this.rockFarCount; i++) {
-      rockScales.setXY(i, 0, 0);
-    }
+    this.rockFarInstanced.count = rfIdx;
     this.rockFarInstanced.instanceMatrix.needsUpdate = true;
     rockScales.needsUpdate = true;
     if (this.rockFarInstanced.instanceColor) this.rockFarInstanced.instanceColor.needsUpdate = true;
     this.rockFarInstanced.visible = rfIdx > 0;
 
     if (this.treeFarInstanced) {
-      const treeStepKm = 0.155;
+      const treeStepKm = treeSpacing;
       const treeStepUv = treeStepKm / R;
       const tCenterI = Math.round(cellU * R / treeStepKm);
       const tCenterJ = Math.round(cellV * R / treeStepKm);
@@ -1429,30 +1434,29 @@ class PlanetVisual {
       let tfIdx = 0;
       for (let dj = -32; dj <= 32 && tfIdx < this.treeFarCount; dj++) {
         for (let di = -32; di <= 32 && tfIdx < this.treeFarCount; di++) {
-          const dKmSq = (di * di + dj * dj) * treeStepKm * treeStepKm;
-          if (dKmSq < 0.56 || dKmSq > 24) continue;
+          if (di * di + dj * dj > 1024) continue;
           const gi = tCenterI + di;
           const gj = tCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 211);
           const groveWave = Math.sin(gi * 0.34 + seed) * Math.cos(gj * 0.32 - seed * 0.5) + 0.45 * Math.sin((gi + gj) * 0.22);
-          const threshold = biome === "emerald_jungle" ? 0.8 : biome === "terrestrial" ? 0.72 : 0.54;
-          if (prob > threshold + groveWave * 0.3) continue;
+          const threshold = biome === "emerald_jungle" ? 0.75 : biome === "terrestrial" ? 0.46 : 0.36;
+          if (prob > threshold + groveWave * 0.68) continue;
           const ju = (hashCell(gi, gj, basis.face, seed + 223) - 0.5) * 0.9;
           const jv = (hashCell(gi, gj, basis.face, seed + 227) - 0.5) * 0.9;
           const u = (gi + ju) * treeStepUv;
           const v = (gj + jv) * treeStepUv;
           dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-          const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 6);
-          if (sample.isOcean) continue;
-          if (biome === "terrestrial" && (sample.normalized > 0.62 || Math.abs(dir.y) > 0.8)) continue;
+          const sample = this.propSurface(dir, u, v);
+          if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel + 0.004) continue;
+          if (biome === "terrestrial" && (sample.rawElev > 0.62 || Math.abs(dir.y) > 0.8)) continue;
           const hRand = hashCell(gi, gj, basis.face, seed + 229);
-          const treeHeightKm = 0.028 + hRand * 0.034;
-          const treeWidthKm = treeHeightKm * (0.9 + hashCell(gi, gj, basis.face, seed + 233) * 0.32);
-          const rPos = R + sample.elevationKm - 45e-4;
+          const treeHeightKm = 0.007 + hRand * 0.016;
+          const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
+          const rPos = sample.r - 0.00045;
           dummy.position.copy(dir).multiplyScalar(rPos);
           dummy.updateMatrix();
           this.treeFarInstanced.setMatrixAt(tfIdx, dummy.matrix);
-          treeScales.setXY(tfIdx, treeWidthKm, treeHeightKm);
+          treeScales.setXY(tfIdx, treeWidthKm * (this.treeTrunkInstanced ? 1.35 : 1), treeHeightKm);
           const vHue = hashCell(gi, gj, basis.face, seed + 241);
           if (biome === "terrestrial") {
             tint.setRGB(0.44 + vHue * 0.18, 0.52 + vHue * 0.15, 0.38 + vHue * 0.12);
@@ -1471,9 +1475,7 @@ class PlanetVisual {
           tfIdx++;
         }
       }
-      for (let i = tfIdx; i < this.treeFarCount; i++) {
-        treeScales.setXY(i, 0, 0);
-      }
+      this.treeFarInstanced.count = tfIdx;
       this.treeFarInstanced.instanceMatrix.needsUpdate = true;
       treeScales.needsUpdate = true;
       if (this.treeFarInstanced.instanceColor) this.treeFarInstanced.instanceColor.needsUpdate = true;
@@ -1481,7 +1483,7 @@ class PlanetVisual {
     }
 
     if (this.grassFarInstanced) {
-      const grassStepKm = 0.1;
+      const grassStepKm = grassSpacing;
       const grassStepUv = grassStepKm / R;
       const gCenterI = Math.round(cellU * R / grassStepKm);
       const gCenterJ = Math.round(cellV * R / grassStepKm);
@@ -1489,8 +1491,7 @@ class PlanetVisual {
       let gfIdx = 0;
       for (let dj = -24; dj <= 24 && gfIdx < this.grassFarCount; dj++) {
         for (let di = -24; di <= 24 && gfIdx < this.grassFarCount; di++) {
-          const dKmSq = (di * di + dj * dj) * grassStepKm * grassStepKm;
-          if (dKmSq < 0.04 || dKmSq > 5.52) continue;
+          if (di * di + dj * dj > 576) continue;
           const gi = gCenterI + di;
           const gj = gCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 307);
@@ -1500,12 +1501,12 @@ class PlanetVisual {
           const u = (gi + ju) * grassStepUv;
           const v = (gj + jv) * grassStepUv;
           dir.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
-          const sample = samplePlanetTerrain([dir.x, dir.y, dir.z], this.planet.terrain, 6);
-          if (sample.isOcean || sample.normalized > 0.58) continue;
+          const sample = this.propSurface(dir, u, v);
+          if (sample.rawElev < this.planet.terrain.oceanLevel + 0.01 || sample.rawElev > 0.58) continue;
           const sRand = hashCell(gi, gj, basis.face, seed + 317);
-          const grassWKm = 0.02 + sRand * 0.02;
-          const grassHKm = 8e-3 + sRand * 9e-3;
-          const rPos = R + sample.elevationKm - 8e-4;
+          const grassWKm = 0.00065 + sRand * 0.00145;
+          const grassHKm = 0.0003 + sRand * 0.00055;
+          const rPos = sample.r - 0.00008;
           dummy.position.copy(dir).multiplyScalar(rPos);
           dummy.updateMatrix();
           this.grassFarInstanced.setMatrixAt(gfIdx, dummy.matrix);
@@ -1520,9 +1521,7 @@ class PlanetVisual {
           gfIdx++;
         }
       }
-      for (let i = gfIdx; i < this.grassFarCount; i++) {
-        grassScales.setXY(i, 0, 0);
-      }
+      this.grassFarInstanced.count = gfIdx;
       this.grassFarInstanced.instanceMatrix.needsUpdate = true;
       grassScales.needsUpdate = true;
       if (this.grassFarInstanced.instanceColor) this.grassFarInstanced.instanceColor.needsUpdate = true;
@@ -1609,21 +1608,27 @@ class PlanetVisual {
     }
     const R = this.planet.radius;
     const lod = computeTerrainLodMorph(shipAltitudeKm, R);
+    if (this.nearPatch) this.nearPatch.visible = false;
+    this.microMat.uniforms.uDiscardHalfSpan.value = -1;
     if (isDominant && this.planet.landable && lod.mesoActive) {
+      // Cancel the rotating planet's kilometre-scale translation in double
+      // precision. Integer km keep the same local origin on CPU and GPU.
+      const { uPatchOrigin, uPatchWorldOrigin } = this.surfaceMat.uniforms;
+      uPatchOrigin.value.copy(planetRelToCam).negate().applyQuaternion(this._invBodyQuat).round();
+      uPatchWorldOrigin.value.copy(uPatchOrigin.value).applyQuaternion(this._bodyQuat).add(planetRelToCam);
       const basis = projectToCubeFace(shipLocalDir);
       const mesoSpanKm = Math.min(115, R * 0.62);
-      const mesoStepKm = Math.min(3.5, mesoSpanKm * 0.05);
+      const mesoStepKm = mesoSpanKm * 4 / this.mesoGridSize;
       const mesoStepUv = mesoStepKm / R;
       const mesoCellU = Math.round(basis.u / mesoStepUv) * mesoStepUv;
       const mesoCellV = Math.round(basis.v / mesoStepUv) * mesoStepUv;
       const mesoKey = `${basis.face}:${Math.round(basis.u / mesoStepUv)}:${Math.round(basis.v / mesoStepUv)}`;
-      // Full geometric detail at every altitude: LOD only changes which mesh is shown, so all layers agree on height (no pop/shift)
-      const qMesoW = 1;
+      this.mesoMat.uniforms.uPatchWeight.value = lod.mesoWeight;
       this.mesoPatch.visible = true;
       let mesoRebuilt = false;
-      if (mesoKey !== this.lastMesoKey || Math.abs(qMesoW - this.lastMesoWeight) >= 0.02) {
+      if (mesoKey !== this.lastMesoKey) {
         this.lastMesoKey = mesoKey;
-        this.lastMesoWeight = qMesoW;
+        this.lastMicroKey = "";
         mesoRebuilt = true;
         this.rebuildWorldLockedPatch(
           this.mesoPatch,
@@ -1632,32 +1637,25 @@ class PlanetVisual {
           mesoCellU,
           mesoCellV,
           mesoSpanKm / R,
-          6,
-          qMesoW,
-          0,
-          "meso",
-          this.lastMesoCenter,
+          this.globalMesh,
+          null,
           this.lastMesoSpec,
           0.08
         );
       }
-      this.surfaceMat.uniforms.uDiscardNormal.value.copy(this.lastMesoSpec.normal);
-      this.surfaceMat.uniforms.uDiscardUAxis.value.copy(this.lastMesoSpec.uAxis);
-      this.surfaceMat.uniforms.uDiscardVAxis.value.copy(this.lastMesoSpec.vAxis);
-      this.surfaceMat.uniforms.uDiscardCenterUV.value.set(this.lastMesoSpec.centerU, this.lastMesoSpec.centerV);
-      this.surfaceMat.uniforms.uDiscardHalfSpan.value = (0.5 - 0.98 / this.mesoGridSize) * this.lastMesoSpec.spanUv;
+      cutPatch(this.globalMesh, this.lastMesoSpec);
       if (lod.microActive) {
         const microSpanKm = Math.min(8.4, R * 0.12);
-        const microStepKm = Math.min(0.35, microSpanKm * 0.06);
+        const microStepKm = microSpanKm * 4 / this.microGridSize;
         const microStepUv = microStepKm / R;
         const microCellU = Math.round(basis.u / microStepUv) * microStepUv;
         const microCellV = Math.round(basis.v / microStepUv) * microStepUv;
         const microKey = `${basis.face}:${Math.round(basis.u / microStepUv)}:${Math.round(basis.v / microStepUv)}`;
-        const qMicroW = 1;
+        this.microMat.uniforms.uPatchWeight.value = lod.microWeight;
         this.microPatch.visible = true;
-        if (mesoRebuilt || microKey !== this.lastMicroKey || Math.abs(qMicroW - this.lastMicroWeight) >= 0.02) {
+        if (mesoRebuilt || microKey !== this.lastMicroKey) {
           this.lastMicroKey = microKey;
-          this.lastMicroWeight = qMicroW;
+          this.lastNearKey = "";
           this.rebuildWorldLockedPatch(
             this.microPatch,
             this.microGridSize,
@@ -1665,32 +1663,51 @@ class PlanetVisual {
             microCellU,
             microCellV,
             microSpanKm / R,
-            7,
-            qMesoW,
-            qMicroW,
-            "micro",
-            this.lastMicroCenter,
+            this.mesoPatch,
+            this.lastMesoSpec,
             this.lastMicroSpec,
             0.015
           );
         }
-        this.mesoMat.uniforms.uDiscardNormal.value.copy(this.lastMicroSpec.normal);
-        this.mesoMat.uniforms.uDiscardUAxis.value.copy(this.lastMicroSpec.uAxis);
-        this.mesoMat.uniforms.uDiscardVAxis.value.copy(this.lastMicroSpec.vAxis);
-        this.mesoMat.uniforms.uDiscardCenterUV.value.set(this.lastMicroSpec.centerU, this.lastMicroSpec.centerV);
-        this.mesoMat.uniforms.uDiscardHalfSpan.value = (0.5 - 0.98 / this.microGridSize) * this.lastMicroSpec.spanUv;
+        cutPatch(this.mesoPatch, this.lastMicroSpec);
+        if (shipAltitudeKm < 1.4) {
+          const grid = 64;
+          const span = Math.min(0.48, microSpanKm * 0.4) / R;
+          const step = span * 8 / grid;
+          const i = Math.round(basis.u / step);
+          const j = Math.round(basis.v / step);
+          const key = `${basis.face}:${i}:${j}`;
+          if (!this.nearPatch) {
+            this.nearPatch = new THREE.Mesh(this.createPatchGeometry(grid), this.nearMaterial());
+            this.nearPatch.geometry.setAttribute("aRegional", new THREE.BufferAttribute(new Float32Array((grid + 1) ** 2 * 2), 2));
+            this.nearPatch.receiveShadow = true;
+            this.surfaceGroup.add(this.nearPatch);
+          }
+          if (key !== this.lastNearKey) {
+            this.rebuildWorldLockedPatch(this.nearPatch, grid, basis, i * step, j * step, span,
+              this.microPatch, this.lastMicroSpec, this.lastNearSpec, 0.002);
+            this.lastNearKey = key;
+          }
+          this.nearPatch.visible = true;
+          this.nearPatch.material.uniforms.uPatchWeight.value = 1 - smoothstep(0.18, 1.4, shipAltitudeKm);
+          cutPatch(this.microPatch, this.lastNearSpec);
+        }
       } else {
         this.microPatch.visible = false;
         this.mesoMat.uniforms.uDiscardHalfSpan.value = -1;
       }
       const anyPropsActive = lod.treeFade > 5e-3 || lod.rockFade > 5e-3 || lod.grassFade > 5e-3;
       const anyFarPropsActive = lod.farTreeFade > 5e-3 || lod.farRockFade > 5e-3 || lod.farGrassFade > 5e-3;
+      // Re-ground only at small morph increments rather than rebuilding every frame.
+      const propSurfaceKey = this.nearPatch?.visible
+        ? `near:${this.lastNearKey}:${Math.round(this.nearPatch.material.uniforms.uPatchWeight.value * 12)}`
+        : `micro:${this.lastMicroKey}:${Math.round(lod.microWeight * 12)}`;
       this._shipLocalPosTmp.copy(shipLocalDir).normalize();
       if (anyPropsActive) {
-        const propStepUv = 0.4 / R;
+        const propStepUv = (lod.grassFade > 0 ? 0.028 : 0.12) / R;
         const propCellU = Math.round(basis.u / propStepUv) * propStepUv;
         const propCellV = Math.round(basis.v / propStepUv) * propStepUv;
-        const propKey = `${basis.face}:${Math.round(basis.u / propStepUv)}:${Math.round(basis.v / propStepUv)}`;
+        const propKey = `${propSurfaceKey}:${propCellU}:${propCellV}`;
         if (propKey !== this.lastPropKey) {
           this.lastPropKey = propKey;
           this.rebuildSurfaceProps(basis, propCellU, propCellV);
@@ -1722,10 +1739,10 @@ class PlanetVisual {
         if (this.grassInstanced) this.grassInstanced.visible = false;
       }
       if (anyFarPropsActive) {
-        const farStepUv = 0.75 / R;
+        const farStepUv = (lod.farGrassFade > 0 ? 0.028 : 0.24) / R;
         const farCellU = Math.round(basis.u / farStepUv) * farStepUv;
         const farCellV = Math.round(basis.v / farStepUv) * farStepUv;
-        const farKey = `${basis.face}:${Math.round(basis.u / farStepUv)}:${Math.round(basis.v / farStepUv)}`;
+        const farKey = `${propSurfaceKey}:${farCellU}:${farCellV}`;
         if (farKey !== this.lastFarPropKey) {
           this.lastFarPropKey = farKey;
           this.rebuildFarSurfaceProps(basis, farCellU, farCellV);

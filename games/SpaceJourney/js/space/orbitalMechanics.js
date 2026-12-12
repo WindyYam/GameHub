@@ -262,7 +262,7 @@ function computeSurfaceNormalAndSlope(planet, localDir) {
   const ref = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const t1 = vecNorm(vecCross(ref, up));
   const t2 = vecCross(up, t1);
-  const eps = 18e-5;
+  const eps = Math.min(0.00018, 0.008 / planet.radius);
   const r0 = getSurfaceRadiusKm(planet, up, 7);
   const dir1 = vecNorm(vecAdd(up, vecScale(t1, eps)));
   const dir2 = vecNorm(vecAdd(up, vecScale(t2, eps)));
@@ -376,6 +376,43 @@ function computeCircularOrbitSpawn(planet, allPlanets, simTimeS, altitudeFractio
     up: radialDir
   };
 }
+// Overlook spawn: circles the planet on the day/night border (low star-phase angle) at 4 radii,
+// aimed slightly toward the nearest neighbouring planet so distant worlds stay in frame.
+function computeOverlookSpawn(planet, allPlanets, simTimeS) {
+  const bodyState = getBodyStateAtTime(planet, allPlanets, simTimeS);
+  const toStar = vecNorm(vecScale(bodyState.position, -1));
+  const side = vecNorm(vecCross([0, 1, 0], toStar));
+  const viewDir = vecNorm([
+    toStar[0] * 0.15 + side[0] * 0.99,
+    toStar[1] * 0.15 + side[1] * 0.99,
+    toStar[2] * 0.15 + side[2] * 0.99
+  ]);
+  const orbitR = planet.radius * 4;
+  const position = vecAdd(bodyState.position, vecScale(viewDir, orbitR));
+  let other = null;
+  let bestD = Infinity;
+  for (const p of allPlanets) {
+    if (p.id === planet.id || p.category !== "planet") continue;
+    const d = vecLen(vecSub(getBodyStateAtTime(p, allPlanets, simTimeS).position, bodyState.position));
+    if (d < bestD) {
+      bestD = d;
+      other = p;
+    }
+  }
+  const dirHero = vecNorm(vecSub(bodyState.position, position));
+  let forward = dirHero;
+  if (other) {
+    const otherPos = getBodyStateAtTime(other, allPlanets, simTimeS).position;
+    const dirOther = vecNorm(vecSub(otherPos, position));
+    forward = vecNorm(vecAdd(vecScale(dirHero, 0.72), vecScale(dirOther, 0.28)));
+  }
+  const prograde = vecNorm(vecCross([0, 1, 0], viewDir));
+  const vCirc = Math.sqrt(planet.mu / orbitR);
+  const velocity = vecAdd(bodyState.velocity, vecScale(prograde, vCirc));
+  const worldUp = [0, 1, 0];
+  const up = vecNorm(vecSub(worldUp, vecScale(forward, vecDot(worldUp, forward))));
+  return { position, velocity, forward, up, secondaryId: other ? other.id : null };
+}
 function computeStarOrbitSpawn(star) {
   const orbitR = star.safeOrbitRadius;
   const elevRad = star.isBlackHole ? 0.31 : star.isPulsar ? 0.28 : 0.2;
@@ -400,6 +437,7 @@ function computeStarOrbitSpawn(star) {
   };
 }
 export {
+  computeOverlookSpawn,
   DEFAULT_SHIP_CONFIG,
   FINISH_PALETTES,
   canEngageHyperdrive,
