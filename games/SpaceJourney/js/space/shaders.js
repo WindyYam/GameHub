@@ -1725,6 +1725,108 @@ function createEnginePlumeMaterial(coreHex, outerHex) {
     toneMapped: false
   });
 }
+// Blackbody colour (Tanner Helland fit, 1000–40000 K) as sRGB 0..1
+function blackbodySRGB(tK) {
+  const t = Math.max(1000, Math.min(40000, tK)) / 100;
+  const clamp255 = (v) => Math.max(0, Math.min(255, v));
+  let r;
+  let g;
+  let b;
+  if (t <= 66) {
+    r = 255;
+    g = 99.4708025861 * Math.log(t) - 161.1195681661;
+    b = t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  } else {
+    r = 329.698727446 * Math.pow(t - 60, -0.1332047592);
+    g = 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+    b = 255;
+  }
+  return [clamp255(r) / 255, clamp255(g) / 255, clamp255(b) / 255];
+}
+// Flame temperature climbs with exhaust-relative speed (log scale, 0 → 26,000 km/s hyperdrive ceiling):
+// orange-yellow at crawl speeds, white at high speed, blue-white in hyperdrive.
+const FLAME_MAX_SPEED_KMS = 26000;
+function flameTemperatureK(speedKmS) {
+  const s = Math.max(0, Math.min(1, Math.log10(1 + Math.max(0, speedKmS)) / Math.log10(1 + FLAME_MAX_SPEED_KMS)));
+  return 1800 + 18000 * Math.pow(s, 0.9);
+}
+// Writes the speed-driven core/outer flame colours into an afterburn material's uniforms
+function setAfterburnFlameColor(material, speedKmS) {
+  const tCore = flameTemperatureK(speedKmS);
+  const tOuter = Math.max(1200, tCore * 0.55);
+  material.uniforms.uCoreColor.value.setRGB(...blackbodySRGB(tCore), THREE.SRGBColorSpace);
+  material.uniforms.uOuterColor.value.setRGB(...blackbodySRGB(tOuter), THREE.SRGBColorSpace);
+  return tCore;
+}
+// Afterburner: a longer, hotter flame stretched aft of the bell when the ship is forced at full throttle.
+// Geometry runs nozzle (uv.y = 0) -> tip (uv.y = 1); uLength stretches it along the thrust axis.
+function createEngineAfterburnMaterial(coreHex, outerHex) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uAmount: { value: 0 },
+      uLength: { value: 1 },
+      uCoreColor: { value: new THREE.Color(coreHex) },
+      uOuterColor: { value: new THREE.Color(outerHex) }
+    },
+    vertexShader: (
+      /* glsl */
+      `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      uniform float uLength;
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        pos.z *= uLength;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+        #include <logdepthbuf_vertex>
+      }
+    `
+    ),
+    fragmentShader: (
+      /* glsl */
+      `
+      precision highp float;
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+
+      uniform float uTime;
+      uniform float uAmount;
+      uniform vec3 uCoreColor;
+      uniform vec3 uOuterColor;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      void main() {
+        #include <logdepthbuf_fragment>
+        if (uAmount < 0.01) discard;
+        float t = vUv.y;
+        float fresnel = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 1.1);
+        // Shock diamonds racing aft through the exhaust
+        float shock = pow(max(0.0, sin(t * 22.0 - uTime * 48.0)), 5.0);
+        float turb = 0.85 + 0.15 * sin(uTime * 90.0 + t * 9.0);
+        float fade = pow(1.0 - t, 1.3) * smoothstep(0.0, 0.06, t);
+        vec3 col = mix(uOuterColor, uCoreColor * 1.6, clamp(fresnel * 0.8 + shock * 0.6 + (1.0 - t) * 0.3, 0.0, 1.0));
+        float alpha = fade * (0.35 + 0.65 * fresnel) * (0.55 + 0.9 * shock) * turb * uAmount;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      }
+    `
+    ),
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false
+  });
+}
 function createEntryPlasmaMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -2599,7 +2701,11 @@ export {
   createCloudLayerMaterial,
   createCometComaMaterial,
   createCometTailMaterial,
+  blackbodySRGB,
+  createEngineAfterburnMaterial,
   createEnginePlumeMaterial,
+  flameTemperatureK,
+  setAfterburnFlameColor,
   createEntryPlasmaMaterial,
   createHyperWarpMaterial,
   createHyperWarpOuterMaterial,

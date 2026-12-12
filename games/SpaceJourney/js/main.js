@@ -8,7 +8,9 @@ import { createSystemMap } from './ui/systemMap.js';
 import { createTitleScreen } from './ui/titleScreen.js';
 
 const STORAGE_SHIP_KEY = 'aphelion_ship_config_v1';
-const INITIAL_SEED = 4219;
+// A fresh random system on every page load or refresh. Up to 2^31-1 so every seed-derived
+// hash and uint shader uniform stays within 32-bit range.
+const INITIAL_SEED = Math.floor(1 + Math.random() * 2147483646);
 
 const INITIAL_TELEMETRY = {
   altitudeKm: 185,

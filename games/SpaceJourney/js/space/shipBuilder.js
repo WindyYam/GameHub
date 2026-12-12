@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { FINISH_PALETTES, computeShipSpecs } from "./orbitalMechanics.js";
-import { createEnginePlumeMaterial, createEntryPlasmaMaterial } from "./shaders.js";
+import { createEngineAfterburnMaterial, createEnginePlumeMaterial, createEntryPlasmaMaterial } from "./shaders.js";
 
 // ExtrudeGeometry emits UVs in model units; match the panel pitch to the box-mapped parts.
 function scalePanelUVs(geometry) {
@@ -381,6 +381,11 @@ function buildCustomShip(config, textures) {
   ];
   const plumeGeo = new THREE.CylinderGeometry(0.42, 1.15, 16, 18, 1, true);
   plumeGeo.translate(0, -8, 0);
+  // Afterburner flame: unit length along +z (aft), narrow at the nozzle, flaring toward the tip; stretched in the shader
+  const afterburnGeo = new THREE.CylinderGeometry(1.9, 0.75, 1, 24, 6, true);
+  afterburnGeo.translate(0, 0.5, 0);
+  afterburnGeo.rotateX(Math.PI / 2);
+  const afterburnMaterials = [];
   for (const [nx, ny, nz] of nozzleOffsets) {
     const nozzleGroup = new THREE.Group();
     nozzleGroup.position.set(nx, ny, nz);
@@ -412,6 +417,14 @@ function buildCustomShip(config, textures) {
     plume.scale.set(scale, scale, scale);
     plume.renderOrder = 800;
     nozzleGroup.add(plume);
+    const afterburnMat = createEngineAfterburnMaterial(specs.plumeColorCore, specs.plumeColorOuter);
+    afterburnMaterials.push(afterburnMat);
+    const afterburn = new THREE.Mesh(afterburnGeo, afterburnMat);
+    afterburn.position.z = 1.95 * scale;
+    afterburn.scale.setScalar(scale);
+    afterburn.frustumCulled = false;
+    afterburn.renderOrder = 801;
+    nozzleGroup.add(afterburn);
     root.add(nozzleGroup);
   }
   const engineLight = new THREE.PointLight(new THREE.Color(specs.plumeColorOuter), 0, 0.036, 0);
@@ -580,6 +593,9 @@ function buildCustomShip(config, textures) {
   return {
     root,
     plumeMaterials,
+    afterburnMaterials,
+    engineAftZ,
+    nozzleOffsets,
     throatMaterials,
     entryPlasmaMaterial,
     gearPivots,
