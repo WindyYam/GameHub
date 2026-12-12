@@ -228,14 +228,40 @@ class CometTailVisual {
     });
   }
 }
+// IcosahedronGeometry is non-indexed, so computeVertexNormals() gives every triangle its own
+// flat normal. Average the normals of coincident vertices so the rock shades smoothly.
+function computeSmoothVertexNormals(geo) {
+  geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const keyOf = (i) => `${pos.getX(i).toFixed(5)},${pos.getY(i).toFixed(5)},${pos.getZ(i).toFixed(5)}`;
+  const sums = new Map();
+  for (let i = 0; i < pos.count; i++) {
+    const k = keyOf(i);
+    let s = sums.get(k);
+    if (!s) {
+      s = [0, 0, 0];
+      sums.set(k, s);
+    }
+    s[0] += nor.getX(i);
+    s[1] += nor.getY(i);
+    s[2] += nor.getZ(i);
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const s = sums.get(keyOf(i));
+    const len = Math.hypot(s[0], s[1], s[2]) || 1;
+    nor.setXYZ(i, s[0] / len, s[1] / len, s[2] / len);
+  }
+  nor.needsUpdate = true;
+}
 class AsteroidBeltVisual {
   group;
   instanced;
   angularRate;
-  constructor(belt, isSoftwareGl = false) {
+  constructor(belt, isSoftwareGl = false, textures = null) {
     this.group = new THREE.Group();
     const rng = createPRNG(belt.seed);
-    const geo = new THREE.IcosahedronGeometry(1, 1);
+    const geo = new THREE.IcosahedronGeometry(1, 2);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
@@ -244,11 +270,19 @@ class AsteroidBeltVisual {
       const jitter = 0.72 + 0.44 * Math.abs(Math.sin(vx * 4.3 + vy * 3.1) * Math.cos(vz * 5.2));
       pos.setXYZ(i, vx * jitter, vy * jitter * 0.78, vz * jitter);
     }
-    geo.computeVertexNormals();
+    // Tile the rock texture a few times over each rock so grain stays fine.
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2.5, uv.getY(i) * 2.5);
+    computeSmoothVertexNormals(geo);
+    const metallic = belt.composition === "metallic";
     const mat = new THREE.MeshStandardMaterial({
       color: 16777215,
-      roughness: belt.composition === "icy" ? 0.46 : belt.composition === "metallic" ? 0.52 : 0.88,
-      metalness: belt.composition === "metallic" ? 0.58 : belt.composition === "icy" ? 0.08 : 0.12,
+      map: textures?.rockAlbedo ?? null,
+      normalMap: textures?.rockNormal ?? null,
+      normalScale: new THREE.Vector2(1.3, 1.3),
+      roughnessMap: textures?.terrainDetailRoughness ?? null,
+      roughness: belt.composition === "icy" ? 0.46 : metallic ? 0.5 : 0.88,
+      metalness: metallic ? 0.3 : belt.composition === "icy" ? 0.08 : 0.12,
       envMapIntensity: 0.45
     });
     const instanceCount = isSoftwareGl ? Math.min(200, belt.count) : belt.count;

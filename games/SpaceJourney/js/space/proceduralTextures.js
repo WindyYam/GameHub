@@ -875,19 +875,39 @@ function createProceduralTextureLibrary(renderer) {
   const [spireBbCanvas, sbc] = makeCanvas(256);
   sbc.clearRect(0, 0, 256, 256);
   {
-    const spires = [
-      { bx: 84, tipX: 62, tipY: 82, w: 42, c1: "#b8c0c8", c2: "#7c8590" },
-      { bx: 174, tipX: 194, tipY: 98, w: 38, c1: "#aeb6bf", c2: "#737c86" },
-      { bx: 128, tipX: 126, tipY: 16, w: 62, c1: "#e6edf4", c2: "#959fa9" }
-    ];
+    // Irregular, seeded spire silhouettes (4-6 per sheet) so far impostors don't read as one repeated shape.
+    // Tones are kept close to the dusty ground so the spires sit in the terrain rather than popping off it.
+    const srng = createPRNG(4421);
+    const count = 4 + Math.floor(srng() * 3);
+    const spires = [];
+    for (let i = 0; i < count; i++) {
+      const bx = 20 + srng() * 216;
+      const w = 22 + srng() * 36;
+      const tipX = bx + (srng() - 0.5) * 60;
+      const tipY = 14 + srng() * 110;
+      const tone = 0.7 + srng() * 0.3;
+      spires.push({
+        bx,
+        w,
+        tipX,
+        tipY,
+        mid: tipX + (srng() - 0.5) * 10,
+        c1: `rgb(${Math.round(190 * tone)},${Math.round(184 * tone)},${Math.round(176 * tone)})`,
+        c2: `rgb(${Math.round(130 * tone)},${Math.round(124 * tone)},${Math.round(118 * tone)})`
+      });
+    }
+    spires.sort((a, b) => a.tipY - b.tipY);
     for (const sp of spires) {
+      // Light face (left) with a jagged notch partway down.
       sbc.fillStyle = sp.c1;
       sbc.beginPath();
       sbc.moveTo(sp.tipX, sp.tipY);
+      sbc.lineTo(sp.mid, sp.tipY + (254 - sp.tipY) * 0.45);
       sbc.lineTo(sp.bx - sp.w, 254);
       sbc.lineTo(sp.bx, 254);
       sbc.closePath();
       sbc.fill();
+      // Shadowed face (right).
       sbc.fillStyle = sp.c2;
       sbc.beginPath();
       sbc.moveTo(sp.tipX, sp.tipY);
@@ -900,32 +920,27 @@ function createProceduralTextureLibrary(renderer) {
   const [rockBbCanvas, rbc] = makeCanvas(128);
   rbc.clearRect(0, 0, 128, 128);
   {
-    const rgrad = rbc.createLinearGradient(0, 32, 0, 124);
-    rgrad.addColorStop(0, "#6c665d");
-    rgrad.addColorStop(0.55, "#4c4841");
-    rgrad.addColorStop(1, "#2c2925");
-    rbc.fillStyle = rgrad;
-    rbc.beginPath();
-    rbc.moveTo(8, 124);
-    rbc.lineTo(6, 94);
-    rbc.lineTo(24, 58);
-    rbc.lineTo(50, 38);
-    rbc.lineTo(80, 42);
-    rbc.lineTo(108, 66);
-    rbc.lineTo(122, 98);
-    rbc.lineTo(116, 124);
-    rbc.closePath();
-    rbc.fill();
-    rbc.fillStyle = "rgba(24, 22, 19, 0.36)";
-    rbc.beginPath();
-    rbc.moveTo(60, 40);
-    rbc.lineTo(80, 42);
-    rbc.lineTo(108, 66);
-    rbc.lineTo(122, 98);
-    rbc.lineTo(116, 124);
-    rbc.lineTo(66, 124);
-    rbc.closePath();
-    rbc.fill();
+    // Low, rounded boulder silhouettes (2-4 lumps, flat base). No peaks, so distant rocks don't read as spikes.
+    // Light neutral tones: the instance colour supplies the terrain-matched hue.
+    const brng = createPRNG(5279);
+    const lumps = 2 + Math.floor(brng() * 3);
+    for (let i = 0; i < lumps; i++) {
+      const cx = 34 + brng() * 60;
+      const baseY = 116 - brng() * 6;
+      const rx = 16 + brng() * 20;
+      const ry = 10 + brng() * 12;
+      const tone = 0.72 + brng() * 0.28;
+      rbc.fillStyle = `rgb(${Math.round(176 * tone)},${Math.round(172 * tone)},${Math.round(166 * tone)})`;
+      rbc.beginPath();
+      rbc.ellipse(cx, baseY, rx, ry, 0, Math.PI, 2 * Math.PI);
+      rbc.lineTo(cx + rx, baseY + 4);
+      rbc.lineTo(cx - rx, baseY + 4);
+      rbc.closePath();
+      rbc.fill();
+    }
+    // Soft shadow along the base so the lumps sit on the ground.
+    rbc.fillStyle = "rgba(40, 38, 35, 0.35)";
+    rbc.fillRect(10, 118, 108, 8);
   }
   const hullPanelMap = configureTexture(hullAlbedoCanvas, true, maxAniso, 2);
   const hullPanelNormal = configureTexture(hullNormalCanvas, false, maxAniso, 2);

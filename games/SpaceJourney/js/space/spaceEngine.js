@@ -420,7 +420,7 @@ class SpaceFlightEngine {
       this.scene.add(pv.group);
     }
     for (const beltData of system.asteroidBelts) {
-      const beltVisual = new AsteroidBeltVisual(beltData, this.isSoftwareGl);
+      const beltVisual = new AsteroidBeltVisual(beltData, this.isSoftwareGl, this.textures);
       this.asteroidBeltVisuals.push(beltVisual);
       this.scene.add(beltVisual.group);
     }
@@ -717,6 +717,8 @@ class SpaceFlightEngine {
     this.flushTelemetryNow();
   }
   setTimeWarp(warp) {
+    // Warp would multiply the per-frame hyperdrive step past the collision-guard range; keep it at 1x while cruising.
+    if (this.hyperSpeedActive) return;
     const dom = findDominantBody(this.shipPos, this.system, this.simTimeS);
     const altKm = dom.distanceKm - dom.body.radius;
     const maxSafe = this.isLanded ? 1e3 : altKm < 35 ? 100 : altKm < 120 ? 100 : 1e3;
@@ -734,6 +736,7 @@ class SpaceFlightEngine {
     this.audio.unlock();
     if (active) {
       if (this.hyperStopping) return;
+      if (this.isLanded && this.landedBodyId) this.liftOffForHyperdrive();
       const dom = findDominantBody(this.shipPos, this.system, this.simTimeS);
       const relPos = vecSub(this.shipPos, dom.bodyPos);
       const distKm = vecLen(relPos);
@@ -746,6 +749,7 @@ class SpaceFlightEngine {
       }
       this.hyperSpeedActive = true;
       this.hyperStopping = false;
+      this.timeWarp = 1;
       this.autopilotMode = "none";
       this.sasMode = "off";
       this.gearDeployed = false;
@@ -763,6 +767,23 @@ class SpaceFlightEngine {
       this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
       this.audio.playHyperJump(false);
     }
+  }
+  /**
+   * A landed ship can't start the hyperdrive from the ground, so lift it to a point
+   * clear of the terrain collision shell first (the hyperdrive then starts from the air).
+   */
+  liftOffForHyperdrive() {
+    const body = this.findBody(this.landedBodyId);
+    if (body) {
+      const bState = this.stateOfBody(body, this.simTimeS);
+      const worldDir = rotateBodyLocalToWorld(body, this.simTimeS, this.landedLocalDir);
+      const clearanceKm = (body.terrain?.maxElevation ?? 0) + 6;
+      this.shipPos = vecAdd(bState.position, vecScale(worldDir, body.radius + clearanceKm));
+      this.shipVel = [...bState.velocity];
+    }
+    this.isLanded = false;
+    this.landedBodyId = null;
+    this.gearDeployed = false;
   }
   engageAutopilot(mode) {
     this.audio.unlock();
@@ -1165,28 +1186,32 @@ class SpaceFlightEngine {
         this.hyperdriveVisual.triggerJumpBurst(0.55);
       }
       let nearestSurfaceDistKm = Number.POSITIVE_INFINITY;
-      let unsafeApproach = false;
-      let maxSafeStepFrac = 1;
+      for (const planet of this.system.planets) {
+        const pState = getBodyStateAtTime(planet, this.system.planets, this.simTimeS);
+        const distToCenter = vecLen(vecSub(pState.position, this.shipPos));
+        nearestSurfaceDistKm = Math.min(nearestSurfaceDistKm, Math.max(0, distToCenter - planet.radius));
+      }
+      // Sweep with the same speed the ship will actually fly this frame (already slowed near surfaces).
       _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
       const fwdVec = [_vForward.x, _vForward.y, _vForward.z];
-      const provisionalSpeed = computeHyperSpeedKmS(this.hyperSpeedFactor, 1e6);
-      const provisionalStepLen = provisionalSpeed * simDt;
+      const hyperKmS = computeHyperSpeedKmS(this.hyperSpeedFactor, nearestSurfaceDistKm);
+      const stepLen = hyperKmS * simDt;
+      let unsafeApproach = false;
+      let maxSafeStepFrac = 1;
       for (const planet of this.system.planets) {
         const pState = getBodyStateAtTime(planet, this.system.planets, this.simTimeS);
         const toPlanet = vecSub(pState.position, this.shipPos);
         const distToCenter = vecLen(toPlanet);
-        const surfDist = Math.max(0, distToCenter - planet.radius);
-        if (surfDist < nearestSurfaceDistKm) nearestSurfaceDistKm = surfDist;
         // Collision shell just above the highest terrain (+4 km clearance), so close flying can still engage and leave
         const safeR = planet.radius + (planet.terrain?.maxElevation ?? 0) + 4;
         const along = vecDot(toPlanet, fwdVec);
         if (along > 0 && distToCenter < safeR) {
           unsafeApproach = true;
-        } else if (provisionalStepLen > 1e-3 && along > 0 && along < provisionalStepLen + safeR) {
+        } else if (stepLen > 1e-3 && along > 0 && along < stepLen + safeR) {
           const perpSq = Math.max(0, distToCenter * distToCenter - along * along);
           if (perpSq < safeR * safeR) {
             const hitDist = Math.max(0, along - Math.sqrt(safeR * safeR - perpSq));
-            const frac = hitDist / provisionalStepLen;
+            const frac = hitDist / stepLen;
             if (frac < maxSafeStepFrac) {
               maxSafeStepFrac = frac;
               unsafeApproach = frac <= 0.02;
@@ -1194,7 +1219,6 @@ class SpaceFlightEngine {
           }
         }
       }
-      const hyperKmS = computeHyperSpeedKmS(this.hyperSpeedFactor, nearestSurfaceDistKm);
       this.relVel = [fwdVec[0] * hyperKmS, fwdVec[1] * hyperKmS, fwdVec[2] * hyperKmS];
       this.shipVel = vecAdd(bodyAfter.velocity, this.relVel);
       this.shipPos = vecAdd(this.shipPos, vecScale(this.relVel, simDt * maxSafeStepFrac));

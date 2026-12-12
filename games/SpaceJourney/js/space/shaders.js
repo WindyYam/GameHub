@@ -265,7 +265,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
     planet.terrain.hasOcean,
     planet.terrain.oceanLevel
   );
-  const biomeCode = planet.biome === "terrestrial" ? 0 : planet.biome === "arid_canyon" ? 1 : planet.biome === "cryogenic" ? 2 : planet.biome === "volcanic" ? 3 : planet.biome === "gas_giant" ? 4 : planet.biome === "barren_crater" ? 5 : planet.biome === "ocean_archipelago" ? 6 : planet.biome === "emerald_jungle" ? 7 : planet.biome === "ringed_ice_giant" ? 8 : planet.biome === "dwarf_ice" ? 9 : planet.biome === "comet_nucleus" ? 10 : 11;
+  const biomeCode = planet.biome === "terrestrial" ? 0 : planet.biome === "arid_canyon" ? 1 : planet.biome === "cryogenic" ? 2 : planet.biome === "volcanic" ? 3 : planet.biome === "gas_giant" ? 4 : planet.biome === "barren_crater" ? 5 : planet.biome === "ocean_archipelago" ? 6 : planet.biome === "emerald_jungle" ? 7 : planet.biome === "ringed_ice_giant" ? 8 : planet.biome === "dwarf_ice" ? 9 : planet.biome === "comet_nucleus" ? 10 : planet.biome === "metallic_asteroid" ? 12 : 11;
   return new THREE.ShaderMaterial({
     uniforms: {
       uSunDir: { value: new THREE.Vector3(1, 0, 0) },
@@ -717,6 +717,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 emissive = vec3(0.0);
         vec3 N = surfNormal;
         float creviceAO = clamp(0.72 + 0.30 * ridgeVal, 0.54, 1.04);
+        float metal = 0.0;
 
         if (isOcean) {
           float depth = max(0.0, oceanCut - rawElev);
@@ -982,7 +983,8 @@ function createPlanetSurfaceMaterial(planet, textures) {
             float detPow = mix(1.34, 1.06, isIcy);
             float detMin = mix(0.32, 0.72, isIcy);
             float detMax = mix(2.05, 1.32, isIcy);
-            float nBoost = mix(1.0, 0.58, isIcy);
+            // Metallic asteroids get a stronger normal map so craters and grain read as relief.
+            float nBoost = uBiome == 12 ? 1.3 : mix(1.0, 0.58, isIcy);
 
             if (detailFade > 0.01) {
               if (rockMix < 0.98) {
@@ -1044,6 +1046,19 @@ function createPlanetSurfaceMaterial(planet, textures) {
             N = safeNormalize(mix(surfNormal, uBodyMat * detailN, normalFade * mix(0.92, 1.0, cliffMask)), surfNormal);
             roughness = clamp(uRoughnessBase + cliffMask * 0.08 - (uBiome == 2 ? 0.26 : 0.0), 0.22, 0.96);
             roughness = mix(roughness, 0.22, wetShoreMask);
+
+            if (uBiome == 12) {
+              // Iron-nickel body: bright metal flecks in dark silicate regolith, plus metal
+              // exposed on scoured crater rims. Flecks are world-locked and fade out once they
+              // are smaller than a pixel, so they do not shimmer at range.
+              float kmPx = footprint * uPlanetRadius;
+              float fleckFade = 1.0 - smoothstep(0.012, 0.09, kmPx);
+              float fleckN = fbm3(kmPos * 41.0 + uSeed * 2.3) * 0.5 + 0.5;
+              float fleck = smoothstep(0.60, 0.74, fleckN) * fleckFade;
+              metal = clamp(fleck + craterRim * 0.2 * (1.0 - cliffMask * 0.5), 0.0, 1.0);
+              albedo = mix(albedo, vec3(0.50, 0.46, 0.40) * (0.75 + 0.5 * fleckN), metal * 0.8);
+              roughness = mix(roughness, 0.28, metal);
+            }
           }
 
           if (uBiome == 3) {
@@ -1097,6 +1112,8 @@ function createPlanetSurfaceMaterial(planet, textures) {
           ? 1.25
           : (uBiome == 2 || uBiome == 9)
           ? 0.36
+          : uBiome == 12
+          ? 0.58
           : uBiome == 11
           ? 0.58
           : uBiome == 10
@@ -1127,6 +1144,13 @@ function createPlanetSurfaceMaterial(planet, textures) {
           color = mix(color, sky, fresnel * liquid);
         }
         color += sunIrradiance * spec * 0.68 + emissive;
+        if (metal > 0.0) {
+          // Metal flecks reflect instead of scattering: swap part of the diffuse term for a
+          // specular lobe tinted by the iron-nickel F0, rather than the white highlight above.
+          vec3 metalF0 = vec3(0.70, 0.66, 0.58);
+          float metalSpec = ggxSpecular(N, V, sunDir, max(roughness, 0.2)) * max(0.0, ndl) * terminator * cloudShadow;
+          color = mix(color, sunIrradiance * metalF0 * metalSpec * 0.68 + color * 0.35, metal);
+        }
         if (isOcean && uBiome != 3) color *= 0.52;
         else if (temperate) color *= 0.51;
 

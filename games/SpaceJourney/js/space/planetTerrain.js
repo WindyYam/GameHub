@@ -52,9 +52,12 @@ function projectToCubeFace(dir) {
   };
 }
 function* buildGlobalPlanetGeometry(planet, lowRes) {
+  // Landable asteroids are only ~70-125 km across, so they can afford a much denser globe
+  // than planets; at the generic 96x64 their craters and ridges show as flat facets.
+  const isAsteroid = planet.category === "asteroid";
   const detailed = !lowRes && planet.category === "planet";
-  const segmentsW = detailed ? (planet.landable ? 288 : 128) : 96;
-  const segmentsH = detailed ? (planet.landable ? 192 : 88) : 64;
+  const segmentsW = detailed ? (planet.landable ? 288 : 128) : isAsteroid && !lowRes ? 320 : 96;
+  const segmentsH = detailed ? (planet.landable ? 192 : 88) : isAsteroid && !lowRes ? 160 : 64;
   const geo = new THREE.SphereGeometry(planet.radius, segmentsW, segmentsH);
   yield;
   const pos = geo.attributes.position;
@@ -392,6 +395,53 @@ function createBiomeTreeCanopyGeometry(biome) {
   applySphericalCrownNormals(merged, 0.24, 0.85);
   return merged;
 }
+// Non-vegetation spires (arid, volcanic, cryogenic). Each variant is a small cluster of
+// cones with its own side count, lean, stretch and heading, so neighbouring spikes don't
+// share one silhouette. Vertices are not jittered: that would split the cone seams.
+const SPIRE_VARIANT_COUNT = 4;
+function createSpireVariantGeometry(seed, variant) {
+  const rng = createPRNG(seed + 4000 + variant * 97);
+  const parts = [];
+  const spireCount = 1 + Math.floor(rng() * 3);
+  let maxHeight = 0;
+  for (let s = 0; s < spireCount; s++) {
+    const height = 0.5 + rng() * 0.95;
+    const radius = 0.11 + rng() * 0.2;
+    const segs = 4 + Math.floor(rng() * 4);
+    const g = new THREE.ConeGeometry(radius, height, segs, 1 + Math.floor(rng() * 2));
+    g.translate(0, height * 0.5, 0);
+    g.scale(0.7 + rng() * 0.6, 1, 0.7 + rng() * 0.6);
+    g.rotateZ((rng() - 0.5) * 0.5);
+    g.rotateX((rng() - 0.5) * 0.5);
+    g.rotateY(rng() * Math.PI * 2);
+    g.translate((rng() - 0.5) * 0.5, 0, (rng() - 0.5) * 0.5);
+    maxHeight = Math.max(maxHeight, height);
+    parts.push(g);
+  }
+  const merged = mergeTexturedGeometries(parts);
+  const pos = merged.attributes.position;
+  const cols = merged.attributes.color;
+  for (let i = 0; i < pos.count; i++) {
+    const ao = Math.max(0.45, Math.min(1, 0.55 + 0.45 * pos.getY(i) / Math.max(1e-3, maxHeight)));
+    cols.setXYZ(i, ao, ao, ao);
+  }
+  cols.needsUpdate = true;
+  return merged;
+}
+function spireDensityThreshold(biome) {
+  if (biome === "emerald_jungle") return 0.75;
+  if (biome === "terrestrial") return 0.46;
+  if (biome === "ocean_archipelago") return 0.36;
+  return 0.14;
+}
+// Spire colour follows the ground so it reads as the same rock, only slightly darker.
+function spireTint(tint, terrainMid, shadeA, shadeB, shadeC) {
+  tint.setRGB(
+    terrainMid[0] * (0.82 + shadeA * 0.26),
+    terrainMid[1] * (0.82 + shadeB * 0.26),
+    terrainMid[2] * (0.82 + shadeC * 0.26)
+  );
+}
 function createGrassTuftGeometry() {
   const blades = [];
   for (let i = 0; i < 2; i++) {
@@ -680,6 +730,42 @@ function createSculptedRockGeometry(seed) {
   geo.computeVertexNormals();
   return geo;
 }
+// Rounded, lumpy boulders for non-vegetation worlds. Displacement is a function of the
+// vertex position, so duplicated vertices move together and no seams open up.
+const BOULDER_VARIANT_COUNT = 4;
+function createBoulderVariantGeometry(seed, variant) {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const pos = geo.attributes.position;
+  const rng = createPRNG(seed + 700 + variant * 53);
+  const ph0 = rng() * Math.PI * 2;
+  const ph1 = rng() * Math.PI * 2;
+  const ph2 = rng() * Math.PI * 2;
+  const f0 = 1.4 + rng() * 1.2;
+  const f1 = 1.8 + rng() * 1.4;
+  const f2 = 2.6 + rng() * 1.6;
+  const squashY = 0.5 + rng() * 0.25;
+  const stretchX = 0.85 + rng() * 0.3;
+  const cols = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const len = Math.sqrt(x * x + y * y + z * z) || 1;
+    const ux = x / len;
+    const uy = y / len;
+    const uz = z / len;
+    const n = 0.55 * Math.sin(f0 * ux + ph0) * Math.cos(f1 * uz + ph1) + 0.35 * Math.sin(f2 * uy + ph2 + ux * 2.1);
+    const r = 1 + 0.14 * Math.max(-1, Math.min(1, n));
+    pos.setXYZ(i, ux * r * stretchX, uy * r * squashY, uz * r);
+    const ao = Math.max(0.5, Math.min(1, 0.7 + uy * 0.3));
+    cols[i * 3] = ao;
+    cols[i * 3 + 1] = ao;
+    cols[i * 3 + 2] = ao;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
 class PlanetVisual {
   planet;
   group;
@@ -738,9 +824,11 @@ class PlanetVisual {
   volCloudBand = { baseAlt: 5.2, topAlt: 8.6 };
   // World-locked AAA Surface Flora & Geology with Near 3D + Far Billboard LODs
   rockInstanced;
+  rockMeshes = [];
   rockFarInstanced;
   treeTrunkInstanced = null;
   treeCanopyInstanced = null;
+  canopyMeshes = [];
   treeShadowInstanced = null;
   treeFarInstanced = null;
   grassInstanced = null;
@@ -810,7 +898,10 @@ class PlanetVisual {
       uShipLocalDir: { value: this._shipLocalDirTmp },
       uPlanetRadius: this.surfaceMat.uniforms.uPlanetRadius
     };
-    const rockGeo = createSculptedRockGeometry(planet.terrain.seed);
+    const alienSurface = !(planet.biome === "terrestrial" || planet.biome === "ocean_archipelago" || planet.biome === "emerald_jungle");
+    const rockGeos = alienSurface
+      ? Array.from({ length: BOULDER_VARIANT_COUNT }, (_, v) => createBoulderVariantGeometry(planet.terrain.seed, v))
+      : [createSculptedRockGeometry(planet.terrain.seed)];
     const rockMat = new THREE.MeshStandardMaterial({
       color: 16777215,
       vertexColors: true,
@@ -824,13 +915,17 @@ class PlanetVisual {
     });
     this.rockFadeUniforms = attachPropDistanceFade(rockMat, propUniforms, 0.18, 0.25);
     const initWhite = new THREE.Color(1, 1, 1);
-    this.rockInstanced = new THREE.InstancedMesh(rockGeo, rockMat, this.rockCount);
-    this.rockInstanced.setColorAt(0, initWhite);
-    this.rockInstanced.visible = false;
-    this.rockInstanced.frustumCulled = false;
-    this.rockInstanced.castShadow = false;
-    this.rockInstanced.receiveShadow = true;
-    this.propGroup.add(this.rockInstanced);
+    this.rockMeshes = rockGeos.map((rockGeo) => {
+      const mesh = new THREE.InstancedMesh(rockGeo, rockMat, this.rockCount);
+      mesh.setColorAt(0, initWhite);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      this.propGroup.add(mesh);
+      return mesh;
+    });
+    this.rockInstanced = this.rockMeshes[0];
     const rockFarGeo = createBillboardQuadGeometry(this.rockFarCount);
     const rockFarMat = new THREE.MeshStandardMaterial({
       color: 16777215,
@@ -887,7 +982,9 @@ class PlanetVisual {
         this.treeShadowInstanced.renderOrder = 2;
         this.propGroup.add(this.treeShadowInstanced);
       }
-      const canopyGeo = createBiomeTreeCanopyGeometry(planet.biome);
+      const canopyGeos = hasVegetation
+        ? [createBiomeTreeCanopyGeometry(planet.biome)]
+        : Array.from({ length: SPIRE_VARIANT_COUNT }, (_, v) => createSpireVariantGeometry(planet.terrain.seed, v));
       const canopyMat = hasVegetation ? new THREE.MeshStandardMaterial({
         color: 16777215,
         vertexColors: true,
@@ -920,13 +1017,18 @@ class PlanetVisual {
       } else {
         this.treeFadeUniforms.push(attachPropDistanceFade(canopyMat, propUniforms, 0.3, 0.42));
       }
-      this.treeCanopyInstanced = new THREE.InstancedMesh(canopyGeo, canopyMat, this.treeCount);
-      this.treeCanopyInstanced.setColorAt(0, initWhite);
-      this.treeCanopyInstanced.visible = false;
-      this.treeCanopyInstanced.frustumCulled = false;
-      this.treeCanopyInstanced.castShadow = true;
-      this.treeCanopyInstanced.receiveShadow = true;
-      this.propGroup.add(this.treeCanopyInstanced);
+      this.canopyMeshes = canopyGeos.map((canopyGeo) => {
+        const mesh = new THREE.InstancedMesh(canopyGeo, canopyMat, this.treeCount);
+        mesh.setColorAt(0, initWhite);
+        mesh.visible = false;
+        mesh.frustumCulled = false;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.propGroup.add(mesh);
+        return mesh;
+      });
+      // Kept for code that only needs "does this planet have canopy props" (e.g. shader warm-up).
+      this.treeCanopyInstanced = this.canopyMeshes[0];
       const treeFarGeo = createBillboardQuadGeometry(this.treeFarCount);
       const treeFarMat = new THREE.MeshStandardMaterial({
         color: 16777215,
@@ -1207,9 +1309,9 @@ class PlanetVisual {
   }
   rebuildSurfaceProps(basis, cellU, cellV) {
     if (!this.planet.landable) {
-      this.rockInstanced.visible = false;
+      for (const m of this.rockMeshes) m.visible = false;
       if (this.treeTrunkInstanced) this.treeTrunkInstanced.visible = false;
-      if (this.treeCanopyInstanced) this.treeCanopyInstanced.visible = false;
+      for (const m of this.canopyMeshes) m.visible = false;
       if (this.treeShadowInstanced) this.treeShadowInstanced.visible = false;
       if (this.grassInstanced) this.grassInstanced.visible = false;
       return;
@@ -1226,6 +1328,11 @@ class PlanetVisual {
     const rockStepUv = rockStepKm / R;
     const rockCenterI = Math.round(cellU * R / rockStepKm);
     const rockCenterJ = Math.round(cellV * R / rockStepKm);
+    const rockVariants = this.rockMeshes.length;
+    const alienRocks = rockVariants > 1;
+    // Alien surfaces get sparser boulders; the vegetated worlds keep their original fill rate.
+    const rockFill = alienRocks ? 0.42 : 0.7;
+    const rockCounts = this.rockMeshes.map(() => 0);
     let rIdx = 0;
     for (let dj = -10; dj <= 10 && rIdx < this.rockCount; dj++) {
       for (let di = -10; di <= 10 && rIdx < this.rockCount; di++) {
@@ -1233,7 +1340,7 @@ class PlanetVisual {
         const gi = rockCenterI + di;
         const gj = rockCenterJ + dj;
         const h0 = hashCell(gi, gj, basis.face, seed + 101);
-        if (h0 > 0.7) continue;
+        if (h0 > rockFill) continue;
         const ju = (hashCell(gi, gj, basis.face, seed + 103) - 0.5) * 0.85;
         const jv = (hashCell(gi, gj, basis.face, seed + 107) - 0.5) * 0.85;
         const u = (gi + ju) * rockStepUv;
@@ -1252,22 +1359,33 @@ class PlanetVisual {
         const sz = rockRadiusKm * (0.9 + hashCell(gi, gj, basis.face, seed + 137) * 0.7);
         dummy.scale.set(sx, sy, sz);
         dummy.updateMatrix();
-        this.rockInstanced.setMatrixAt(rIdx, dummy.matrix);
+        const rockVariant = alienRocks ? Math.min(rockVariants - 1, Math.floor(hashCell(gi, gj, basis.face, seed + 149) * rockVariants)) : 0;
+        const rockMesh = this.rockMeshes[rockVariant];
+        const rIdxVariant = rockCounts[rockVariant]++;
+        rockMesh.setMatrixAt(rIdxVariant, dummy.matrix);
         const shade = 0.58 + hashCell(gi, gj, basis.face, seed + 139) * 0.34;
-        tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
-        this.rockInstanced.setColorAt(rIdx, tint);
+        if (alienRocks) {
+          spireTint(tint, this.planet.terrain.midColor, hashCell(gi, gj, basis.face, seed + 139), hashCell(gi, gj, basis.face, seed + 143), hashCell(gi, gj, basis.face, seed + 145));
+        } else {
+          tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
+        }
+        rockMesh.setColorAt(rIdxVariant, tint);
         rIdx++;
       }
     }
-    this.rockInstanced.count = rIdx;
-    this.rockInstanced.instanceMatrix.needsUpdate = true;
-    if (this.rockInstanced.instanceColor) this.rockInstanced.instanceColor.needsUpdate = true;
-    this.rockInstanced.visible = rIdx > 0;
-    if (this.treeCanopyInstanced) {
+    this.rockMeshes.forEach((m, k) => {
+      m.count = rockCounts[k];
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.visible = rockCounts[k] > 0;
+    });
+    if (this.canopyMeshes.length) {
       const treeStepKm = treeSpacing;
       const treeStepUv = treeStepKm / R;
       const tCenterI = Math.round(cellU * R / treeStepKm);
       const tCenterJ = Math.round(cellV * R / treeStepKm);
+      const canopyCounts = this.canopyMeshes.map(() => 0);
+      const variantCount = this.canopyMeshes.length;
       let tIdx = 0;
       for (let dj = -12; dj <= 12 && tIdx < this.treeCount; dj++) {
         for (let di = -12; di <= 12 && tIdx < this.treeCount; di++) {
@@ -1276,7 +1394,7 @@ class PlanetVisual {
           const gj = tCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 211);
           const groveWave = Math.sin(gi * 0.34 + seed) * Math.cos(gj * 0.32 - seed * 0.5) + 0.45 * Math.sin((gi + gj) * 0.22);
-          const threshold = biome === "emerald_jungle" ? 0.75 : biome === "terrestrial" ? 0.46 : 0.36;
+          const threshold = spireDensityThreshold(biome);
           if (prob > threshold + groveWave * 0.68) continue;
           const ju = (hashCell(gi, gj, basis.face, seed + 223) - 0.5) * 0.9;
           const jv = (hashCell(gi, gj, basis.face, seed + 227) - 0.5) * 0.9;
@@ -1287,8 +1405,11 @@ class PlanetVisual {
           if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel + 0.004) continue;
           if (biome === "terrestrial" && (sample.rawElev > 0.62 || Math.abs(dir.y) > 0.8)) continue;
           const hRand = hashCell(gi, gj, basis.face, seed + 229);
-          const treeHeightKm = 0.007 + hRand * 0.016;
-          const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
+          // Alien spires are stubby (wide, low) rather than the tall needles of vegetated biomes.
+          const treeHeightKm = (0.007 + hRand * 0.016) * (this.canopyMeshes.length > 1 ? 0.55 : 1);
+          const treeWidthKm = treeHeightKm * (this.canopyMeshes.length > 1
+            ? 0.9 + hashCell(gi, gj, basis.face, seed + 233) * 0.5
+            : 0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
           const rPos = sample.r - 0.00045;
           dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dummy.quaternion.setFromUnitVectors(upVec, dir);
@@ -1300,7 +1421,10 @@ class PlanetVisual {
           if (this.treeTrunkInstanced) {
             this.treeTrunkInstanced.setMatrixAt(tIdx, dummy.matrix);
           }
-          this.treeCanopyInstanced.setMatrixAt(tIdx, dummy.matrix);
+          const variant = variantCount > 1 ? Math.min(variantCount - 1, Math.floor(hashCell(gi, gj, basis.face, seed + 263) * variantCount)) : 0;
+          const canopy = this.canopyMeshes[variant];
+          const cIdx = canopyCounts[variant]++;
+          canopy.setMatrixAt(cIdx, dummy.matrix);
           if (this.treeShadowInstanced) {
             shadowDummy.position.copy(dir).multiplyScalar(sample.r + 0.00025).sub(this.propGroup.position);
             dir.set(sample.nx, sample.ny, sample.nz);
@@ -1316,18 +1440,19 @@ class PlanetVisual {
             tint.setRGB(0.62 + vHue * 0.2, 0.72 + vHue * 0.16, 0.5 + vHue * 0.16);
           } else if (biome === "emerald_jungle") {
             tint.setRGB(0.46 + vHue * 0.22, 0.74 + vHue * 0.16, 0.62 + vHue * 0.18);
-          } else if (biome === "cryogenic") {
-            tint.setRGB(0.66 + vHue * 0.22, 0.86 + vHue * 0.14, 0.98);
-          } else if (biome === "volcanic") {
-            tint.setRGB(0.24 + vHue * 0.12, 0.22 + vHue * 0.1, 0.22 + vHue * 0.1);
           } else {
-            tint.setRGB(0.74 + vHue * 0.18, 0.46 + vHue * 0.14, 0.28 + vHue * 0.1);
+            spireTint(tint, this.planet.terrain.midColor, vHue, hashCell(gi, gj, basis.face, seed + 243), hashCell(gi, gj, basis.face, seed + 245));
           }
-          this.treeCanopyInstanced.setColorAt(tIdx, tint);
+          canopy.setColorAt(cIdx, tint);
           tIdx++;
         }
       }
-      this.treeCanopyInstanced.count = tIdx;
+      this.canopyMeshes.forEach((m, k) => {
+        m.count = canopyCounts[k];
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        m.visible = canopyCounts[k] > 0;
+      });
       if (this.treeTrunkInstanced) this.treeTrunkInstanced.count = tIdx;
       if (this.treeShadowInstanced) this.treeShadowInstanced.count = tIdx;
       if (this.treeTrunkInstanced) {
@@ -1338,9 +1463,6 @@ class PlanetVisual {
         this.treeShadowInstanced.instanceMatrix.needsUpdate = true;
         this.treeShadowInstanced.visible = tIdx > 0;
       }
-      this.treeCanopyInstanced.instanceMatrix.needsUpdate = true;
-      if (this.treeCanopyInstanced.instanceColor) this.treeCanopyInstanced.instanceColor.needsUpdate = true;
-      this.treeCanopyInstanced.visible = tIdx > 0;
     }
     if (this.grassInstanced) {
       const grassStepKm = grassSpacing;
@@ -1414,6 +1536,8 @@ class PlanetVisual {
     const rCenterI = Math.round(cellU * R / rockStepKm);
     const rCenterJ = Math.round(cellV * R / rockStepKm);
     const rockScales = this.rockFarInstanced.geometry.attributes.aBillboardScale;
+    const alienFarRocks = this.rockMeshes.length > 1;
+    const rockFarFill = alienFarRocks ? 0.42 : 0.7;
     let rfIdx = 0;
     for (let dj = -24; dj <= 24 && rfIdx < this.rockFarCount; dj++) {
       for (let di = -24; di <= 24 && rfIdx < this.rockFarCount; di++) {
@@ -1421,7 +1545,7 @@ class PlanetVisual {
         const gi = rCenterI + di;
         const gj = rCenterJ + dj;
         const h0 = hashCell(gi, gj, basis.face, seed + 101);
-        if (h0 > 0.7) continue;
+        if (h0 > rockFarFill) continue;
         const ju = (hashCell(gi, gj, basis.face, seed + 103) - 0.5) * 0.85;
         const jv = (hashCell(gi, gj, basis.face, seed + 107) - 0.5) * 0.85;
         const u = (gi + ju) * rockStepUv;
@@ -1438,8 +1562,12 @@ class PlanetVisual {
         const wKm = rockRadiusKm * (1.25 + hashCell(gi, gj, basis.face, seed + 127) * 0.75);
         const hKm = rockRadiusKm * (0.5 + hashCell(gi, gj, basis.face, seed + 131) * 0.48);
         rockScales.setXY(rfIdx, wKm, hKm);
-        const shade = 0.52 + hashCell(gi, gj, basis.face, seed + 139) * 0.3;
-        tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
+        if (alienFarRocks) {
+          spireTint(tint, this.planet.terrain.midColor, hashCell(gi, gj, basis.face, seed + 139), hashCell(gi, gj, basis.face, seed + 143), hashCell(gi, gj, basis.face, seed + 145));
+        } else {
+          const shade = 0.52 + hashCell(gi, gj, basis.face, seed + 139) * 0.3;
+          tint.setRGB(0.72 * shade, 0.69 * shade, 0.63 * shade);
+        }
         this.rockFarInstanced.setColorAt(rfIdx, tint);
         rfIdx++;
       }
@@ -1464,7 +1592,7 @@ class PlanetVisual {
           const gj = tCenterJ + dj;
           const prob = hashCell(gi, gj, basis.face, seed + 211);
           const groveWave = Math.sin(gi * 0.34 + seed) * Math.cos(gj * 0.32 - seed * 0.5) + 0.45 * Math.sin((gi + gj) * 0.22);
-          const threshold = biome === "emerald_jungle" ? 0.75 : biome === "terrestrial" ? 0.46 : 0.36;
+          const threshold = spireDensityThreshold(biome);
           if (prob > threshold + groveWave * 0.68) continue;
           const ju = (hashCell(gi, gj, basis.face, seed + 223) - 0.5) * 0.9;
           const jv = (hashCell(gi, gj, basis.face, seed + 227) - 0.5) * 0.9;
@@ -1475,8 +1603,11 @@ class PlanetVisual {
           if (this.planet.terrain.hasOcean && sample.rawElev < this.planet.terrain.oceanLevel + 0.004) continue;
           if (biome === "terrestrial" && (sample.rawElev > 0.62 || Math.abs(dir.y) > 0.8)) continue;
           const hRand = hashCell(gi, gj, basis.face, seed + 229);
-          const treeHeightKm = 0.007 + hRand * 0.016;
-          const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
+          // Alien spires are stubby (wide, low) rather than the tall needles of vegetated biomes.
+          const treeHeightKm = (0.007 + hRand * 0.016) * (this.canopyMeshes.length > 1 ? 0.55 : 1);
+          const treeWidthKm = treeHeightKm * (this.canopyMeshes.length > 1
+            ? 0.9 + hashCell(gi, gj, basis.face, seed + 233) * 0.5
+            : 0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
           const rPos = sample.r - 0.00045;
           dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dummy.updateMatrix();
@@ -1489,12 +1620,8 @@ class PlanetVisual {
             tint.setRGB(0.54 + vHue * 0.18, 0.64 + vHue * 0.16, 0.44 + vHue * 0.14);
           } else if (biome === "emerald_jungle") {
             tint.setRGB(0.46 + vHue * 0.2, 0.7 + vHue * 0.16, 0.56 + vHue * 0.16);
-          } else if (biome === "cryogenic") {
-            tint.setRGB(0.66 + vHue * 0.22, 0.86 + vHue * 0.14, 0.98);
-          } else if (biome === "volcanic") {
-            tint.setRGB(0.24 + vHue * 0.12, 0.22 + vHue * 0.1, 0.22 + vHue * 0.1);
           } else {
-            tint.setRGB(0.74 + vHue * 0.18, 0.46 + vHue * 0.14, 0.28 + vHue * 0.1);
+            spireTint(tint, this.planet.terrain.midColor, vHue, hashCell(gi, gj, basis.face, seed + 243), hashCell(gi, gj, basis.face, seed + 245));
           }
           this.treeFarInstanced.setColorAt(tfIdx, tint);
           tfIdx++;
@@ -1744,15 +1871,15 @@ class PlanetVisual {
         if (this.grassFadeUniforms) {
           this.grassFadeUniforms.uPropFade.value = lod.grassFade;
         }
-        this.rockInstanced.visible = lod.rockFade > 5e-3;
+        for (const m of this.rockMeshes) m.visible = lod.rockFade > 5e-3;
         if (this.treeTrunkInstanced) this.treeTrunkInstanced.visible = lod.treeFade > 5e-3;
-        if (this.treeCanopyInstanced) this.treeCanopyInstanced.visible = lod.treeFade > 5e-3;
+        for (const m of this.canopyMeshes) m.visible = lod.treeFade > 5e-3;
         if (this.treeShadowInstanced) this.treeShadowInstanced.visible = lod.shadowFade > 5e-3;
         if (this.grassInstanced) this.grassInstanced.visible = lod.grassFade > 5e-3;
       } else {
-        this.rockInstanced.visible = false;
+        for (const m of this.rockMeshes) m.visible = false;
         if (this.treeTrunkInstanced) this.treeTrunkInstanced.visible = false;
-        if (this.treeCanopyInstanced) this.treeCanopyInstanced.visible = false;
+        for (const m of this.canopyMeshes) m.visible = false;
         if (this.treeShadowInstanced) this.treeShadowInstanced.visible = false;
         if (this.grassInstanced) this.grassInstanced.visible = false;
       }
@@ -1783,10 +1910,10 @@ class PlanetVisual {
     } else {
       this.mesoPatch.visible = false;
       this.microPatch.visible = false;
-      this.rockInstanced.visible = false;
+      for (const m of this.rockMeshes) m.visible = false;
       this.rockFarInstanced.visible = false;
       if (this.treeTrunkInstanced) this.treeTrunkInstanced.visible = false;
-      if (this.treeCanopyInstanced) this.treeCanopyInstanced.visible = false;
+      for (const m of this.canopyMeshes) m.visible = false;
       if (this.treeShadowInstanced) this.treeShadowInstanced.visible = false;
       if (this.treeFarInstanced) this.treeFarInstanced.visible = false;
       if (this.grassInstanced) this.grassInstanced.visible = false;

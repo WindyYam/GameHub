@@ -481,6 +481,16 @@ function getBiomeLineupForStar(spectralClass) {
     "cryogenic"
   ];
 }
+// Spreads each body's ascending node around the star (golden-angle step) so the
+// orbital planes don't all share one line of nodes. Deterministic; doesn't consume the PRNG.
+function nodeAngleForIndex(idx) {
+  return (idx * 2.399963229728653) % (Math.PI * 2);
+}
+function rotateAboutY(v, angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+}
 function generateSolarSystem(seedOrNode) {
   let node = null;
   let seed;
@@ -586,7 +596,8 @@ function generateSolarSystem(seedOrNode) {
     const mu = surfaceGravity / 1e3 * radius * radius;
     const orbitRadius = baseOrbitDistances[i] * (0.96 + rng() * 0.08);
     const orbitEccentricity = i === 1 ? 0.012 : 0.018 + rng() * 0.045;
-    const orbitInclination = (rng() - 0.5) * 0.055;
+    const orbitInclination = (rng() - 0.5) * 0.5;
+    const orbitNodeAngle = nodeAngleForIndex(planets.length);
     const orbitPhase0 = i === 1 ? 0.55 : curatedPhases[i] + (rng() - 0.5) * 0.08;
     const orbitalSpeed = Math.sqrt(star.mu / orbitRadius);
     const orbitalPeriod = 2 * Math.PI * orbitRadius / orbitalSpeed;
@@ -615,6 +626,7 @@ function generateSolarSystem(seedOrNode) {
       orbitRadius,
       orbitEccentricity,
       orbitInclination,
+      orbitNodeAngle,
       orbitPhase0,
       orbitalSpeed,
       orbitalPeriod,
@@ -649,7 +661,8 @@ function generateSolarSystem(seedOrNode) {
         soiRadius: moonRadius * 4.8,
         orbitRadius: moonOrbitRadius,
         orbitEccentricity: 0.015,
-        orbitInclination: 0.055,
+        orbitInclination: (moonIdx % 2 === 0 ? 1 : -1) * (0.12 + rng() * 0.08),
+        orbitNodeAngle: nodeAngleForIndex(moonIdx),
         orbitPhase0: i === 1 ? 2.05 : 1.15,
         orbitalSpeed: moonSpeed,
         orbitalPeriod: moonPeriod,
@@ -716,7 +729,8 @@ function generateSolarSystem(seedOrNode) {
       soiRadius: Math.max(astRadius * 14, 1800),
       orbitRadius,
       orbitEccentricity: 0.04 + rng() * 0.06,
-      orbitInclination: (rng() - 0.5) * 0.14,
+      orbitInclination: (rng() - 0.5) * 0.36,
+      orbitNodeAngle: nodeAngleForIndex(planets.length),
       orbitPhase0: 0.45 + a * 2.4 + rng() * 0.4,
       orbitalSpeed,
       orbitalPeriod,
@@ -758,7 +772,8 @@ function generateSolarSystem(seedOrNode) {
       soiRadius: Math.max(dwarfRadius * 11, 3750),
       orbitRadius,
       orbitEccentricity: 0.13 + rng() * 0.12,
-      orbitInclination: (d % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.1),
+      orbitInclination: (d % 2 === 0 ? 1 : -1) * (0.2 + rng() * 0.14),
+      orbitNodeAngle: nodeAngleForIndex(planets.length),
       orbitPhase0: 0.8 + d * 2.1 + rng() * 0.4,
       orbitalSpeed,
       orbitalPeriod,
@@ -802,6 +817,7 @@ function generateSolarSystem(seedOrNode) {
       orbitRadius,
       orbitEccentricity: eccentricity,
       orbitInclination: (c % 2 === 0 ? 1 : -1) * (0.18 + rng() * 0.14),
+      orbitNodeAngle: nodeAngleForIndex(planets.length),
       // Place comet-0 near perihelion approach so its luminous tail is immediately dramatic!
       orbitPhase0: c === 0 ? 0.38 : 2.35 + rng() * 0.6,
       orbitalSpeed,
@@ -859,31 +875,25 @@ function getBodyStateAtTime(planet, allPlanets, simTimeS) {
   const zOrb = b * sinE;
   const cosI = Math.cos(planet.orbitInclination);
   const sinI = Math.sin(planet.orbitInclination);
-  let px = xOrb;
-  let py = zOrb * sinI;
-  let pz = zOrb * cosI;
+  // Tilt the orbit by its inclination about the X axis, then rotate the whole plane
+  // around the star's Y axis by the ascending-node angle so each orbit has its own tilt direction.
+  const node = planet.orbitNodeAngle ?? 0;
   const dEdt = meanMotion / Math.max(1e-6, 1 - e * cosE);
   const vxOrb = -a * sinE * dEdt;
   const vzOrb = b * cosE * dEdt;
-  let vx = vxOrb;
-  let vy = vzOrb * sinI;
-  let vz = vzOrb * cosI;
+  const position = rotateAboutY([xOrb, zOrb * sinI, zOrb * cosI], node);
+  const velocity = rotateAboutY([vxOrb, vzOrb * sinI, vzOrb * cosI], node);
   if (planet.parentId) {
     const parent = allPlanets.find((p) => p.id === planet.parentId);
     if (parent) {
       const parentState = getBodyStateAtTime(parent, allPlanets, simTimeS);
-      px += parentState.position[0];
-      py += parentState.position[1];
-      pz += parentState.position[2];
-      vx += parentState.velocity[0];
-      vy += parentState.velocity[1];
-      vz += parentState.velocity[2];
+      for (let k = 0; k < 3; k++) {
+        position[k] += parentState.position[k];
+        velocity[k] += parentState.velocity[k];
+      }
     }
   }
-  return {
-    position: [px, py, pz],
-    velocity: [vx, vy, vz]
-  };
+  return { position, velocity };
 }
 function getBodyRotationQuat(planet, simTimeS) {
   const period = Math.max(1, planet.rotationPeriod || 1800);
