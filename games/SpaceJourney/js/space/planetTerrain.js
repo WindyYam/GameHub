@@ -51,8 +51,12 @@ function projectToCubeFace(dir) {
     v: dir.y / az
   };
 }
-function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
+function* buildGlobalPlanetGeometry(planet, lowRes) {
+  const detailed = !lowRes && planet.category === "planet";
+  const segmentsW = detailed ? (planet.landable ? 288 : 128) : 96;
+  const segmentsH = detailed ? (planet.landable ? 192 : 88) : 64;
   const geo = new THREE.SphereGeometry(planet.radius, segmentsW, segmentsH);
+  yield;
   const pos = geo.attributes.position;
   const rawElevs = new Float32Array(pos.count);
   const features = new Float32Array(pos.count);
@@ -69,9 +73,11 @@ function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
     pos.setXYZ(i, nx * r, ny * r, nz * r);
     rawElevs[i] = sample.rawNormalized;
     features[i] = sample.features;
+    if ((i & 255) === 255) yield;
   }
   geo.setAttribute("aRawElev", new THREE.BufferAttribute(rawElevs, 1));
   geo.setAttribute("aFeatures", new THREE.BufferAttribute(features, 1));
+  yield;
   geo.computeVertexNormals();
   const norm = geo.attributes.normal;
   const stride = segmentsW + 1;
@@ -87,6 +93,13 @@ function buildGlobalPlanetGeometry(planet, segmentsW = 128, segmentsH = 96) {
   }
   norm.needsUpdate = true;
   return geo;
+}
+function advanceGeometryBuild(build, deadline = Infinity) {
+  do {
+    const step = build.next();
+    if (step.done) return step.value;
+  } while (performance.now() < deadline);
+  return null;
 }
 const rockSpacing = 0.042;
 const treeSpacing = 0.054;
@@ -157,7 +170,8 @@ function finalizeHitSample(geo, best, out) {
   out.ny = ny / nLen;
   out.nz = nz / nLen;
 }
-function sampleGlobalSurface(globalGeo, segW, segH, dx, dy, dz, out) {
+function sampleGlobalSurface(globalGeo, dx, dy, dz, out) {
+  const { widthSegments: segW, heightSegments: segH } = globalGeo.parameters;
   const posAttr = globalGeo.attributes.position;
   const theta = Math.acos(Math.max(-1, Math.min(1, dy)));
   let phi = Math.atan2(dz, -dx);
@@ -410,26 +424,20 @@ function createBillboardQuadGeometry(maxInstances) {
   geo.setAttribute("aBillboardScale", new THREE.InstancedBufferAttribute(scales, 2));
   return geo;
 }
-function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm, fadeOutStartKm, fadeOutEndKm) {
+function attachBillboardLodFade(mat, propUniforms, fadeInStartKm, fadeInEndKm, fadeOutStartKm, fadeOutEndKm) {
   const uniforms = {
+    ...propUniforms,
     uPropFade: { value: 0 },
-    uShipLocalDir: { value: new THREE.Vector3(0, 1, 0) },
-    uPlanetRadius: { value: planetRadiusKm },
     uFadeInStartKm: { value: fadeInStartKm },
     uFadeInEndKm: { value: fadeInEndKm },
     uFadeOutStartKm: { value: fadeOutStartKm },
     uFadeOutEndKm: { value: fadeOutEndKm }
   };
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uPropFade = uniforms.uPropFade;
-    shader.uniforms.uShipLocalDir = uniforms.uShipLocalDir;
-    shader.uniforms.uPlanetRadius = uniforms.uPlanetRadius;
-    shader.uniforms.uFadeInStartKm = uniforms.uFadeInStartKm;
-    shader.uniforms.uFadeInEndKm = uniforms.uFadeInEndKm;
-    shader.uniforms.uFadeOutStartKm = uniforms.uFadeOutStartKm;
-    shader.uniforms.uFadeOutEndKm = uniforms.uFadeOutEndKm;
+    Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = `
       attribute vec2 aBillboardScale;
+      uniform vec3 uPropOrigin;
       uniform float uPropFade;
       uniform vec3 uShipLocalDir;
       uniform float uPlanetRadius;
@@ -446,7 +454,8 @@ function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm,
         #ifdef USE_INSTANCING
           bbOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
         #endif
-        vec3 bbUpDir = length(bbOrigin) > 1e-4 ? normalize(bbOrigin) : vec3(0.0, 1.0, 0.0);
+        vec3 bbRadial = uPropOrigin + bbOrigin;
+        vec3 bbUpDir = length(bbRadial) > 1e-4 ? normalize(bbRadial) : vec3(0.0, 1.0, 0.0);
         vec3 bbWorldPos = (modelMatrix * vec4(bbOrigin, 1.0)).xyz;
         vec3 bbToCam = normalize((cameraPosition - bbWorldPos) * mat3(modelMatrix));
         objectNormal = normalize(bbUpDir * 0.82 + bbToCam * 0.18);
@@ -487,21 +496,17 @@ function attachBillboardLodFade(mat, planetRadiusKm, fadeInStartKm, fadeInEndKm,
   };
   return uniforms;
 }
-function attachPropDistanceFade(mat, planetRadiusKm, fadeInnerKm, fadeOuterKm) {
+function attachPropDistanceFade(mat, propUniforms, fadeInnerKm, fadeOuterKm) {
   const uniforms = {
+    ...propUniforms,
     uPropFade: { value: 0 },
-    uShipLocalDir: { value: new THREE.Vector3(0, 1, 0) },
-    uPlanetRadius: { value: planetRadiusKm },
     uFadeInnerKm: { value: fadeInnerKm },
     uFadeOuterKm: { value: fadeOuterKm }
   };
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uPropFade = uniforms.uPropFade;
-    shader.uniforms.uShipLocalDir = uniforms.uShipLocalDir;
-    shader.uniforms.uPlanetRadius = uniforms.uPlanetRadius;
-    shader.uniforms.uFadeInnerKm = uniforms.uFadeInnerKm;
-    shader.uniforms.uFadeOuterKm = uniforms.uFadeOuterKm;
+    Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = `
+      uniform vec3 uPropOrigin;
       uniform float uPropFade;
       uniform vec3 uShipLocalDir;
       uniform float uPlanetRadius;
@@ -514,7 +519,7 @@ function attachPropDistanceFade(mat, planetRadiusKm, fadeInnerKm, fadeOuterKm) {
         #include <begin_vertex>
         float propScaleFade = uPropFade;
         #ifdef USE_INSTANCING
-          vec3 instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+          vec3 instOrigin = uPropOrigin + instanceMatrix[3].xyz;
           float dSurfaceKm = length(normalize(instOrigin) - uShipLocalDir) * uPlanetRadius;
           propScaleFade *= (1.0 - smoothstep(uFadeInnerKm, uFadeOuterKm, dSurfaceKm));
         #endif
@@ -537,29 +542,23 @@ function attachPropDistanceFade(mat, planetRadiusKm, fadeInnerKm, fadeOuterKm) {
   };
   return uniforms;
 }
-function enhanceFoliageMaterial(mat, swayAmp, translucencyColorHex, planetRadiusKm, fadeInnerKm, fadeOuterKm) {
+function enhanceFoliageMaterial(mat, swayAmp, translucencyColorHex, propUniforms, fadeInnerKm, fadeOuterKm) {
   const uniforms = {
+    ...propUniforms,
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uPropFade: { value: 0 },
-    uShipLocalDir: { value: new THREE.Vector3(0, 1, 0) },
-    uPlanetRadius: { value: planetRadiusKm },
     uFadeInnerKm: { value: fadeInnerKm },
     uFadeOuterKm: { value: fadeOuterKm }
   };
   const swayUniform = { value: swayAmp };
   const transUniform = { value: new THREE.Color(translucencyColorHex) };
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = uniforms.uTime;
-    shader.uniforms.uSunDir = uniforms.uSunDir;
+    Object.assign(shader.uniforms, uniforms);
     shader.uniforms.uSwayAmp = swayUniform;
     shader.uniforms.uTransCol = transUniform;
-    shader.uniforms.uPropFade = uniforms.uPropFade;
-    shader.uniforms.uShipLocalDir = uniforms.uShipLocalDir;
-    shader.uniforms.uPlanetRadius = uniforms.uPlanetRadius;
-    shader.uniforms.uFadeInnerKm = uniforms.uFadeInnerKm;
-    shader.uniforms.uFadeOuterKm = uniforms.uFadeOuterKm;
     shader.vertexShader = `
+      uniform vec3 uPropOrigin;
       uniform float uTime;
       uniform float uSwayAmp;
       uniform float uPropFade;
@@ -578,7 +577,7 @@ function enhanceFoliageMaterial(mat, swayAmp, translucencyColorHex, planetRadius
         float phase = uTime * 1.85;
         float propScaleFade = uPropFade;
         #ifdef USE_INSTANCING
-          vec3 instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+          vec3 instOrigin = uPropOrigin + instanceMatrix[3].xyz;
           phase += instOrigin.x * 18.0 + instOrigin.z * 14.0;
           float dSurfaceKm = length(normalize(instOrigin) - uShipLocalDir) * uPlanetRadius;
           propScaleFade *= (1.0 - smoothstep(uFadeInnerKm, uFadeOuterKm, dSurfaceKm));
@@ -685,6 +684,7 @@ class PlanetVisual {
   planet;
   group;
   surfaceGroup;
+  propGroup = new THREE.Group();
   surfaceMat;
   atmosphereMesh = null;
   atmosphereMat = null;
@@ -701,8 +701,8 @@ class PlanetVisual {
   nearPatch;
   mesoGridSize = 80;
   microGridSize = 72;
-  globalSegW = 288;
-  globalSegH = 192;
+  nearGridSize = 64;
+  detailBuild = null;
   lastMesoKey = "";
   lastMicroKey = "";
   lastNearKey = "";
@@ -729,7 +729,6 @@ class PlanetVisual {
   };
   _morphConformT = new Float32Array(0);
   _parentSampleTmp = { r: 0, rawElev: 0, nx: 0, ny: 1, nz: 0 };
-  _shipLocalPosTmp = new THREE.Vector3();
   _shipLocalDirTmp = new THREE.Vector3();
   _camLocalTmp = new THREE.Vector3();
   _bodyQuat = new THREE.Quaternion();
@@ -764,17 +763,12 @@ class PlanetVisual {
   grassFarCount = 1550;
   constructor(planet, textures, lowRes = false) {
     this.planet = planet;
-    // Low-res visuals are cheap placeholders for distant bodies; the engine upgrades them when the camera gets close
-    this.lowRes = lowRes;
+    this.lowRes = lowRes && planet.category === "planet";
     this.group = new THREE.Group();
     this.surfaceGroup = new THREE.Group();
     this.group.add(this.surfaceGroup);
     this.surfaceMat = createPlanetSurfaceMaterial(planet, textures);
-    const segW = lowRes ? 96 : planet.category === "planet" && planet.landable ? 288 : planet.category === "planet" ? 128 : 96;
-    const segH = lowRes ? 64 : planet.category === "planet" && planet.landable ? 192 : planet.category === "planet" ? 88 : 64;
-    this.globalSegW = segW;
-    this.globalSegH = segH;
-    const globalGeo = buildGlobalPlanetGeometry(planet, segW, segH);
+    const globalGeo = advanceGeometryBuild(buildGlobalPlanetGeometry(planet, this.lowRes));
     this.globalMesh = new THREE.Mesh(globalGeo, this.surfaceMat);
     this.surfaceGroup.add(this.globalMesh);
     const patchMaterial = (offset) => {
@@ -810,6 +804,12 @@ class PlanetVisual {
     this.microPatch.visible = false;
     this.microPatch.frustumCulled = false;
     this.surfaceGroup.add(this.microPatch);
+    this.surfaceGroup.add(this.propGroup);
+    const propUniforms = {
+      uPropOrigin: { value: this.propGroup.position },
+      uShipLocalDir: { value: this._shipLocalDirTmp },
+      uPlanetRadius: this.surfaceMat.uniforms.uPlanetRadius
+    };
     const rockGeo = createSculptedRockGeometry(planet.terrain.seed);
     const rockMat = new THREE.MeshStandardMaterial({
       color: 16777215,
@@ -822,7 +822,7 @@ class PlanetVisual {
       metalness: 0.04,
       envMapIntensity: 0.35
     });
-    this.rockFadeUniforms = attachPropDistanceFade(rockMat, planet.radius, 0.18, 0.25);
+    this.rockFadeUniforms = attachPropDistanceFade(rockMat, propUniforms, 0.18, 0.25);
     const initWhite = new THREE.Color(1, 1, 1);
     this.rockInstanced = new THREE.InstancedMesh(rockGeo, rockMat, this.rockCount);
     this.rockInstanced.setColorAt(0, initWhite);
@@ -830,7 +830,7 @@ class PlanetVisual {
     this.rockInstanced.frustumCulled = false;
     this.rockInstanced.castShadow = false;
     this.rockInstanced.receiveShadow = true;
-    this.surfaceGroup.add(this.rockInstanced);
+    this.propGroup.add(this.rockInstanced);
     const rockFarGeo = createBillboardQuadGeometry(this.rockFarCount);
     const rockFarMat = new THREE.MeshStandardMaterial({
       color: 16777215,
@@ -841,12 +841,12 @@ class PlanetVisual {
       envMapIntensity: 0.14,
       side: THREE.DoubleSide
     });
-    this.rockFarFadeUniforms = attachBillboardLodFade(rockFarMat, planet.radius, 0.18, 0.25, 0.57, 0.74);
+    this.rockFarFadeUniforms = attachBillboardLodFade(rockFarMat, propUniforms, 0.18, 0.25, 0.57, 0.74);
     this.rockFarInstanced = new THREE.InstancedMesh(rockFarGeo, rockFarMat, this.rockFarCount);
     this.rockFarInstanced.setColorAt(0, initWhite);
     this.rockFarInstanced.visible = false;
     this.rockFarInstanced.frustumCulled = false;
-    this.surfaceGroup.add(this.rockFarInstanced);
+    this.propGroup.add(this.rockFarInstanced);
     const hasVegetation = planet.biome === "terrestrial" || planet.biome === "ocean_archipelago" || planet.biome === "emerald_jungle";
     const hasGeologySpires = planet.biome === "cryogenic" || planet.biome === "volcanic" || planet.biome === "arid_canyon";
     if (planet.landable && (hasVegetation || hasGeologySpires)) {
@@ -862,13 +862,13 @@ class PlanetVisual {
           metalness: 0,
           envMapIntensity: 0.2
         });
-        this.treeFadeUniforms.push(attachPropDistanceFade(trunkMat, planet.radius, 0.3, 0.42));
+        this.treeFadeUniforms.push(attachPropDistanceFade(trunkMat, propUniforms, 0.3, 0.42));
         this.treeTrunkInstanced = new THREE.InstancedMesh(trunkGeo, trunkMat, this.treeCount);
         this.treeTrunkInstanced.visible = false;
         this.treeTrunkInstanced.frustumCulled = false;
         this.treeTrunkInstanced.castShadow = true;
         this.treeTrunkInstanced.receiveShadow = true;
-        this.surfaceGroup.add(this.treeTrunkInstanced);
+        this.propGroup.add(this.treeTrunkInstanced);
         const shadowGeo = new THREE.CircleGeometry(0.42, 10);
         shadowGeo.rotateX(-Math.PI * 0.5);
         const shadowMat = new THREE.MeshBasicMaterial({
@@ -880,12 +880,12 @@ class PlanetVisual {
           polygonOffsetFactor: -4,
           polygonOffsetUnits: -4
         });
-        this.shadowFadeUniforms = attachPropDistanceFade(shadowMat, planet.radius, 0.3, 0.42);
+        this.shadowFadeUniforms = attachPropDistanceFade(shadowMat, propUniforms, 0.3, 0.42);
         this.treeShadowInstanced = new THREE.InstancedMesh(shadowGeo, shadowMat, this.treeCount);
         this.treeShadowInstanced.visible = false;
         this.treeShadowInstanced.frustumCulled = false;
         this.treeShadowInstanced.renderOrder = 2;
-        this.surfaceGroup.add(this.treeShadowInstanced);
+        this.propGroup.add(this.treeShadowInstanced);
       }
       const canopyGeo = createBiomeTreeCanopyGeometry(planet.biome);
       const canopyMat = hasVegetation ? new THREE.MeshStandardMaterial({
@@ -911,14 +911,14 @@ class PlanetVisual {
           canopyMat,
           0.012,
           planet.biome === "emerald_jungle" ? "#48c882" : "#6e9a46",
-          planet.radius,
+          propUniforms,
           0.3,
           0.42
         );
         this.foliageUniforms.push(fu);
         this.treeFadeUniforms.push(fu);
       } else {
-        this.treeFadeUniforms.push(attachPropDistanceFade(canopyMat, planet.radius, 0.3, 0.42));
+        this.treeFadeUniforms.push(attachPropDistanceFade(canopyMat, propUniforms, 0.3, 0.42));
       }
       this.treeCanopyInstanced = new THREE.InstancedMesh(canopyGeo, canopyMat, this.treeCount);
       this.treeCanopyInstanced.setColorAt(0, initWhite);
@@ -926,7 +926,7 @@ class PlanetVisual {
       this.treeCanopyInstanced.frustumCulled = false;
       this.treeCanopyInstanced.castShadow = true;
       this.treeCanopyInstanced.receiveShadow = true;
-      this.surfaceGroup.add(this.treeCanopyInstanced);
+      this.propGroup.add(this.treeCanopyInstanced);
       const treeFarGeo = createBillboardQuadGeometry(this.treeFarCount);
       const treeFarMat = new THREE.MeshStandardMaterial({
         color: 16777215,
@@ -937,12 +937,12 @@ class PlanetVisual {
         envMapIntensity: hasVegetation ? 0.16 : 0.35,
         side: THREE.DoubleSide
       });
-      this.treeFarFadeUniforms = attachBillboardLodFade(treeFarMat, planet.radius, 0.3, 0.42, 0.92, 1.25);
+      this.treeFarFadeUniforms = attachBillboardLodFade(treeFarMat, propUniforms, 0.3, 0.42, 0.92, 1.25);
       this.treeFarInstanced = new THREE.InstancedMesh(treeFarGeo, treeFarMat, this.treeFarCount);
       this.treeFarInstanced.setColorAt(0, initWhite);
       this.treeFarInstanced.visible = false;
       this.treeFarInstanced.frustumCulled = false;
-      this.surfaceGroup.add(this.treeFarInstanced);
+      this.propGroup.add(this.treeFarInstanced);
       if (hasVegetation) {
         const grassGeo = createGrassTuftGeometry();
         const grassMat = new THREE.MeshStandardMaterial({
@@ -955,7 +955,7 @@ class PlanetVisual {
           envMapIntensity: 0.2,
           side: THREE.DoubleSide
         });
-        const gu = enhanceFoliageMaterial(grassMat, 0.085, "#b8df68", planet.radius, 0.032, 0.05);
+        const gu = enhanceFoliageMaterial(grassMat, 0.085, "#b8df68", propUniforms, 0.032, 0.05);
         this.foliageUniforms.push(gu);
         this.grassFadeUniforms = gu;
         this.grassInstanced = new THREE.InstancedMesh(grassGeo, grassMat, this.grassCount);
@@ -963,7 +963,7 @@ class PlanetVisual {
         this.grassInstanced.visible = false;
         this.grassInstanced.frustumCulled = false;
         this.grassInstanced.receiveShadow = true;
-        this.surfaceGroup.add(this.grassInstanced);
+        this.propGroup.add(this.grassInstanced);
         const grassFarGeo = createBillboardQuadGeometry(this.grassFarCount);
         const grassFarMat = new THREE.MeshStandardMaterial({
           color: 16777215,
@@ -974,12 +974,12 @@ class PlanetVisual {
           envMapIntensity: 0.16,
           side: THREE.DoubleSide
         });
-        this.grassFarFadeUniforms = attachBillboardLodFade(grassFarMat, planet.radius, 0.032, 0.05, 0.078, 0.098);
+        this.grassFarFadeUniforms = attachBillboardLodFade(grassFarMat, propUniforms, 0.032, 0.05, 0.078, 0.098);
         this.grassFarInstanced = new THREE.InstancedMesh(grassFarGeo, grassFarMat, this.grassFarCount);
         this.grassFarInstanced.setColorAt(0, initWhite);
         this.grassFarInstanced.visible = false;
         this.grassFarInstanced.frustumCulled = false;
-        this.surfaceGroup.add(this.grassFarInstanced);
+        this.propGroup.add(this.grassFarInstanced);
       }
     }
     if (planet.atmosphere.enabled && planet.atmosphere.cloudCoverage > 0.05) {
@@ -992,7 +992,7 @@ class PlanetVisual {
       const cloudR = planet.radius + this.volCloudBand.topAlt;
       this.cloudBaseRadiusKm = cloudR;
       const cloudGeo = new THREE.SphereGeometry(cloudR, 112, 72);
-      this.cloudMat = createCloudLayerMaterial(planet);
+      this.cloudMat = createCloudLayerMaterial(planet, textures);
       this.cloudMesh = new THREE.Mesh(cloudGeo, this.cloudMat);
       this.cloudMesh.frustumCulled = false;
       this.cloudMesh.renderOrder = 6;
@@ -1023,6 +1023,29 @@ class PlanetVisual {
       this.group.add(this.cometTailVisual.group);
     }
   }
+  advanceDetailUpgrade() {
+    this.detailBuild ??= buildGlobalPlanetGeometry(this.planet, false);
+    const geometry = advanceGeometryBuild(this.detailBuild, performance.now() + 2);
+    if (!geometry) return;
+    const coarse = this.globalMesh.geometry;
+    this.globalMesh.geometry = geometry;
+    coarse.dispose();
+    this.detailBuild = null;
+    this.lowRes = false;
+    // Refit the patch apron to the new parent before cutting the globe.
+    this.lastMesoKey = "";
+  }
+  ensureNearPatch() {
+    if (!this.nearPatch) {
+      const geometry = this.createPatchGeometry(this.nearGridSize);
+      geometry.setAttribute("aRegional", new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 2), 2));
+      this.nearPatch = new THREE.Mesh(geometry, this.nearMaterial());
+      this.nearPatch.receiveShadow = true;
+      this.nearPatch.visible = false;
+      this.surfaceGroup.add(this.nearPatch);
+    }
+    return this.nearPatch;
+  }
   createPatchGeometry(gridSize) {
     const vertsPerSide = gridSize + 1;
     const vertCount = vertsPerSide * vertsPerSide;
@@ -1044,6 +1067,8 @@ class PlanetVisual {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    // Three includes the presence of normals in the program key, even before the first rebuild.
+    geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3));
     geo.setAttribute("aRawElev", new THREE.BufferAttribute(rawElevs, 1));
     geo.setAttribute("aFeatures", new THREE.BufferAttribute(new Float32Array(vertCount), 1));
     geo.setAttribute("aParent", new THREE.BufferAttribute(new Float32Array(vertCount * 4), 4));
@@ -1102,7 +1127,7 @@ class PlanetVisual {
         let rawElev = sample.rawNormalized;
         const hit = parentSpec
           ? samplePatchSurface(parent.geometry, parentSpec, dirVec.x, dirVec.y, dirVec.z, parentHit)
-          : sampleGlobalSurface(parent.geometry, this.globalSegW, this.globalSegH, dirVec.x, dirVec.y, dirVec.z, parentHit);
+          : sampleGlobalSurface(parent.geometry, dirVec.x, dirVec.y, dirVec.z, parentHit);
         if (!hit) throw new Error(`Cannot sample parent terrain on ${this.planet.name}`);
         const cT = 1 - computePatchEdgeMorph(fx, fzRaw);
         conformT[idx] = cT;
@@ -1219,7 +1244,7 @@ class PlanetVisual {
         const sizeRand = hashCell(gi, gj, basis.face, seed + 109);
         const rockRadiusKm = 0.00032 + Math.pow(sizeRand, 3) * 0.0035;
         const rPos = sample.r - rockRadiusKm * 0.14;
-        dummy.position.copy(dir).multiplyScalar(rPos);
+        dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
         dummy.quaternion.setFromUnitVectors(upVec, dir);
         dummy.rotateY(hashCell(gi, gj, basis.face, seed + 113) * Math.PI * 2);
         const sx = rockRadiusKm * (0.9 + hashCell(gi, gj, basis.face, seed + 127) * 0.7);
@@ -1265,7 +1290,7 @@ class PlanetVisual {
           const treeHeightKm = 0.007 + hRand * 0.016;
           const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
           const rPos = sample.r - 0.00045;
-          dummy.position.copy(dir).multiplyScalar(rPos);
+          dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dummy.quaternion.setFromUnitVectors(upVec, dir);
           dummy.rotateY(hashCell(gi, gj, basis.face, seed + 239) * Math.PI * 2);
           dummy.rotateX((hashCell(gi, gj, basis.face, seed + 251) - 0.5) * 0.07);
@@ -1277,7 +1302,7 @@ class PlanetVisual {
           }
           this.treeCanopyInstanced.setMatrixAt(tIdx, dummy.matrix);
           if (this.treeShadowInstanced) {
-            shadowDummy.position.copy(dir).multiplyScalar(sample.r + 0.00025);
+            shadowDummy.position.copy(dir).multiplyScalar(sample.r + 0.00025).sub(this.propGroup.position);
             dir.set(sample.nx, sample.ny, sample.nz);
             shadowDummy.quaternion.setFromUnitVectors(upVec, dir);
             shadowDummy.scale.set(treeWidthKm * 1.1, treeWidthKm * 1.1, treeWidthKm * 1.1);
@@ -1341,7 +1366,7 @@ class PlanetVisual {
           const grassWKm = 0.00065 + sRand * 0.00145;
           const grassHKm = 0.0003 + sRand * 0.00055;
           const rPos = sample.r - 0.00008;
-          dummy.position.copy(dir).multiplyScalar(rPos);
+          dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dir.set(sample.nx, sample.ny, sample.nz);
           dummy.quaternion.setFromUnitVectors(upVec, dir);
           dummy.rotateY(hashCell(gi, gj, basis.face, seed + 331) * Math.PI * 2);
@@ -1407,7 +1432,7 @@ class PlanetVisual {
         const sizeRand = hashCell(gi, gj, basis.face, seed + 109);
         const rockRadiusKm = 0.00032 + Math.pow(sizeRand, 3) * 0.0035;
         const rPos = sample.r - rockRadiusKm * 0.14;
-        dummy.position.copy(dir).multiplyScalar(rPos);
+        dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
         dummy.updateMatrix();
         this.rockFarInstanced.setMatrixAt(rfIdx, dummy.matrix);
         const wKm = rockRadiusKm * (1.25 + hashCell(gi, gj, basis.face, seed + 127) * 0.75);
@@ -1453,7 +1478,7 @@ class PlanetVisual {
           const treeHeightKm = 0.007 + hRand * 0.016;
           const treeWidthKm = treeHeightKm * (0.32 + hashCell(gi, gj, basis.face, seed + 233) * 0.21);
           const rPos = sample.r - 0.00045;
-          dummy.position.copy(dir).multiplyScalar(rPos);
+          dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dummy.updateMatrix();
           this.treeFarInstanced.setMatrixAt(tfIdx, dummy.matrix);
           treeScales.setXY(tfIdx, treeWidthKm * (this.treeTrunkInstanced ? 1.35 : 1), treeHeightKm);
@@ -1507,7 +1532,7 @@ class PlanetVisual {
           const grassWKm = 0.00065 + sRand * 0.00145;
           const grassHKm = 0.0003 + sRand * 0.00055;
           const rPos = sample.r - 0.00008;
-          dummy.position.copy(dir).multiplyScalar(rPos);
+          dummy.position.copy(dir).multiplyScalar(rPos).sub(this.propGroup.position);
           dummy.updateMatrix();
           this.grassFarInstanced.setMatrixAt(gfIdx, dummy.matrix);
           grassScales.setXY(gfIdx, grassWKm, grassHKm);
@@ -1581,8 +1606,6 @@ class PlanetVisual {
         this._camLocalTmp.copy(planetRelToCam).negate();
       }
       const camRadialAltKm = Math.max(0, this._camLocalTmp.length() - this.planet.radius);
-      this.cloudMat.uniforms.uCamAltitudeKm.value = isDominant ? camRadialAltKm : 9999;
-      this.cloudMat.uniforms.uOpacityMult.value = 1;
       const shell = computeCloudShellConfig(
         camRadialAltKm,
         this.planet.radius,
@@ -1668,21 +1691,21 @@ class PlanetVisual {
             this.lastMicroSpec,
             0.015
           );
+          // Cancel the planet-sized translation on the CPU, before instance matrices
+          // and the camera transform are rounded to floats for rendering and shadows.
+          const positions = this.microPatch.geometry.attributes.position;
+          this.propGroup.position.fromBufferAttribute(positions, (positions.count - 1) / 2);
+          this.lastPropKey = this.lastFarPropKey = "";
         }
         cutPatch(this.mesoPatch, this.lastMicroSpec);
         if (shipAltitudeKm < 1.4) {
-          const grid = 64;
+          const grid = this.nearGridSize;
           const span = Math.min(0.48, microSpanKm * 0.4) / R;
           const step = span * 8 / grid;
           const i = Math.round(basis.u / step);
           const j = Math.round(basis.v / step);
           const key = `${basis.face}:${i}:${j}`;
-          if (!this.nearPatch) {
-            this.nearPatch = new THREE.Mesh(this.createPatchGeometry(grid), this.nearMaterial());
-            this.nearPatch.geometry.setAttribute("aRegional", new THREE.BufferAttribute(new Float32Array((grid + 1) ** 2 * 2), 2));
-            this.nearPatch.receiveShadow = true;
-            this.surfaceGroup.add(this.nearPatch);
-          }
+          this.ensureNearPatch();
           if (key !== this.lastNearKey) {
             this.rebuildWorldLockedPatch(this.nearPatch, grid, basis, i * step, j * step, span,
               this.microPatch, this.lastMicroSpec, this.lastNearSpec, 0.002);
@@ -1702,7 +1725,6 @@ class PlanetVisual {
       const propSurfaceKey = this.nearPatch?.visible
         ? `near:${this.lastNearKey}:${Math.round(this.nearPatch.material.uniforms.uPatchWeight.value * 12)}`
         : `micro:${this.lastMicroKey}:${Math.round(lod.microWeight * 12)}`;
-      this._shipLocalPosTmp.copy(shipLocalDir).normalize();
       if (anyPropsActive) {
         const propStepUv = (lod.grassFade > 0 ? 0.028 : 0.12) / R;
         const propCellU = Math.round(basis.u / propStepUv) * propStepUv;
@@ -1713,18 +1735,14 @@ class PlanetVisual {
           this.rebuildSurfaceProps(basis, propCellU, propCellV);
         }
         this.rockFadeUniforms.uPropFade.value = lod.rockFade;
-        this.rockFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         for (const tf of this.treeFadeUniforms) {
           tf.uPropFade.value = lod.treeFade;
-          tf.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         }
         if (this.shadowFadeUniforms) {
           this.shadowFadeUniforms.uPropFade.value = lod.shadowFade;
-          this.shadowFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         }
         if (this.grassFadeUniforms) {
           this.grassFadeUniforms.uPropFade.value = lod.grassFade;
-          this.grassFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         }
         this.rockInstanced.visible = lod.rockFade > 5e-3;
         if (this.treeTrunkInstanced) this.treeTrunkInstanced.visible = lod.treeFade > 5e-3;
@@ -1748,14 +1766,11 @@ class PlanetVisual {
           this.rebuildFarSurfaceProps(basis, farCellU, farCellV);
         }
         this.rockFarFadeUniforms.uPropFade.value = lod.farRockFade;
-        this.rockFarFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         if (this.treeFarFadeUniforms) {
           this.treeFarFadeUniforms.uPropFade.value = lod.farTreeFade;
-          this.treeFarFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         }
         if (this.grassFarFadeUniforms) {
           this.grassFarFadeUniforms.uPropFade.value = lod.farGrassFade;
-          this.grassFarFadeUniforms.uShipLocalDir.value.copy(this._shipLocalPosTmp);
         }
         this.rockFarInstanced.visible = lod.farRockFade > 5e-3;
         if (this.treeFarInstanced) this.treeFarInstanced.visible = lod.farTreeFade > 5e-3;

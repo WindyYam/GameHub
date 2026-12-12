@@ -230,6 +230,17 @@ function createSpaceEnvironmentMap(renderer) {
   pmrem.dispose();
   return envRT.texture;
 }
+function createCloudNoise() {
+  const size = 64;
+  const rng = createPRNG(6173);
+  const data = new Uint8Array(size ** 3 * 4);
+  for (let i = 0; i < data.length; ++i) data[i] = Math.floor(rng() * 256);
+  const noise = new THREE.Data3DTexture(data, size, size, size);
+  noise.wrapS = noise.wrapT = noise.wrapR = THREE.RepeatWrapping;
+  noise.minFilter = noise.magFilter = THREE.LinearFilter;
+  noise.needsUpdate = true;
+  return noise;
+}
 function createProceduralTextureLibrary(renderer) {
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const rng = createPRNG(1337);
@@ -899,7 +910,9 @@ function createProceduralTextureLibrary(renderer) {
   const softShadowDisc = configureTexture(shadowCanvas, true, maxAniso, 1, true);
   const terrainDetailBump = configureTexture(rockHgtCanvas, false, maxAniso, 4);
   const terrainDetailRoughness = configureTexture(rockRoughCanvas, false, maxAniso, 4);
+  const cloudNoise = createCloudNoise();
   return {
+    cloudNoise,
     hullPanelMap,
     hullPanelNormal,
     hullPanelRoughness,
@@ -929,6 +942,7 @@ function createProceduralTextureLibrary(renderer) {
     terrainDetailBump,
     terrainDetailRoughness,
     dispose: () => {
+      cloudNoise.dispose();
       hullPanelMap.dispose();
       hullPanelNormal.dispose();
       hullPanelRoughness.dispose();

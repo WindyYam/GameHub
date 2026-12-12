@@ -26,7 +26,7 @@ import { HyperdriveVisual } from "./hyperdriveVisual.js";
 import { BloomPass } from "./bloomPass.js";
 import { PlanetVisual } from "./planetTerrain.js";
 import { samplePlanetTerrain } from "./prng.js";
-import { assignCelestialRenderOrders, computeAtmosphereOpticalProfile } from "./terrainLod.js";
+import { assignCelestialRenderOrders, computeAtmosphereOpticalProfile, computeStarVisibility } from "./terrainLod.js";
 import {
   createProceduralTextureLibrary,
   createSpaceEnvironmentMap
@@ -345,18 +345,16 @@ class SpaceFlightEngine {
     this.scene.add(this.builtShip.root);
     this.currentStarNode = getHomeStarNode();
     this.system = generateSolarSystem(initialSeed === this.currentStarNode.seed ? this.currentStarNode : initialSeed);
-    this.buildSolarSystemScene(this.system);
-    this.spawnAtPlanet(this.system.planets[1]?.id || this.system.planets[0].id, 0.24, true);
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
+    const homeId = this.system.planets[1]?.id || this.system.planets[0].id;
+    this.buildSolarSystemScene(this.system, homeId);
+    this.spawnAtPlanet(homeId, 0.24, true);
     this.bindEvents();
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
     this.lastFrameMs = performance.now();
     this.tick();
   }
-  buildSolarSystemScene(system) {
+  buildSolarSystemScene(system, detailedBodyId) {
     for (const pv of this.planetVisuals.values()) {
       this.scene.remove(pv.group);
       pv.dispose();
@@ -417,7 +415,7 @@ class SpaceFlightEngine {
     this.sunLight.color.set(system.star.colorHex);
     this.sunLight.intensity = 2.9 + system.star.luminosity * 0.45;
     for (const planet of system.planets) {
-      const pv = new PlanetVisual(planet, this.textures, true);
+      const pv = new PlanetVisual(planet, this.textures, planet.id !== detailedBodyId);
       this.planetVisuals.set(planet.id, pv);
       this.scene.add(pv.group);
     }
@@ -429,7 +427,41 @@ class SpaceFlightEngine {
     const sectorNodes = generateUniverseSector(system.sector);
     this.neighborStarsVisual = new GalacticNeighborsVisual(this.currentStarNode, sectorNodes);
     this.scene.add(this.neighborStarsVisual.points);
+    this.warmTerrainPrograms();
     this.callbacks.onSystemChanged(system);
+  }
+  warmTerrainPrograms() {
+    const planets = [...this.planetVisuals.values()];
+    const vegetation = planets.find(pv => pv.treeTrunkInstanced);
+    const spires = planets.find(pv => pv.treeCanopyInstanced && !pv.treeTrunkInstanced);
+    const surface = vegetation ?? spires ?? planets.find(pv => pv.planet.landable);
+    const near = surface?.ensureNearPatch();
+    if (!this.isSoftwareGl) this.renderer.compile(this.scene, this.camera);
+    if (!surface) return;
+
+    // compile() skips the shadow pass and texture uploads. Draw one instance of
+    // each surface variant to the normal framebuffer before the first flight frame.
+    const props = [...surface.propGroup.children];
+    if (vegetation && spires) props.push(spires.treeCanopyInstanced, spires.treeFarInstanced);
+    const viewport = this.renderer.getViewport(new THREE.Vector4());
+    try {
+      for (const mesh of props) {
+        mesh.visible = true;
+        mesh.count = 1;
+      }
+      surface.mesoPatch.visible = near.visible = true;
+      near.frustumCulled = false;
+      this.renderer.setViewport(0, 0, 1, 1);
+      this.renderer.render(this.scene, this.camera);
+    } finally {
+      this.renderer.setViewport(viewport);
+      near.frustumCulled = true;
+      surface.mesoPatch.visible = near.visible = false;
+      for (const mesh of props) {
+        mesh.visible = false;
+        mesh.count = mesh.instanceMatrix.count;
+      }
+    }
   }
   regenerateSystem(seed) {
     this.system = generateSolarSystem(seed);
@@ -1455,16 +1487,6 @@ class SpaceFlightEngine {
     }
     this.emitNavMarkers(postDom, postRelVel);
   }
-  // Swaps a distant placeholder visual for the full-detail terrain mesh (one build per frame at most)
-  upgradePlanetVisual(planet) {
-    const old = this.planetVisuals.get(planet.id);
-    this.scene.remove(old.group);
-    old.dispose();
-    const pv = new PlanetVisual(planet, this.textures, false);
-    this.scene.add(pv.group);
-    this.planetVisuals.set(planet.id, pv);
-    return pv;
-  }
   get starBody() {
     if (this._starBodyFor !== this.system.star) {
       this._starBody = makeStarSurfaceBody(this.system.star);
@@ -1744,15 +1766,13 @@ class SpaceFlightEngine {
       dom.body.atmosphere.enabled ? Math.min(1, atmoOpt.horizonColor[1] * 0.92) : 0.42,
       dom.body.atmosphere.enabled ? Math.min(1, atmoOpt.horizonColor[2] * 0.95) : 0.5
     );
-    const rawDayExt = insideAtmo * Math.max(0, Math.min(1, (sunElevAtShip + 0.08) / 0.24));
-    const daySkyExtinction = rawDayExt * (1 - atmoOpt.dayStarVisibilityMax);
-    this.backdrop.setDaytimeSkyVisibility(1 - daySkyExtinction);
+    const starVisibility = computeStarVisibility(
+      sunElevAtShip, vecLen(relPos) - dom.body.radius, dom.body.radius, atmoHeight, atmoOpt.dayStarVisibilityMax
+    );
+    this.backdrop.setDaytimeSkyVisibility(starVisibility);
     if (this.neighborStarsVisual) {
       this.neighborStarsVisual.points.position.copy(this.camera.position);
-      this.neighborStarsVisual.points.material.opacity = Math.max(
-        0,
-        (1 - daySkyExtinction) * 0.94
-      );
+      this.neighborStarsVisual.points.material.opacity = starVisibility * 0.94;
     }
     const camPos = this.camera.position;
     const starDx = starRelX - camPos.x;
@@ -1768,9 +1788,10 @@ class SpaceFlightEngine {
         localSkyOrder: 500
       }
     ];
-    let detailUpgradesThisFrame = 0;
+    const dominantVisual = !this.orbitingStarMode && this.planetVisuals.get(dom.body.id);
+    let upgrade = dominantVisual?.lowRes ? dominantVisual : null;
     for (const planet of this.system.planets) {
-      let pv = this.planetVisuals.get(planet.id);
+      const pv = this.planetVisuals.get(planet.id);
       if (!pv) continue;
       const state = getBodyStateAtTime(planet, this.system.planets, this.simTimeS);
       _vC.set(
@@ -1779,12 +1800,12 @@ class SpaceFlightEngine {
         state.position[2] - this.shipPos[2]
       );
       const isDom = !this.orbitingStarMode && planet.id === dom.body.id;
-      if (pv.lowRes && detailUpgradesThisFrame < 1 && (isDom || _vC.length() < planet.radius * PLANET_DETAIL_RANGE)) {
-        detailUpgradesThisFrame++;
-        pv = this.upgradePlanetVisual(planet);
-      }
+      if (!upgrade && pv.lowRes && _vC.length() < planet.radius * PLANET_DETAIL_RANGE) upgrade = pv;
+      if (pv === upgrade) pv.advanceDetailUpgrade();
       const alt = isDom ? terrainAltKm : _vC.length() - planet.radius;
-      pv.update(_vC, _vSunDir, this.system.star.colorHex, shipDirOnDom, alt, isDom, this.simTimeS, camPos);
+      // A planet's terminator follows the star, not the observer's orbit.
+      const planetSunDir = _vD.fromArray(state.position).negate().normalize();
+      pv.update(_vC, planetSunDir, this.system.star.colorHex, shipDirOnDom, alt, isDom, this.simTimeS, camPos);
       const dx = _vC.x - camPos.x;
       const dy = _vC.y - camPos.y;
       const dz = _vC.z - camPos.z;

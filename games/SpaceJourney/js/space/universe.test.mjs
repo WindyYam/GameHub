@@ -19,6 +19,7 @@ import {
   computeAtmosphereOpticalProfile,
   computeCloudShellConfig,
   computePatchEdgeMorph,
+  computeStarVisibility,
   computeTerrainLodMorph,
   computeVolumetricCloudBand
 } from "./terrainLod.js";
@@ -216,6 +217,15 @@ test("computeAtmosphereOpticalProfile shifts sky gradient tint, horizon height, 
   assert.ok(landableAtmo.some((p) => p.atmosphere.surfacePressureAtm > 1.7), "system must include thick-atmosphere worlds");
   const waterWorlds = sys.planets.filter((p) => p.landable && p.terrain.hasOcean && p.biome !== "volcanic");
   assert.ok(waterWorlds.length >= 3, `expected >= 3 water-bearing planets, got ${waterWorlds.length}`);
+});
+test("twilight hides stars longer at altitude but leaves space and night skies clear", () => {
+  const visibility = (sun, altitude) => computeStarVisibility(sun, altitude, 1600, 157, 0);
+  assert.equal(visibility(-0.04, 11), 0);
+  assert.ok(visibility(-0.15, 35) < visibility(-0.15, 0));
+  assert.equal(visibility(-0.5, 11), 1);
+  assert.equal(visibility(0.5, 157), 1);
+  assert.equal(computeStarVisibility(0.5, 0, 420, 0, 1), 1);
+  assert.equal(computeStarVisibility(0.5, 0, 420, 28, 0.5), 0.5);
 });
 test("assignCelestialRenderOrders renders distant comets before local atmosphere and near comets after distant planets", () => {
   const insideAtmoScene = assignCelestialRenderOrders([

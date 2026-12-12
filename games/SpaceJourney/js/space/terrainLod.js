@@ -108,6 +108,15 @@ function computeAtmosphereOpticalProfile(enabled, surfacePressureAtm, heightKm, 
     sunsetStrength
   };
 }
+function computeStarVisibility(sunElevationSin, radialAltitude, radius, atmosphereHeight, dayVisibility) {
+  if (atmosphereHeight <= 0 || radialAltitude >= atmosphereHeight) return 1;
+  const altitude = Math.max(0, radialAltitude);
+  // At altitude the sun remains visible below the local horizontal.
+  const dipSin = Math.sqrt(1 - (radius / (radius + altitude)) ** 2);
+  const twilight = smoothstep(-0.21, -0.025, sunElevationSin + dipSin * 0.68);
+  const air = 1 - smoothstep(0.15, 1, altitude / atmosphereHeight);
+  return 1 - air * twilight * (1 - dayVisibility);
+}
 const LOCAL_SKY_RENDER_ORDER = 500;
 function assignCelestialRenderOrders(entries) {
   entries.sort((a, b) => b.distSq - a.distSq);
@@ -154,6 +163,7 @@ export {
   computeAtmosphereOpticalProfile,
   computeCloudShellConfig,
   computePatchEdgeMorph,
+  computeStarVisibility,
   computeTerrainLodMorph,
   computeVolumetricCloudBand,
   smoothstep
