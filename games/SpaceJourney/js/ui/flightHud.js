@@ -452,7 +452,7 @@ export function createFlightHud(callbacks) {
     hyperBtn.disabled = !hyperAvailable;
     hyperBtn.title = hyperAvailable
       ? 'Engage / Disengage Hyper Speed (Space or B)'
-      : 'Climb above 8 km altitude to engage Hyper Speed';
+      : 'Climb above 4 km altitude to engage Hyper Speed';
     hyperBtn.classList.toggle('is-active', t.hyperSpeedActive);
     hyperBtn.classList.toggle('is-ready', !t.hyperSpeedActive && hyperAvailable);
     hyperLabelEl.textContent = t.hyperSpeedActive ? 'Hyper Active' : 'Hyper Speed';

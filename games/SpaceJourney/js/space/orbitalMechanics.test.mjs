@@ -120,7 +120,8 @@ test("hyperdrive enforces safe altitude engagement, scales speed with proximity,
   const sys = generateSolarSystem(4219);
   const earth = sys.planets.find((p) => p.biome === "terrestrial");
   assert.equal(canEngageHyperdrive(true, 100), false, "Cannot engage hyperdrive while landed");
-  assert.equal(canEngageHyperdrive(false, 2.5), false, "Cannot engage hyperdrive below 8 km AGL");
+  assert.equal(canEngageHyperdrive(false, 2.5), false, "Cannot engage hyperdrive below 4 km AGL");
+  assert.equal(canEngageHyperdrive(false, 4.5), true, "Can engage hyperdrive from 4 km AGL");
   assert.equal(canEngageHyperdrive(false, 24), true, "Can engage hyperdrive in orbit");
   const nearSpeed = computeHyperSpeedKmS(1, 200);
   const deepSpaceSpeed = computeHyperSpeedKmS(1, 8e4);

@@ -250,8 +250,8 @@ class HyperdriveVisual {
       this.shockwaveMesh.visible = false;
     }
     const baseLen = 4e-3 + vp.spearLengthScale * 0.078;
-    const travelSpeed = 0.08 + Math.pow(hyperFactor, 1.35) * 1.65 + this.jumpBurst * 1.1;
-    this.spearMat.uniforms.uOpacity.value = Math.min(0.96, Math.pow(hyperFactor, 0.85) * 1.12 + this.jumpBurst * 0.7);
+    const travelSpeed = 0.08 + Math.pow(hyperFactor, 1.35) * 1.0 + this.jumpBurst * 0.7;
+    this.spearMat.uniforms.uOpacity.value = Math.min(0.6, Math.pow(hyperFactor, 0.85) * 0.62 + this.jumpBurst * 0.4);
     this.spearMat.uniforms.uBurst.value = this.jumpBurst;
     _dummy.rotation.set(0, 0, 0);
     for (let i = 0; i < this.spearCount; i++) {

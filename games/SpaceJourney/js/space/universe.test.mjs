@@ -126,13 +126,13 @@ test("computeHyperdriveVisualParams scales FOV, starlight spears, bow-shock, and
   assert.equal(idle.bowShockOpacity, 0);
   assert.equal(idle.shockwaveOpacity, 0);
   const cruise = computeHyperdriveVisualParams(1, 0);
-  assert.equal(cruise.targetFovDeg, 82);
-  assert.ok(cruise.spearLengthScale >= 1);
-  assert.equal(cruise.tunnelOpacity, 1);
-  assert.ok(cruise.bowShockOpacity > 0.9);
+  assert.equal(cruise.targetFovDeg, 72);
+  assert.ok(cruise.spearLengthScale >= 0.5 && cruise.spearLengthScale <= 1);
+  assert.equal(cruise.tunnelOpacity, 0.55);
+  assert.ok(cruise.bowShockOpacity > 0.45 && cruise.bowShockOpacity <= 0.5);
   assert.equal(cruise.shockwaveOpacity, 0);
   const burst = computeHyperdriveVisualParams(0.5, 0.65);
-  assert.ok(burst.targetFovDeg > 70 && burst.targetFovDeg <= 92);
+  assert.ok(burst.targetFovDeg > 62 && burst.targetFovDeg <= 80);
   assert.ok(burst.shockwaveOpacity > 0.5 && burst.shockwaveOpacity <= 0.95);
   assert.ok(burst.shockwaveProgress > 0.3 && burst.shockwaveProgress < 0.4);
 });

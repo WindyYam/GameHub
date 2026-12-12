@@ -122,6 +122,50 @@ function craterField3D(nx, ny, nz, seed, density) {
   }
   return total;
 }
+// Mountain belts: domain-warped ridged noise gives long ranges; the power curve sharpens the crests
+function mountainBelt3D(nx, ny, nz, seed, sharpness) {
+  const w1 = fbm3D(nx * 1.3, ny * 1.3, nz * 1.3, seed + 611, 2);
+  const w2 = fbm3D(nx * 1.3 + 3.7, ny * 1.3 - 1.9, nz * 1.3 + 0.8, seed + 613, 2);
+  const belt = ridgedFbm3D(nx * 2.6 + w1 * 0.9, ny * 2.6 + w2 * 0.9, nz * 2.6 - w1 * 0.6, seed + 601, 3);
+  const crest = Math.max(0, (belt - 0.05) / 0.95);
+  return Math.pow(crest, 2.0 + 1.6 * sharpness);
+}
+// Volcanoes: cones placed on the sphere (angular distance), one candidate per 3D cell, neighbours checked so cones join cleanly
+function volcanoField3D(nx, ny, nz, seed, density) {
+  if (density <= 0.01) return 0;
+  const scale = 6.5;
+  const sx = nx * scale;
+  const sy = ny * scale;
+  const sz = nz * scale;
+  const cx = Math.floor(sx);
+  const cy = Math.floor(sy);
+  const cz = Math.floor(sz);
+  let total = 0;
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const qx = cx + dx;
+        const qy = cy + dy;
+        const qz = cz + dz;
+        if (hash3(qx, qy, qz, seed + 1301) >= density) continue;
+        const ux = qx + 0.25 + 0.5 * hash3(qx + 3, qy, qz, seed + 1307);
+        const uy = qy + 0.25 + 0.5 * hash3(qx, qy + 5, qz, seed + 1311);
+        const uz = qz + 0.25 + 0.5 * hash3(qx, qy, qz + 7, seed + 1313);
+        const ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+        const cosA = Math.max(-1, Math.min(1, (nx * ux + ny * uy + nz * uz) / ul));
+        const ang = Math.acos(cosA);
+        const radAng = 0.035 + 0.02 * hash3(qx, qy, qz, seed + 1319);
+        const t = ang / radAng;
+        if (t >= 1) continue;
+        const height = 0.35 + 0.25 * hash3(qx, qy, qz, seed + 1327);
+        let cone = Math.pow(1 - t, 2.2) * height;
+        if (t < 0.22) cone -= height * 0.3 * (1 - t / 0.22);
+        total += cone;
+      }
+    }
+  }
+  return total;
+}
 function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microWeight) {
   const [nx, ny, nz] = dir;
   const s = terrain.seed;
@@ -132,7 +176,11 @@ function samplePlanetTerrain(dir, terrain, detailOctaves = 6, mesoWeight, microW
   const wMicro = microWeight !== void 0 ? Math.max(0, Math.min(1, microWeight)) : detailOctaves > 5 ? 1 : 0;
   const craters = craterField3D(nx, ny, nz, s, terrain.craterDensity);
   const mountainMask = Math.max(0, Math.min(1, (continents + 0.18) * 1.3));
-  const baseH = continents * 0.58 + ridges * (0.34 + 0.28 * terrain.ridgeSharpness) * mountainMask + craters + regionalRidges * (0.45 + 0.55 * mountainMask);
+  const sharp = terrain.ridgeSharpness ?? 0.5;
+  const rangeMask = Math.max(0, Math.min(1, (continents + 0.05) * 2.2));
+  const ranges = mountainBelt3D(nx, ny, nz, s, sharp) * rangeMask * (0.34 + 0.30 * sharp);
+  const volcanoes = volcanoField3D(nx, ny, nz, s, terrain.volcanoDensity ?? 0.15 * sharp);
+  const baseH = continents * 0.58 + ridges * (0.34 + 0.28 * sharp) * mountainMask + craters + regionalRidges * (0.45 + 0.55 * mountainMask) + ranges + volcanoes;
   const coastDamp = terrain.hasOcean ? Math.min(1, Math.max(0.12, Math.abs(baseH - terrain.oceanLevel) * 7.5)) : 1;
   const mesoRidges = wMeso > 1e-3 ? (fbm3D(nx * 44, ny * 44, nz * 44, s + 433, 3) * 0.032 + fbm3D(nx * 88, ny * 88, nz * 88, s + 577, 2) * 0.018) * wMeso * coastDamp : 0;
   const micro = wMicro > 1e-3 ? fbm3D(nx * 120, ny * 120, nz * 120, s + 709, 2) * 9e-4 * wMicro * (0.35 + 0.65 * coastDamp) : 0;

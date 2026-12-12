@@ -21,6 +21,7 @@ import {
   vecSub
 } from "./orbitalMechanics.js";
 import { HyperdriveVisual } from "./hyperdriveVisual.js";
+import { BloomPass } from "./bloomPass.js";
 import { PlanetVisual } from "./planetTerrain.js";
 import { samplePlanetTerrain } from "./prng.js";
 import { assignCelestialRenderOrders, computeAtmosphereOpticalProfile } from "./terrainLod.js";
@@ -215,6 +216,8 @@ class SpaceFlightEngine {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+    this.bloom = this.isSoftwareGl ? null : new BloomPass(this.renderer);
+    this.syncBloomSize();
     this.renderer.domElement.style.display = "block";
     this.renderer.domElement.style.width = "100%";
     this.renderer.domElement.style.height = "100%";
@@ -597,7 +600,7 @@ class SpaceFlightEngine {
   computeMaxSpeedKmS() {
     if (this.throttle <= 5e-3) return 0;
     const engineBonus = 0.85 + 0.15 * Math.min(1.5, this.shipSpecs.maxThrustKN / 1e4);
-    const topKmS = 5.0 * engineBonus;
+    const topKmS = 10.0 * engineBonus;
     return Math.pow(this.throttle, 1.6) * topKmS;
   }
   setRollInput(value) {
@@ -901,6 +904,13 @@ class SpaceFlightEngine {
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.syncBloomSize();
+  }
+  syncBloomSize() {
+    if (!this.bloom) return;
+    const size = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(size);
+    this.bloom.setSize(size.x, size.y);
   }
   alignShipToward(targetForward, targetUp, dt, strength = 4.2) {
     const fwd = targetForward.clone().normalize();
@@ -1038,7 +1048,8 @@ class SpaceFlightEngine {
         const distToCenter = vecLen(toPlanet);
         const surfDist = Math.max(0, distToCenter - planet.radius);
         if (surfDist < nearestSurfaceDistKm) nearestSurfaceDistKm = surfDist;
-        const safeR = planet.radius * 2.15;
+        // Collision shell just above the highest terrain (+4 km clearance), so close flying can still engage and leave
+        const safeR = planet.radius + (planet.terrain?.maxElevation ?? 0) + 4;
         const along = vecDot(toPlanet, fwdVec);
         if (along > 0 && distToCenter < safeR) {
           unsafeApproach = true;
@@ -1393,7 +1404,7 @@ class SpaceFlightEngine {
       this.currentCamPos.lerp(_vCamPos, damp);
       this.currentCamUp.lerp(_vA, damp).normalize();
       this.camera.position.copy(this.currentCamPos);
-      const totalShake = shake + this.hyperSpeedFactor * 22e-5 + jumpBurst * 32e-5;
+      const totalShake = shake + this.hyperSpeedFactor * 9e-5 + jumpBurst * 20e-5;
       if (totalShake > 0) {
         this.camera.position.x += (Math.random() - 0.5) * totalShake;
         this.camera.position.y += (Math.random() - 0.5) * totalShake;
@@ -1722,6 +1733,7 @@ class SpaceFlightEngine {
       this.stepSimulation(rawDt);
     }
     this.renderer.render(this.scene, this.camera);
+    this.bloom?.render();
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
@@ -1743,6 +1755,7 @@ class SpaceFlightEngine {
     window.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("wheel", this.onWheel);
     dom.removeEventListener("webglcontextlost", this.onContextLost);
+    this.bloom?.dispose();
     for (const pv of this.planetVisuals.values()) pv.dispose();
     for (const belt of this.asteroidBeltVisuals) belt.dispose();
     this.blackHoleVisual?.dispose();

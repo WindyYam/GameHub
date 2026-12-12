@@ -314,9 +314,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 tx = texture2D(tex, p.zy).xyz * 2.0 - 1.0;
         vec3 ty = texture2D(tex, p.xz).xyz * 2.0 - 1.0;
         vec3 tz = texture2D(tex, p.xy).xyz * 2.0 - 1.0;
-        tx.xy = clamp(tx.xy * amp, -0.55, 0.55);
-        ty.xy = clamp(ty.xy * amp, -0.55, 0.55);
-        tz.xy = clamp(tz.xy * amp, -0.55, 0.55);
+        // Stronger detail relief: more visible grain on rock, soil, sand and grass
+        tx.xy = clamp(tx.xy * amp * 1.35, -0.75, 0.75);
+        ty.xy = clamp(ty.xy * amp * 1.35, -0.75, 0.75);
+        tz.xy = clamp(tz.xy * amp * 1.35, -0.75, 0.75);
 
         // Swizzle tangent slopes into world axes while preserving hemisphere sign of surface normal n
         vec3 nx = vec3(n.x * max(0.55, abs(tx.z)), n.y + tx.y, n.z + tx.x);
@@ -586,7 +587,11 @@ function createPlanetSurfaceMaterial(planet, textures) {
             float shoreFoam = smoothstep(0.009, 0.0, depth) * smoothstep(0.32, 0.78, foamNoise * 0.65 + surfWave * 0.55) * mix(0.22, 1.0, foamDistFade);
             float openCap = smoothstep(0.76, 0.94, foamNoise) * bandNear * 0.24 * (1.0 - shelf);
             float totalFoam = clamp(shoreFoam * 0.80 + openCap, 0.0, 0.88);
-            albedo = mix(albedo, vec3(0.86, 0.92, 0.96), totalFoam);
+            // Surf foam fades out on the night side and blends toward the land tone, so the coastline never reads as a white line in the dark
+            float foamDay = smoothstep(-0.12, 0.2, dot(sphereUp, sunDir));
+            totalFoam *= mix(0.3, 1.0, foamDay);
+            vec3 foamCol = mix(vec3(0.86, 0.92, 0.96), vec3(0.52, 0.47, 0.38), 0.5);
+            albedo = mix(albedo, foamCol, totalFoam);
 
             N = evalOceanWaveNormal(sphereUp, normalize(uBodyMat * T), normalize(uBodyMat * B), kmPos, distToCam, uTime, shelf);
             roughness = mix(mix(0.055, 0.12, shelf), 0.58, totalFoam);
@@ -872,12 +877,15 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 sunAtmoTint = mix(lowSunCol, vec3(1.0, 0.97, 0.93), smoothstep(-0.03, 0.36 * clamp(uSunsetStrength, 0.4, 1.4), ndlSphere));
         vec3 sunIrradiance = uSunColor * sunAtmoTint * 2.55;
 
+        // Richer albedo so the ground keeps its colour from orbit (ACES tone curve otherwise washes it out)
+        albedo = max(vec3(0.0), mix(vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), albedo, 1.12));
+
         // Real-time cloud shadows projected onto planet terrain & oceans
         float cloudShadow = 1.0;
         if (uCloudCoverage > 0.04 && terminator > 0.01) {
           vec3 shadowDir = normalize(d + normalize(uInvBodyMat * sunDir) * 0.020);
           float cd = sampleCloudDensity(shadowDir, uTime, uSeed * 0.25, uCloudCoverage);
-          float shadowStrength = mix(0.62, 0.36, 1.0 - smoothstep(1.0, 20.0, uCamAltitudeKm));
+          float shadowStrength = mix(0.62, 0.28, 1.0 - smoothstep(1.0, 20.0, uCamAltitudeKm));
           cloudShadow = 1.0 - cd * shadowStrength;
         }
 
@@ -942,8 +950,10 @@ function createPlanetSurfaceMaterial(planet, textures) {
         if (uHasOcean > 0.5 && uBiome != 3) {
           float shoreFeather = 1.0 - smoothstep(0.0, 0.008, abs(rawElev - oceanCut));
           if (shoreFeather > 0.01) {
-            vec3 wetSand = (uBiome == 6 ? vec3(0.44, 0.38, 0.26) : vec3(0.28, 0.25, 0.18)) * (0.55 + 0.45 * max(0.0, ndlSphere));
-            color = mix(color, wetSand, shoreFeather * 0.36);
+            // Wet-sand shoreline lit with the same terms as the surrounding surface, so it fades with the land at night
+            vec3 wetSandAlb = uBiome == 6 ? vec3(0.44, 0.38, 0.26) : vec3(0.28, 0.25, 0.18);
+            vec3 wetSandLit = wetSandAlb * (sunIrradiance * directDiffuse * cloudShadow + hemiAmbient + starlightAmb);
+            color = mix(color, wetSandLit, shoreFeather * 0.36);
           }
         }
 
@@ -1132,6 +1142,7 @@ function createAtmosphereMaterial(planet) {
         float alpha = clamp(max(col.r, max(col.g, col.b)) * mix(1.12, 0.68, groundFactor), 0.0, 0.96);
 
         // Inside-atmosphere thickness-dependent sky gradient dome!
+        float glareLift = 0.0;
         if (insideAtmo > 0.01) {
           vec3 camUp = camRel / max(0.0001, camR);
           float viewElev = clamp(dot(rd, camUp), 0.0, 1.0);
@@ -1148,33 +1159,38 @@ function createAtmosphereMaterial(planet) {
           // Mie forward solar aureole & white-hot sun glare (broader glow on thick hazy worlds, sharper on thin worlds!)
           float aureoleExp = mix(14.0, 5.5, clamp(uOpticalDepth * 0.36, 0.0, 1.0));
           float sunCore = pow(max(0.0, cosTheta), 140.0);
+          float glareScale = clamp(0.28 + uOpticalDepth * 0.72, 0.25, 1.15);
+          float sunGlareAmt = (pow(max(0.0, cosTheta), 64.0) * 1.45 + sunCore * 4.0) * glareScale;
           vec3 sunAureole = uMieColor * pow(max(0.0, cosTheta), aureoleExp) * (0.28 + uOpticalDepth * 0.14);
-          vec3 sunGlare = mix(uMieColor, vec3(1.0, 0.99, 0.96), 0.78) * (pow(max(0.0, cosTheta), 64.0) * 1.45 + sunCore * 4.0);
+          vec3 sunGlare = mix(uMieColor, vec3(1.0, 0.99, 0.96), 0.78) * sunGlareAmt;
           vec3 skyDome = (skyGrad + sunAureole + sunGlare) * dayMask;
 
           float groundAirglow = clamp(0.06 + uOpticalDepth * 0.07, 0.03, 0.20);
           float elevOpacity = mix(0.98, uZenithSkyOpacity, pow(viewElev, 0.72));
-          float sunPunch = sunCore * (1.0 - groundFactor) * (1.0 - smoothstep(1.2, 3.4, uOpticalDepth) * 0.6);
-          float skyOpacity = mix(elevOpacity, 0.14, clamp(sunPunch * 0.9, 0.0, 0.9));
           vec3 skyColTarget = mix(skyDome, skyDome * groundAirglow, groundFactor);
-          float skyAlphaTarget = mix(clamp(skyOpacity * dayMask + 0.04, 0.0, 0.99), groundAirglow * dayMask, groundFactor);
+          float skyAlphaTarget = mix(clamp(elevOpacity * dayMask + 0.04, 0.0, 0.99), groundAirglow * dayMask, groundFactor);
           float skyBlend = insideAtmo * mix(0.94, 0.85, groundFactor);
           col = mix(col, skyColTarget, skyBlend);
           alpha = mix(alpha, skyAlphaTarget, skyBlend);
+          // Forward solar glare is scattered light added in front of space, not darkened by low sky opacity
+          glareLift = insideAtmo * (1.0 - groundFactor) * sqrt(dayMask) * clamp(sunGlareAmt * 0.45, 0.0, 1.0);
         }
 
         vec3 mapped = acesFilmic(col * 1.05);
         mapped = pow(mapped, vec3(1.0 / 2.2));
         if (alpha < 0.004) discard;
 
-        gl_FragColor = vec4(mapped, alpha);
+        gl_FragColor = vec4(mapped * mix(alpha, 1.0, glareLift), alpha);
       }
     `
     ),
     transparent: true,
     depthWrite: false,
     side: THREE.BackSide,
-    blending: THREE.NormalBlending,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
     toneMapped: false
   });
 }
@@ -1271,8 +1287,30 @@ function createCloudLayerMaterial(planet) {
         return mix(p2, p1, 0.72) * 0.26;
       }
 
+      // Large-scale region & cluster masks: slowly varying, so evaluated once per pixel rather than per march step
+      vec2 cloudRegionCluster(vec3 rel, float cov) {
+        float r = length(rel);
+        vec3 dir = normalize(uInvBodyMat * (rel / max(0.001, r)));
+        vec3 pKm = dir * uPlanetRadius + vec3(uTime * 0.014, uSeed * 4.7, -uTime * 0.009);
+        float region = smoothstep(0.32, 0.68, fbm3(pKm * 0.028 + vec3(uSeed * 1.3, -uSeed * 0.8, uSeed * 2.2)) * 0.5 + 0.5);
+        float clusterRaw = fbm3(pKm * 0.034 + vec3(uSeed * 1.9, -uSeed * 0.7, uSeed * 1.3)) * 0.5 + 0.5;
+        float clusterLo = mix(0.58, 0.42, clamp(cov, 0.0, 1.0));
+        return vec2(region, smoothstep(clusterLo, clusterLo + 0.16, clusterRaw));
+      }
+
+      // Sun colour & sky ambient evaluated at a point's own local up, so each cloud is lit by the side of the planet it sits over
+      void cloudSunLight(vec3 up, vec3 sunD, vec3 rayleigh, vec3 mie, out vec3 sunC, out vec3 amb, out float dayM, out float sunsetB) {
+        float sunElev = dot(up, sunD);
+        dayM = smoothstep(-0.14, 0.22, sunElev);
+        sunsetB = exp(-pow((sunElev - 0.02) * 5.8, 2.0));
+        sunC = mix(vec3(1.0, 0.54, 0.24), vec3(1.0, 0.97, 0.91), smoothstep(-0.02, 0.30, sunElev)) * 2.65 * dayM;
+        // Sky light carries well past the terminator (twilight), with a small floor so cloud undersides match the atmosphere
+        float skyM = 0.18 + 0.82 * smoothstep(-0.55, 0.25, sunElev);
+        amb = mix(rayleigh * 0.30 + vec3(0.08, 0.14, 0.24), mie * 0.45, sunsetB * 0.5) * skyM;
+      }
+
       // Fast macro volumetric cumulus shape modulated by planetary & regional weather systems
-      float sampleCumulusMacro(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov, out vec3 pKm, out float hNorm) {
+      float sampleCumulusMacro(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov, vec2 rc, out vec3 pKm, out float hNorm) {
         vec3 rel = worldPos - uPlanetCenter;
         float r = length(rel);
         hNorm = clamp((r - cloudBaseR) / max(0.5, cloudTopR - cloudBaseR), 0.0, 1.0);
@@ -1282,9 +1320,11 @@ function createCloudLayerMaterial(planet) {
         vec3 dir = normalize(uInvBodyMat * (rel / max(0.001, r)));
         pKm = dir * uPlanetRadius + vec3(uTime * 0.014, uSeed * 4.7, -uTime * 0.009);
 
-        float region = smoothstep(0.32, 0.68, fbm3(pKm * 0.028 + vec3(uSeed * 1.3, -uSeed * 0.8, uSeed * 2.2)) * 0.5 + 0.5);
-        float fairWeather = max(0.0, region - 0.56) * 1.95 * smoothstep(0.12, 0.48, cov);
-        float localCov = clamp(macroWeather * (0.72 + 0.28 * region) + fairWeather, 0.0, 1.0);
+        // Clustering (region & cluster masks precomputed per pixel): patches of cloud separated by clear sky
+        float region = rc.x;
+        float cluster = rc.y;
+        float fairWeather = max(0.0, region - 0.56) * 1.95 * smoothstep(0.12, 0.48, cov) * cluster;
+        float localCov = clamp(macroWeather * (0.08 + 0.92 * cluster) * (0.72 + 0.28 * region) + fairWeather, 0.0, 1.0);
         if (localCov <= 0.02) return 0.0;
 
         // Flat condensation cloud base + rounded towering cauliflower dome top scaled by local weather intensity
@@ -1302,10 +1342,10 @@ function createCloudLayerMaterial(planet) {
       }
 
       // Full-detail volumetric cumulus density with crisp cauliflower edge carving
-      float sampleVolumetricCumulus(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov) {
+      float sampleVolumetricCumulus(vec3 worldPos, float cloudBaseR, float cloudTopR, float macroWeather, float cov, vec2 rc) {
         vec3 pKm;
         float hNorm;
-        float cloud = sampleCumulusMacro(worldPos, cloudBaseR, cloudTopR, macroWeather, cov, pKm, hNorm);
+        float cloud = sampleCumulusMacro(worldPos, cloudBaseR, cloudTopR, macroWeather, cov, rc, pKm, hNorm);
         if (cloud <= 0.002) return 0.0;
 
         float wFine = vnoise(pKm * 1.15 + vec3(4.1, hNorm * 2.6, 1.7)) * 0.5 + 0.5;
@@ -1323,15 +1363,9 @@ function createCloudLayerMaterial(planet) {
         vec3 camRel = cameraPosition - uPlanetCenter;
         float camRadialAlt = max(0.0, length(camRel) - uPlanetRadius);
 
-        // Keep pure 3D volumetric clouds throughout the atmosphere; transition to orbital texture clouds only in space
-        float crossStart = max(uCloudTopAlt + 55.0, uAtmoHeight * 0.95);
-        float crossEnd = max(uCloudTopAlt + 120.0, uAtmoHeight * 1.45);
-        float crossT = smoothstep(crossStart, crossEnd, camRadialAlt);
-        float volWeight = 1.0 - crossT;
-        float orbWeight = crossT;
-
+        // Volumetric clouds only, at every altitude (the orbital texture deck is disabled)
         vec4 volCol = vec4(0.0);
-        if (volWeight > 0.01) {
+        {
           vec3 ro = cameraPosition;
           vec3 rd = normalize(vWorldPos - cameraPosition);
           vec3 camUp = normalize(camRel);
@@ -1366,6 +1400,7 @@ function createCloudLayerMaterial(planet) {
             float stepLen = marchLen / float(MARCH_STEPS);
             vec3 weatherDir = normalize((ro + rd * (0.5 * (tStart + tEnd))) - uPlanetCenter);
             float macroWeather = sampleCloudDensity(weatherDir, uTime, uSeed, uCoverage);
+            vec2 rc = cloudRegionCluster(weatherDir, uCoverage);
 
             // Full-cell sub-step jitter eliminates horizontal contour slicing across thick cumulus towers
             float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -1376,11 +1411,13 @@ function createCloudLayerMaterial(planet) {
             float cosTheta = dot(rd, sunDir);
             float phase = cloudPhase(cosTheta);
 
-            float sunElev = dot(camUp, sunDir);
-            float dayMask = smoothstep(-0.14, 0.22, sunElev);
-            float sunsetBand = exp(-pow((sunElev - 0.02) * 5.8, 2.0));
-            vec3 sunCol = mix(vec3(1.0, 0.54, 0.24), vec3(1.0, 0.97, 0.91), smoothstep(-0.02, 0.30, sunElev)) * 2.65 * dayMask;
-            vec3 skyBaseAmbient = mix(uRayleighColor * 0.30 + vec3(0.08, 0.14, 0.24), uMieColor * 0.45, sunsetBand * 0.5) * dayMask;
+            // Horizon/mist tint uses the sun state at the middle of the view ray
+            vec3 upMid = normalize(ro + rd * (0.5 * (tStart + tEnd)) - uPlanetCenter);
+            vec3 midSunCol;
+            vec3 midAmb;
+            float midDayMask;
+            float midSunsetBand;
+            cloudSunLight(upMid, sunDir, uRayleighColor, uMieColor, midSunCol, midAmb, midDayMask, midSunsetBand);
 
             float avgDist = 0.0;
             float weightSum = 0.0;
@@ -1388,21 +1425,26 @@ function createCloudLayerMaterial(planet) {
             for (int i = 0; i < MARCH_STEPS; i++) {
               float t = tStart + (float(i) + jitter) * stepLen;
               vec3 pos = ro + rd * t;
-              float dens = sampleVolumetricCumulus(pos, cloudBaseR, cloudTopR, macroWeather, uCoverage);
+              float dens = sampleVolumetricCumulus(pos, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc);
               if (dens > 0.008) {
+                vec3 sunColS;
+                vec3 ambS;
+                float dayS;
+                float sunsetS;
+                cloudSunLight(normalize(pos - uPlanetCenter), sunDir, uRayleighColor, uMieColor, sunColS, ambS, dayS, sunsetS);
                 vec3 dummyP;
                 float dummyH;
                 float sunOD = 0.0;
-                sunOD += sampleCumulusMacro(pos + sunDir * 0.65, cloudBaseR, cloudTopR, macroWeather, uCoverage, dummyP, dummyH) * 0.72;
-                sunOD += sampleCumulusMacro(pos + sunDir * 1.80, cloudBaseR, cloudTopR, macroWeather, uCoverage, dummyP, dummyH) * 1.25;
+                sunOD += sampleCumulusMacro(pos + sunDir * 0.65, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc, dummyP, dummyH) * 0.72;
+                sunOD += sampleCumulusMacro(pos + sunDir * 1.80, cloudBaseR, cloudTopR, macroWeather, uCoverage, rc, dummyP, dummyH) * 1.25;
 
                 float hFrac = clamp((length(pos - uPlanetCenter) - cloudBaseR) / (cloudTopR - cloudBaseR), 0.0, 1.0);
                 float beer = max(exp(-sunOD * 2.35), 0.16 * exp(-sunOD * 0.42));
                 float topSunBoost = 0.32 + 0.85 * smoothstep(0.08, 0.72, hFrac);
                 float powder = 1.0 - 0.52 * exp(-dens * 4.5);
 
-                vec3 directScatter = sunCol * beer * topSunBoost * powder * (0.68 + phase * 1.45);
-                vec3 ambScatter = skyBaseAmbient * (0.58 + 0.55 * hFrac);
+                vec3 directScatter = sunColS * beer * topSunBoost * powder * (0.68 + phase * 1.45);
+                vec3 ambScatter = ambS * (0.58 + 0.55 * hFrac);
                 vec3 sampleCol = uCloudTint * (directScatter + ambScatter);
 
                 float stepAlpha = 1.0 - exp(-dens * min(stepLen, 1.15) * 1.08);
@@ -1419,7 +1461,7 @@ function createCloudLayerMaterial(planet) {
               vec3 vCol = lightEnergy / max(0.001, vAlpha);
               float distKm = weightSum > 0.001 ? (avgDist / weightSum) : tStart;
               float horizonMist = 1.0 - exp(-distKm * 0.009);
-              vec3 horizonSky = mix(uRayleighColor * vec3(0.56, 0.78, 1.05) + vec3(0.14, 0.22, 0.32), uMieColor * 1.10, sunsetBand * 0.65) * dayMask;
+              vec3 horizonSky = mix(uRayleighColor * vec3(0.56, 0.78, 1.05) + vec3(0.14, 0.22, 0.32), uMieColor * 1.10, midSunsetBand * 0.65) * midDayMask;
               vCol = mix(vCol, horizonSky, clamp(horizonMist * 0.52, 0.0, 0.70));
 
               float horizEdgeFade = camRadialAlt < uCloudBaseAlt ? smoothstep(0.008, 0.10, elevAngle) : 1.0;
@@ -1431,60 +1473,9 @@ function createCloudLayerMaterial(planet) {
           }
         }
 
-        vec4 orbCol = vec4(0.0);
-        if (orbWeight > 0.01) {
-          float macroDensity = sampleCloudDensity(d, uTime, uSeed, uCoverage);
-          vec3 pKmOrb = d * uPlanetRadius + vec3(uTime * 0.014, uSeed * 4.7, -uTime * 0.009);
-          float regionOrb = smoothstep(0.32, 0.68, fbm3(pKmOrb * 0.028 + vec3(uSeed * 1.3, -uSeed * 0.8, uSeed * 2.2)) * 0.5 + 0.5);
-          float fairWeather = max(0.0, regionOrb - 0.56) * 1.95 * smoothstep(0.12, 0.48, uCoverage);
-          float localCov = clamp(macroDensity * (0.72 + 0.28 * regionOrb) + fairWeather, 0.0, 1.0);
-          float mesoDensity = 0.0;
-          if (camRadialAlt < crossEnd + 420.0 && localCov > 0.02) {
-            float wRawOrb = fbm3(pKmOrb * 0.14 + vec3(uSeed * 2.1, 0.0, -uSeed * 1.4)) * 0.5 + 0.5;
-            float weatherOrb = smoothstep(0.26, 0.60, wRawOrb) * smoothstep(0.03, 0.68, localCov);
-            float wMainOrb = worleyBillow(vec3(pKmOrb.x * 0.36, pKmOrb.y * 0.36 + 0.55, pKmOrb.z * 0.36));
-            float mesoThresh = mix(0.30, 0.11, localCov);
-            float mesoScaleFade = 1.0 - smoothstep(crossEnd + 40.0, crossEnd + 420.0, camRadialAlt);
-            mesoDensity = smoothstep(mesoThresh, mesoThresh + 0.22, weatherOrb * (0.36 + 0.64 * wMainOrb)) * (0.48 + 0.52 * localCov) * mesoScaleFade;
-          }
-          float macroBlend = smoothstep(crossStart, crossEnd + 110.0, camRadialAlt);
-          float density = mix(mesoDensity, max(macroDensity * (0.68 + 0.32 * regionOrb), mesoDensity), macroBlend);
-          if (density >= 0.015) {
-            float sunOcc = 0.0;
-            sunOcc += sampleCloudDensity(normalize(d + sunDir * 0.008), uTime, uSeed, uCoverage) * 0.55;
-            sunOcc += sampleCloudDensity(normalize(d + sunDir * 0.020), uTime, uSeed, uCoverage) * 0.35;
-            sunOcc += sampleCloudDensity(normalize(d + sunDir * 0.036), uTime, uSeed, uCoverage) * 0.20;
-            float selfLit = exp(-sunOcc * 1.55) * (1.0 - mesoDensity * 0.25);
-
-            float cosTheta = dot(-V, sunDir);
-            float silverLining = pow(max(0.0, cosTheta), 4.0) * (1.0 - density * 0.65) * 0.48;
-
-            float ndl = dot(N, sunDir);
-            float dayLit = smoothstep(-0.10, 0.26, ndl);
-            float twilight = exp(-pow((ndl - 0.01) * 7.8, 2.0));
-
-            vec3 shadowCol = uCloudTint * vec3(0.42, 0.52, 0.68);
-            vec3 litCol = uCloudTint * (1.35 + silverLining);
-            vec3 dayShade = mix(shadowCol, litCol, clamp(0.24 + 0.76 * selfLit, 0.0, 1.0)) * dayLit;
-            vec3 sunsetGlow = vec3(1.0, 0.46, 0.18) * twilight * (0.45 + 0.55 * selfLit);
-            vec3 nightCol = vec3(0.008, 0.012, 0.020);
-
-            // Fade cloud deck softly near grazing horizon limb so clouds blend with atmospheric scatter
-            float ndv = abs(dot(N, V));
-            float limbFade = smoothstep(0.02, 0.16, ndv);
-            vec3 oCol = dayShade + sunsetGlow + nightCol;
-            oCol = mix(oCol, uRayleighColor * 0.85 * dayLit + uMieColor * twilight * 0.45, (1.0 - limbFade) * 0.45);
-            oCol = acesFilmic(oCol * 1.05);
-            oCol = pow(oCol, vec3(1.0 / 2.2));
-
-            float oAlpha = clamp(density * 0.94 * uOpacityMult * limbFade, 0.0, 0.94);
-            orbCol = vec4(oCol, oAlpha);
-          }
-        }
-
-        float totalAlpha = clamp(mix(volCol.a, orbCol.a, crossT), 0.0, 0.96);
+        float totalAlpha = clamp(volCol.a, 0.0, 0.96);
         if (totalAlpha < 0.008) discard;
-        vec3 finalRgb = (volCol.rgb * volCol.a * volWeight + orbCol.rgb * orbCol.a * orbWeight) / max(0.001, totalAlpha);
+        vec3 finalRgb = volCol.rgb;
         gl_FragColor = vec4(finalRgb, totalAlpha);
       }
     `
@@ -1691,9 +1682,10 @@ function createSolarCoronaMaterial(star) {
 
         float anamorphic = exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 3.0) * 0.34;
 
-        float coreGlow = exp(-r * 6.5) * 1.15;
-        float midHalo = exp(-r * 3.6) * (0.48 + 0.34 * rays);
-        float outerScatter = pow(max(0.0, 1.0 - r), 3.6) * (0.24 + 0.22 * rays);
+        float coreGlow = exp(-r * 6.5) * 1.5;
+        // Halo kept soft and low: the bloom pass supplies the wide glow around the bright core
+        float midHalo = exp(-r * 3.6) * (0.30 + 0.20 * rays);
+        float outerScatter = pow(max(0.0, 1.0 - r), 3.6) * (0.12 + 0.10 * rays);
 
         vec3 col = uCoreColor * (coreGlow + anamorphic) + uCoronaColor * (midHalo + outerScatter);
         float alpha = clamp(coreGlow + midHalo * 0.62 + outerScatter * 0.45 + anamorphic, 0.0, 0.95);
@@ -1887,8 +1879,8 @@ function createHyperWarpMaterial() {
         float n = fbm3(p) * 0.5 + 0.5;
         // Sleek silky longitudinal plasma ribbons (smooth laminar relativistic flow, zero noisy squiggles!)
         float ribbons = pow(0.5 + 0.5 * sin(angle * 10.0 + n * 2.4 - zFlow * 0.7), 3.6);
-        float fineStreaks = pow(0.5 + 0.5 * sin(angle * 22.0 - zFlow * 1.4 + n * 3.1), 7.0);
-        return ribbons * 0.52 + fineStreaks * 0.88;
+        float fineStreaks = pow(0.5 + 0.5 * sin(angle * 22.0 - zFlow * 1.4 + n * 3.1), 3.5);
+        return ribbons * 0.52 + fineStreaks * 0.6;
       }
 
       void main() {
@@ -1906,7 +1898,7 @@ function createHyperWarpMaterial() {
         float eB = samplePlasmaStream(angle - 0.045, flow - 0.14, -1.1);
 
         // Subtle travelling spacetime compression ripples
-        float shockRing = pow(0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 19.0), 10.0) * 0.34;
+        float shockRing = pow(0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 19.0), 4.0) * 0.22;
 
         // Smooth edge taper so forward aperture & aft behind camera blend invisibly
         float edgeFade = smoothstep(0.0, 0.26, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
@@ -2275,7 +2267,7 @@ function createWarpSpearMaterial() {
 
         // vUv.x = across spear width (0.5 center core), vUv.y = 0 leading bright head -> 1 fading tail
         float radial = 1.0 - abs(vUv.x * 2.0 - 1.0);
-        float coreBeam = pow(max(0.0, radial), 2.8);
+        float coreBeam = pow(max(0.0, radial), 1.6);
         float headGlow = exp(-vUv.y * 7.5);
         float tailFade = smoothstep(0.0, 0.05, vUv.y) * pow(max(0.0, 1.0 - vUv.y), 1.65);
 

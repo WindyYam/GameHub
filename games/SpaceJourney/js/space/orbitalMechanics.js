@@ -329,12 +329,12 @@ function classifyFlightPhase(isLanded, terrainAltKm, planet, orbital, distToBody
   return "orbit";
 }
 function canEngageHyperdrive(isLanded, terrainAltKm) {
-  return !isLanded && terrainAltKm >= 8;
+  return !isLanded && terrainAltKm >= 4;
 }
 function computeHyperSpeedKmS(hyperFactor, nearestSurfaceDistKm) {
   const f = Math.max(0, Math.min(1, hyperFactor));
   if (f <= 1e-3) return 0;
-  const maxDeepSpaceKmS = 52e3;
+  const maxDeepSpaceKmS = 26e3;
   const baseSpeed = Math.pow(f, 2.4) * maxDeepSpaceKmS;
   const wellScale = Math.max(0.06, Math.min(1, nearestSurfaceDistKm / 14e3));
   return baseSpeed * wellScale;
@@ -346,12 +346,12 @@ function computeHyperdriveVisualParams(hyperFactor, jumpBurst) {
   const shockwaveProgress = 1 - bClamped;
   const shockwaveOpacity = bClamped > 0.02 ? Math.sin(bClamped * Math.PI) * 0.92 + bClamped * 0.25 : 0;
   return {
-    targetFovDeg: 56 + Math.pow(f, 1.15) * 26 + bClamped * 8,
-    spearLengthScale: Math.pow(f, 1.45) + bClamped * 0.65,
-    tunnelOpacity: Math.min(1, Math.pow(f, 1.1) * 1.05 + bClamped * 0.4),
-    bowShockOpacity: Math.min(1, Math.pow(f, 0.9) * 0.95 + bClamped * 0.45),
+    targetFovDeg: 56 + Math.pow(f, 1.15) * 16 + bClamped * 5,
+    spearLengthScale: Math.pow(f, 1.45) * 0.6 + bClamped * 0.4,
+    tunnelOpacity: Math.min(1, Math.pow(f, 1.1) * 0.55 + bClamped * 0.25),
+    bowShockOpacity: Math.min(1, Math.pow(f, 0.9) * 0.5 + bClamped * 0.3),
     shockwaveProgress,
-    shockwaveOpacity: Math.min(0.95, shockwaveOpacity)
+    shockwaveOpacity: Math.min(0.95, shockwaveOpacity * 0.75)
   };
 }
 function computeCircularOrbitSpawn(planet, allPlanets, simTimeS, altitudeFraction = 0.36) {

@@ -1079,8 +1079,9 @@ class PlanetVisual {
         const u = centerU + fx * spanUv;
         const edgeDist = Math.max(Math.abs(fx), Math.abs(fzRaw));
         const edgeM = computePatchEdgeMorph(fx, fzRaw);
-        const vertMesoW = morphLayer === "meso" ? baseMesoWeight * edgeM : baseMesoWeight;
-        const vertMicroW = morphLayer === "micro" ? baseMicroWeight * edgeM : 0;
+        // No altitude or edge fade in the geometry detail: patch heights match the coarse mesh everywhere
+        const vertMesoW = baseMesoWeight;
+        const vertMicroW = morphLayer === "micro" ? baseMicroWeight : 0;
         dirVec.copy(basis.normal).addScaledVector(basis.uAxis, u).addScaledVector(basis.vAxis, v).normalize();
         const sample = samplePlanetTerrain(
           [dirVec.x, dirVec.y, dirVec.z],
@@ -1616,7 +1617,8 @@ class PlanetVisual {
       const mesoCellU = Math.round(basis.u / mesoStepUv) * mesoStepUv;
       const mesoCellV = Math.round(basis.v / mesoStepUv) * mesoStepUv;
       const mesoKey = `${basis.face}:${Math.round(basis.u / mesoStepUv)}:${Math.round(basis.v / mesoStepUv)}`;
-      const qMesoW = Math.round(lod.mesoWeight * 48) / 48;
+      // Full geometric detail at every altitude: LOD only changes which mesh is shown, so all layers agree on height (no pop/shift)
+      const qMesoW = 1;
       this.mesoPatch.visible = true;
       let mesoRebuilt = false;
       if (mesoKey !== this.lastMesoKey || Math.abs(qMesoW - this.lastMesoWeight) >= 0.02) {
@@ -1651,7 +1653,7 @@ class PlanetVisual {
         const microCellU = Math.round(basis.u / microStepUv) * microStepUv;
         const microCellV = Math.round(basis.v / microStepUv) * microStepUv;
         const microKey = `${basis.face}:${Math.round(basis.u / microStepUv)}:${Math.round(basis.v / microStepUv)}`;
-        const qMicroW = Math.round(lod.microWeight * 48) / 48;
+        const qMicroW = 1;
         this.microPatch.visible = true;
         if (mesoRebuilt || microKey !== this.lastMicroKey || Math.abs(qMicroW - this.lastMicroWeight) >= 0.02) {
           this.lastMicroKey = microKey;
