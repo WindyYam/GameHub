@@ -234,10 +234,54 @@ function createCloudNoise() {
   const size = 64;
   const rng = createPRNG(6173);
   const data = new Uint8Array(size ** 3 * 4);
-  for (let i = 0; i < data.length; ++i) data[i] = Math.floor(rng() * 256);
+  // Bake three independent turbulence channels and a rounded cell field.
+  // Wrapping the lattice, not the sample, keeps all four channels seamless.
+  const period = 8;
+  const grid = new Float32Array(period ** 3 * 3);
+  for (let i = 0; i < grid.length; ++i) grid[i] = rng();
+  const mask = period - 1;
+  const index = (x, y, z) => (((z & mask) * period + (y & mask)) * period + (x & mask)) * 3;
+  const fade = t => t * t * (3 - 2 * t);
+  const sum = new Float32Array(3);
+  let offset = 0;
+  for (let z = 0; z < size; z++) {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        sum.fill(0);
+        let nearest = 1;
+        for (let octave = 0; octave < 3; octave++) {
+          const scale = (period << octave) / size;
+          const px = x * scale, py = y * scale, pz = z * scale;
+          const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+          const fx = fade(px - ix), fy = fade(py - iy), fz = fade(pz - iz);
+          const start = octave === 0 ? -1 : 0;
+          for (let dz = start; dz <= 1; dz++) {
+            for (let dy = start; dy <= 1; dy++) {
+              for (let dx = start; dx <= 1; dx++) {
+                const i = index(ix + dx, iy + dy, iz + dz);
+                if (octave === 0) {
+                  const ex = ix + dx + grid[i] - px;
+                  const ey = iy + dy + grid[i + 1] - py;
+                  const ez = iz + dz + grid[i + 2] - pz;
+                  nearest = Math.min(nearest, ex * ex + ey * ey + ez * ez);
+                  if (dx < 0 || dy < 0 || dz < 0) continue;
+                }
+                const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz) / (1 << octave);
+                for (let c = 0; c < 3; c++) sum[c] += (grid[i + c] - 0.5) * w;
+              }
+            }
+          }
+        }
+        for (let c = 0; c < 3; c++) data[offset++] = Math.max(0, Math.min(255, 128 + sum[c] * 252));
+        data[offset++] = 255 * (1 - Math.sqrt(nearest));
+      }
+    }
+  }
   const noise = new THREE.Data3DTexture(data, size, size, size);
   noise.wrapS = noise.wrapT = noise.wrapR = THREE.RepeatWrapping;
-  noise.minFilter = noise.magFilter = THREE.LinearFilter;
+  noise.generateMipmaps = true;
+  noise.minFilter = THREE.LinearMipmapLinearFilter;
+  noise.magFilter = THREE.LinearFilter;
   noise.needsUpdate = true;
   return noise;
 }

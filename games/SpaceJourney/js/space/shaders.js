@@ -86,12 +86,10 @@ const GLSL_NOISE_LIB = (
   }
   #endif
 
-  // Trilinear noise keeps the same weather field affordable at every ray sample.
   uniform highp sampler3D uCloudNoise;
-  vec4 cloudNoise(vec3 p) {
-    vec3 f = fract(p);
-    vec3 uv = floor(p) + f * f * (3.0 - 2.0 * f) + 0.5;
-    return textureLod(uCloudNoise, uv / float(textureSize(uCloudNoise, 0).x), 0.0) - 0.5;
+  vec4 cloudNoise(vec3 cells, float footprint) {
+    float lod = log2(max(1.0, footprint * 8.0));
+    return textureLod(uCloudNoise, cells / 8.0, lod) - 0.5;
   }
 
   vec3 windRotation(vec3 dir, float timeS) {
@@ -101,25 +99,36 @@ const GLSL_NOISE_LIB = (
     return vec3(dir.x * cd - dir.z * sd, dir.y, dir.x * sd + dir.z * cd);
   }
 
-  float sampleCloudDensity(vec3 p, float seed, float coverage, float footprint) {
-    vec3 q = p * vec3(3.2, 5.5, 3.2) + seed;
-    vec3 warp = cloudNoise(q).xyz + cloudNoise(q * 2.7).yzw * 0.38;
-    vec3 front = q + warp * vec3(0.82, 0.38, 0.82);
-    float field = cloudNoise(front * 2.15).r * 0.68;
-    vec4 scud = cloudNoise(OCT_ROT * front * 9.7);
-    field += scud.g * 0.46;
-    field += cloudNoise(front * vec3(33.0, 65.0, 33.0) + scud.xyz).b *
-             mix(0.31, 0.08, smoothstep(0.001, 0.006, footprint));
-    field += cloudNoise(p * 460.0 + scud.xyz).a * 0.21 * (1.0 - smoothstep(0.001, 0.003, footprint));
-    float threshold = mix(0.31, -0.17, coverage);
-    return smoothstep(threshold - 0.14, threshold + 0.19, field);
+  // Coverage, convection and high ice share the same wind field at every altitude.
+  vec3 cloudWeather(vec3 p, float seed, float coverage, float footprint) {
+    vec3 q = OCT_ROT * p * 2.8 + seed;
+    vec3 flow = cloudNoise(q, footprint * 3.0).xyz;
+    vec3 wind = p + cross(p, flow) * 0.18;
+    vec3 frontDir = wind + cross(p, cloudNoise(wind * 7.0 + seed, footprint * 10.0).xyz) * 0.055;
+    vec4 front = cloudNoise(OCT_ROT * frontDir * vec3(3.6, 10.0, 4.8) + seed, footprint * 13.0);
+    vec4 banks = cloudNoise(frontDir * 23.0 + seed + front.xyz * 0.8, footprint * 38.0);
+    vec4 cells = cloudNoise(OCT_ROT * p * 85.0 + banks.xyz * 1.3 + seed, footprint * 112.0);
+    float convection = smoothstep(-0.19, 0.24, flow.g + banks.r * 0.48);
+    float humidity = front.r * 0.76 + banks.g * 0.44 + cells.b * (0.18 + 0.16 * convection);
+    float threshold = mix(0.30, -0.19, coverage);
+    float cover = smoothstep(threshold - 0.14, threshold + 0.23, humidity);
+    // Shear stretches fine ice into strands along the edges of fronts.
+    float ice = smoothstep(-0.09, 0.27, front.b * 0.58 + banks.b * 0.50 - threshold);
+    if (ice > 0.0) {
+      vec3 shear = OCT_ROT * (frontDir + 0.025 * cross(p, banks.xyz) + 0.006 * cells.xyz);
+      float streak = cloudNoise(shear * vec3(47.0, 163.0, 63.0), footprint * 202.0).g;
+      ice *= smoothstep(-0.19, 0.33, streak * 0.79 + cells.g * 0.46 + banks.r * 0.32);
+    }
+    return vec3(cover, convection, ice);
   }
 
   float cloudTransmission(vec3 d, vec3 localSun, float layer, float time, float seed, float coverage, float footprint) {
     float sunHeight = max(0.0, dot(localSun, d));
     float offset = sqrt(sunHeight * sunHeight + layer * (2.0 + layer)) - sunHeight;
     vec3 shadowDir = normalize(d + localSun * offset);
-    return 1.0 - sampleCloudDensity(windRotation(shadowDir, time), seed * 0.25, coverage, footprint) * 0.56;
+    vec3 weather = cloudWeather(windRotation(shadowDir, time), seed * 0.25, coverage, footprint);
+    float opacity = smoothstep(0.16, 0.74, weather.x);
+    return (1.0 - opacity * 0.76) * (1.0 - 0.22 * weather.z);
   }
 
   // AAA Filmic ACES curve matching Three.js ACESFilmicToneMapping exposure pipeline
@@ -236,6 +245,19 @@ const GLSL_AIR = /* glsl */ `
   }
 `;
 
+// Integer cycles per km keep phase continuous when the patch origin moves by whole km.
+const GLSL_SWELL = /* glsl */ `
+  const vec3 swellA = vec3(21.0, 9.0, -7.0);
+  const vec3 swellB = vec3(17.0, -12.0, -24.0);
+  vec2 swellPhase(vec3 p) {
+    return 6.283185 * vec2(dot(p, swellA), dot(p, swellB)) - uTime * vec2(1.21, 1.39) + uSeed;
+  }
+  float seaIce(float latitude, float elevation) {
+    if (uBiome == 6 || uBiome == 1) return 0.0;
+    return smoothstep(0.76, 0.91, abs(latitude) + (elevation - 0.15) * 0.14);
+  }
+`;
+
 function createPlanetSurfaceMaterial(planet, textures) {
   const cloudBand = computeVolumetricCloudBand(
     planet.atmosphere.cloudAltitude,
@@ -308,6 +330,11 @@ function createPlanetSurfaceMaterial(planet, textures) {
         uniform float uCloudCoverage;
         uniform float uTime;
         uniform float uSeed;
+        uniform int uBiome;
+        uniform float uHasOcean;
+        uniform float uOceanLevel;
+        uniform float uMaxElev;
+        ${GLSL_SWELL}
         attribute vec2 aRegional;
         varying vec2 vRegional;
         varying float vCloudShadow;
@@ -348,6 +375,13 @@ function createPlanetSurfaceMaterial(planet, textures) {
           vec4 wp = modelMatrix * vec4(position, 1.0);
         #endif
         #ifdef NEAR_TERRAIN
+          // Only displace swells resolved by the near grid, tapering before its apron.
+          if (uHasOcean > 0.5 && uBiome != 3 && vRawElev < uOceanLevel) {
+            float wave = dot(sin(swellPhase(relative)), vec2(0.00009, 0.000055));
+            wave *= smoothstep(0.0, 0.003, (uOceanLevel - vRawElev) * uMaxElev);
+            wave *= (1.0 - seaIce(vLocalDir.y, vRawElev)) * (1.0 - smoothstep(0.035, 0.080, length(wp.xyz)));
+            wp.xyz += mat3(modelMatrix) * vLocalDir * wave;
+          }
           // Interpolate small local offsets, not planet-sized texture coordinates.
           vec3 anchor = floor(normalize(uPatchOrigin) * uPlanetRadius);
           vDetail = (vLocalDir * uPlanetRadius - anchor) * 54.0 + mod(anchor * 54.0, 100.0);
@@ -414,6 +448,9 @@ function createPlanetSurfaceMaterial(planet, textures) {
       uniform vec3 uSandMean;
       uniform mat3 uBodyMat;
       uniform mat3 uInvBodyMat;
+      #ifdef TERRAIN_PATCH
+        uniform vec3 uPatchWorldOrigin;
+      #endif
 
       varying vec3 vWorldPos;
       varying vec3 vLocalDir;
@@ -464,37 +501,64 @@ function createPlanetSurfaceMaterial(planet, textures) {
         return safeNormalize(nx * blend.x + ny * blend.y + nz * blend.z, n);
       }
 
-      // Multi-octave directional ocean wave normal perturbation (swell + chop + capillary ripples)
-      vec3 evalOceanWaveNormal(vec3 sphereUp, vec3 T, vec3 B, vec3 kmPos, float distToCam, float timeS, float shelf) {
-        float wMid = 1.0 - smoothstep(18.0, 140.0, distToCam);
-        float wNear = 1.0 - smoothstep(1.2, 24.0, distToCam);
-        float wMicro = 1.0 - smoothstep(0.06, 2.8, distToCam);
+      ${GLSL_SWELL}
 
-        // 4 anisotropic wave trains with distinct travel speeds & angles
-        vec3 p1 = kmPos * 4.8 + vec3(timeS * 0.18, 0.0, -timeS * 0.14);
-        vec3 p2 = kmPos * 15.5 + vec3(-timeS * 0.26, timeS * 0.12, timeS * 0.22);
-        vec3 p3 = kmPos * 52.0 + vec3(timeS * 0.42, -timeS * 0.28, timeS * 0.36);
-        vec3 p4 = kmPos * 165.0 + vec3(-timeS * 0.65, timeS * 0.52, -timeS * 0.48);
+      // Cross seas in body space, projected onto the sphere without UV seams or a polar axis.
+      vec3 oceanSlope(vec3 p, float pixelM, out float crest, out vec3 wash) {
+        crest = 0.0;
+        wash = vec3(0.0);
+        if (pixelM >= 16.0) return vec3(0.0);
+        vec2 swell = cos(swellPhase(p)) * vec2(0.00009, 0.000055);
+        vec3 swellNoise = cloudNoise(p * 32.0 - vec3(0.17, 0.06, -0.12) * uTime + uSeed, pixelM * 0.032).xyz;
+        vec3 slope = 6.283185 * (swell.x * swellA + swell.y * swellB) + swellNoise * 0.11;
+        slope *= 1.0 - smoothstep(4.0, 16.0, pixelM);
+        const mat3 directions = mat3(8.0, 3.0, -4.0, 5.0, -7.0, -8.0, 4.0, 10.0, 6.0);
+        vec3 cycles = transpose(directions) * p;
+        vec3 bend = vec3(uSeed) + swellNoise * 9.0;
+        float frequency = 12.0;
+        float speed = 2.65;
+        float strength = 0.0075;
+        for (int i = 0; i < 4; ++i) {
+          // Filter by the projected pixel (including foreshortening), not camera altitude.
+          float width = pixelM * frequency * 0.01;
+          if (width >= 0.48) break;
+          float weight = 1.0 - smoothstep(0.09, 0.48, width);
+          vec3 flow = cloudNoise(p * (frequency * 8.0) - vec3(0.20, 0.08, -0.12) * (speed * uTime) + uSeed, width).xyz;
+          vec3 phase = cycles * (6.283185 * frequency) - vec3(1.0, 1.12, 1.19) * (speed * uTime) + bend + flow * 7.0;
+          vec3 peaks = sin(phase);
+          vec3 gradient = cos(phase) * (1.0 + 0.48 * peaks);
+          slope += (directions * (gradient * vec3(1.0, 0.65, 0.48)) + flow * 15.0) * (strength * weight);
+          if (i < 2) crest += dot(peaks, vec3(0.24, 0.16, 0.10)) * weight;
+          wash += (flow + peaks * 0.12) * weight;
+          bend = peaks * 0.72 + flow * 6.0;
+          frequency *= 4.0;
+          speed *= 2.0;
+          strength *= 0.89;
+        }
+        if (pixelM < 0.05) {
+          vec3 ripples = cloudNoise(p * 16000.0 + vec3(-4.0, 0.8, 2.0) * uTime, pixelM * 16.0).xyz;
+          slope += ripples * 0.16 * (1.0 - smoothstep(0.01, 0.05, pixelM));
+        }
+        return slope;
+      }
 
-        float sx = 0.0;
-        float sz = 0.0;
-        sx += vnoise(p1) * 0.015;
-        sz += vnoise(p1 + vec3(4.1, 1.7, -2.9)) * 0.015;
-        if (wMid > 0.01) {
-          sx += vnoise(p2) * 0.018 * wMid;
-          sz += vnoise(p2 + vec3(-3.3, 5.2, 2.1)) * 0.018 * wMid;
+      vec3 reflectedSky(vec3 up, vec3 ray, float day, float pixelM) {
+        float altitude = clamp(dot(ray, up), 0.0, 1.0);
+        float horizon = exp(-3.5 * altitude);
+        float sunward = max(dot(ray, uSunDir), 0.0);
+        vec3 sky = mix(uAtmoZenithCol * 0.63, uAtmoHorizonCol * 0.82, horizon);
+        sky += uMieColor * pow(sunward, 12.0) * (0.14 + 0.38 * horizon);
+        if (uCloudCoverage > 0.04 && pixelM < 18.0 && day > 0.0) {
+          vec3 origin = up * (uPlanetRadius + uOceanLevel * uMaxElev);
+          vec3 skyRay = safeNormalize(ray - up * min(0.0, dot(ray, up)), up);
+          float path = sphereInterval(origin, skyRay, uPlanetRadius + uWeatherHeight).y;
+          vec3 cloudDir = normalize(uInvBodyMat * (origin + skyRay * path));
+          vec3 weather = cloudWeather(windRotation(cloudDir, uTime), uSeed * 0.25, uCloudCoverage, 0.002);
+          float cloud = smoothstep(0.12, 0.8, weather.x) * (1.0 - smoothstep(2.0, 18.0, pixelM));
+          sky = mix(sky, vec3(0.39, 0.43, 0.48) + uMieColor * sunward * 0.22, cloud * 0.76);
         }
-        if (wNear > 0.01) {
-          sx += vnoise(p3) * 0.022 * wNear;
-          sz += vnoise(p3 + vec3(2.7, -4.4, 6.1)) * 0.022 * wNear;
-        }
-        if (wMicro > 0.01) {
-          sx += vnoise(p4) * 0.018 * wMicro;
-          sz += vnoise(p4 + vec3(-5.1, 2.3, 3.7)) * 0.018 * wMicro;
-        }
-        // Calm slightly in ultra-shallow coves
-        float amp = mix(1.0, 0.55, shelf * 0.65);
-        return normalize(sphereUp + (T * sx + B * sz) * amp);
+        sky *= mix(vec3(1.0, 0.44, 0.24), vec3(1.0), smoothstep(-0.06, 0.25, dot(up, uSunDir)));
+        return mix(vec3(0.002, 0.004, 0.010), sky, day);
       }
 
       // Cook-Torrance GGX specular BRDF
@@ -544,7 +608,6 @@ function createPlanetSurfaceMaterial(planet, textures) {
           pLo = vDetail + mod(vec3(uSeed * 3.7, -uSeed * 2.9, uSeed * 4.1) * 54.0, 100.0);
         #endif
         vec3 pHi = kmPos * 5.7 + vec3(0.17, 0.53, 0.29);
-        float bandNear = 1.0 - smoothstep(0.15, 1.8, distToCam);
 
         // ========================
         // GAS GIANT (4) & RINGED ICE GIANT (8)
@@ -595,9 +658,6 @@ function createPlanetSurfaceMaterial(planet, textures) {
         float craterRim = smoothstep(0.002, 0.055, vFeatures);
         bool temperate = uBiome == 0 || uBiome == 6 || uBiome == 7;
         float footprint = length(fwidth(d));
-        vec3 refAxis = abs(d.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 T = normalize(cross(refAxis, d));
-        vec3 B = cross(d, T);
         float coastNoise = fbm3(d * 34.0 + uSeed);
         #ifdef NEAR_TERRAIN
           // At metre spacing all regional bands are resolved by the grid.
@@ -625,13 +685,28 @@ function createPlanetSurfaceMaterial(planet, textures) {
         float cliffMask = smoothstep(0.050, 0.20, slope);
         float talusMask = smoothstep(0.020, 0.10, slope) * (1.0 - cliffMask);
 
-        // Polar ice cap latitude
         float absLat = abs(d.y);
-        float iceCap = smoothstep(0.76, 0.91, absLat + (elevGeo - 0.15) * 0.14);
+        float iceCap = seaIce(d.y, elevGeo);
 
         // Coastline & true bathymetry synced to unclamped CPU terrain height
         float oceanCut = uOceanLevel;
+        float pixelM = 1000.0 * max(length(dFdx(vWorldPos)), length(dFdy(vWorldPos)));
+        float depthSpanM = fwidth(rawElev) * uMaxElev * 1000.0;
+        #ifdef TERRAIN_PATCH
+          // Keep centimetre ripples precise even on planets thousands of km across.
+          vec3 oceanPos = uInvBodyMat * (vWorldPos - uPatchWorldOrigin);
+        #else
+          vec3 oceanPos = d * (uPlanetRadius + oceanCut * uMaxElev);
+        #endif
+        float shoreM = abs(oceanCut - rawElev) * uMaxElev * 1000.0;
+        if (uHasOcean > 0.5 && uBiome != 3 && shoreM < 1.0 && pixelM < 0.65) {
+          vec3 surge = cloudNoise(oceanPos * 560.0 + vec3(0.12, 0.0, -0.18) * uTime, pixelM * 0.56).xyz;
+          float runup = 0.14 * sin(uTime * 1.65 + surge.x * 4.0) + surge.y * 0.26;
+          runup *= (1.0 - smoothstep(0.32, 1.0, shoreM)) * (1.0 - smoothstep(0.12, 0.65, pixelM));
+          oceanCut += runup * (1.0 - iceCap) / max(1.0, 1000.0 * uMaxElev);
+        }
         bool isOcean = (uHasOcean > 0.5) && (rawElev < oceanCut);
+        float liquid = 0.0;
 
         // Real-kilometer body-locked triplanar coordinates (zero swimming as camera moves or planet spins!)
         vec3 triBlend = pow(max(abs(localSurfN), vec3(1e-4)), vec3(4.5));
@@ -652,19 +727,22 @@ function createPlanetSurfaceMaterial(planet, textures) {
             emissive = mix(vec3(2.8, 0.62, 0.06), vec3(0.18, 0.03, 0.01), crust) * (0.72 + 0.28 * sin(uTime * 1.2 + depth * 20.0));
             roughness = 0.54;
           } else {
-            // Physical Beer-Lambert depth absorption over coastal sand/mineral seabed!
-            vec3 absorbCoeff = uBiome == 6
-              ? vec3(15.0, 4.6, 2.8)
-              : uBiome == 7
-              ? vec3(18.0, 5.4, 5.0)
-              : uBiome == 1
-              ? vec3(16.0, 5.8, 4.2)
-              : uBiome == 2
-              ? vec3(20.0, 7.2, 4.4)
-              : vec3(21.0, 7.6, 3.8);
-            vec3 transmittance = exp(-depth * absorbCoeff);
-            float shelf = exp(-depth * (uBiome == 6 ? 7.5 : 11.0));
+            float depthM = depth * uMaxElev * 1000.0;
+            float crest = 0.0;
+            vec3 wash = vec3(0.0);
+            vec3 gradient = vec3(0.0);
+            if (iceCap < 1.0) gradient = oceanSlope(oceanPos, pixelM, crest, wash);
+            vec3 current = cloudNoise(d * 52.0 + uSeed, footprint * 52.0).xyz;
+            current += cloudNoise(OCT_ROT * d * 470.0 + current, footprint * 550.0).xyz * 0.55;
+            float chop = (1.0 + current.y * 0.55) * mix(0.42, 1.0, smoothstep(0.0, 4.0, depthM));
+            gradient -= d * dot(d, gradient);
+            N = normalize(sphereUp - uBodyMat * gradient * chop);
 
+            // Regional shelf colour stays visible from space. Only the first few metres
+            // transmit the bed, with red absorbed first and a longer path at oblique angles.
+            float shelf = exp(-depth * (uBiome == 6 ? 33.0 : 67.0) * (1.0 + current.x * 0.78));
+            float pathM = depthM * (1.4 - 0.4 * clamp(dot(N, V), 0.0, 1.0));
+            vec3 transmittance = exp(-pathM * vec3(0.42, 0.16, 0.12) * (uBiome == 6 ? 0.62 : 1.0));
             vec3 seabedCol = uBiome == 6
               ? vec3(0.42, 0.38, 0.26)
               : uBiome == 1
@@ -672,7 +750,7 @@ function createPlanetSurfaceMaterial(planet, textures) {
               : uBiome == 2
               ? vec3(0.24, 0.34, 0.42)
               : vec3(0.26, 0.24, 0.18);
-            vec3 deepWater = uOceanColor * 0.65;
+            vec3 deepWater = uOceanColor * vec3(0.15, 0.16, 0.23) + vec3(0.001, 0.004, 0.008);
             vec3 shallowScatter = uBiome == 6
               ? vec3(0.03, 0.38, 0.46)
               : uBiome == 7
@@ -683,42 +761,40 @@ function createPlanetSurfaceMaterial(planet, textures) {
               ? vec3(0.04, 0.24, 0.36)
               : vec3(0.02, 0.23, 0.32);
 
-            albedo = mix(deepWater, shallowScatter, shelf * 0.85) + seabedCol * transmittance * 0.42;
-            if (temperate) {
-              float shallows = exp(-depth * (uBiome == 6 ? 22.0 : 32.0));
-              vec3 ocean = uOceanColor * vec3(0.32, 0.195, 0.155) + vec3(0.004, 0.004, 0.003);
-              vec3 reef = shallowScatter * vec3(0.58, 0.52, 0.42);
-              albedo = mix(ocean, reef, shallows) * (1.0 + coastNoise * 0.42);
-            }
+            vec3 reef = shallowScatter * vec3(0.35, 1.18, 0.86);
+            albedo = mix(deepWater, reef, shelf * 0.92) * (1.0 + coastNoise * 0.48 + current.z * 0.46);
+            float caustic = 1.0 - smoothstep(0.0, 0.16, abs(wash.x - wash.y + 0.35 * crest));
+            caustic *= (1.0 - smoothstep(0.04, 0.36, pixelM)) * smoothstep(0.0, 0.5, dot(sphereUp, sunDir));
+            albedo = mix(albedo, seabedCol * (0.68 + caustic * 0.35), transmittance);
+            albedo *= 1.0 + 0.22 * crest + 0.10 * wash.y;
 
-            // Animated rolling coastal surf foam (attenuates cleanly at orbital altitudes so space view stays natural!)
-            float foamDistFade = 1.0 - smoothstep(4.5, 42.0, distToCam);
-            float surfWave = 0.5;
-            float foamNoise = 0.5;
-            if (foamDistFade > 0.0) {
-              surfWave += 0.5 * sin(depth * 320.0 - uTime * 2.2 + fbm3(kmPos * 9.5) * 4.0);
-              foamNoise += fbm3(kmPos * 32.0 + vec3(uTime * 0.12, 0.0, -uTime * 0.09)) * 0.5;
+            // Breaking fronts travel towards decreasing depth. Suppress unresolved
+            // bands instead of drawing a white contour around the globe.
+            float foam = smoothstep(0.68, 0.98, crest) * smoothstep(-0.1, 0.5, wash.z) * 0.46;
+            if (depthM < 5.0 && pixelM < 4.0 && iceCap < 1.0) {
+              float front = sin(depthM * 3.6 + uTime * 1.65 + wash.y * 2.4);
+              float breaker = smoothstep(0.48, 1.1, front + wash.z * 0.66 + crest * 0.38);
+              breaker *= 1.0 - smoothstep(0.16, 0.85, depthSpanM);
+              float edge = 1.0 - smoothstep(0.0, 0.52, depthM + wash.x * 0.29);
+              float bubbles = smoothstep(-0.32, 0.32, wash.x + 0.14);
+              foam += (edge + breaker * 0.74) * bubbles * (1.0 - smoothstep(0.4, 5.0, depthM));
+              foam *= 1.0 - smoothstep(0.45, 4.0, pixelM);
             }
-            float shoreFoam = (1.0 - smoothstep(0.0, 0.009, depth)) * smoothstep(0.32, 0.78, foamNoise * 0.65 + surfWave * 0.55) * mix(0.22, 1.0, foamDistFade);
-            float openCap = smoothstep(0.76, 0.94, foamNoise) * bandNear * 0.24 * (1.0 - shelf);
-            float totalFoam = clamp(shoreFoam * 0.80 + openCap, 0.0, 0.88);
-            // Surf foam fades out on the night side and blends toward the land tone, so the coastline never reads as a white line in the dark
-            float foamDay = smoothstep(-0.12, 0.2, dot(sphereUp, sunDir));
-            totalFoam *= mix(0.3, 1.0, foamDay);
-            vec3 foamCol = mix(vec3(0.86, 0.92, 0.96), vec3(0.52, 0.47, 0.38), 0.5);
-            albedo = mix(albedo, foamCol, totalFoam);
-
-            N = evalOceanWaveNormal(sphereUp, normalize(uBodyMat * T), normalize(uBodyMat * B), kmPos, distToCam, uTime, shelf);
-            roughness = mix(mix(0.055, 0.12, shelf), 0.58, totalFoam);
-            if (temperate) roughness = mix(0.25 + coastNoise * 0.065, 0.58, totalFoam);
+            foam = min(0.92, foam) * (1.0 - iceCap);
+            albedo = mix(albedo, vec3(0.74, 0.86, 0.89), foam);
+            liquid = (1.0 - foam) * (1.0 - iceCap);
+            // Unresolved slopes broaden the sun glitter into a smooth orbital highlight.
+            float unresolved = smoothstep(-2.0, 1.0, log2(max(0.001, pixelM) * 8.0));
+            roughness = mix(0.155, 0.31 + current.y * 0.09, unresolved);
+            roughness = mix(roughness, 0.60, foam);
             creviceAO = 1.0;
 
             // Polar sea ice sheets on terrestrial/cryo worlds
-            if (iceCap > 0.02 && uBiome != 6 && uBiome != 1) {
+            if (iceCap > 0.0) {
               float iceMask = clamp(iceCap * (uBiome == 2 ? 0.95 : 0.88), 0.0, 1.0);
               albedo = mix(albedo, vec3(0.80, 0.87, 0.93), iceMask);
               roughness = mix(roughness, 0.32, iceMask);
-              N = normalize(mix(N, surfNormal, iceMask * 0.85));
+              N = normalize(mix(N, surfNormal, iceCap));
             }
           }
         } else {
@@ -1026,11 +1102,13 @@ function createPlanetSurfaceMaterial(planet, textures) {
           : uBiome == 10
           ? 0.32
           : (0.045 + (1.0 - roughness) * 0.24);
+        if (isOcean && uBiome != 3) {
+          float vdh = sqrt(clamp(0.5 + 0.5 * dot(V, sunDir), 0.0, 1.0));
+          float sunFresnel = 0.021 + 0.979 * pow(1.0 - vdh, 5.0);
+          specStrength = mix(0.024, sunFresnel, liquid) * max(0.0, ndl);
+        }
         float spec = ggxSpecular(N, V, sunDir, roughness) * specStrength * terminator * cloudShadow;
         if (!isOcean) spec *= max(0.0, ndl);
-        if (temperate && isOcean) spec *= 0.031;
-        float oneMinusNdotV = max(1e-4, 1.0 - max(0.0, dot(N, V)));
-        float fresnel = pow(oneMinusNdotV, 4.6);
 
         // Physical Hemisphere Sky + Ground Bounce Ambient (driven by actual atmosphere thickness & gradient!)
         float hemiUp = clamp(dot(N, sphereUp) * 0.5 + 0.5, 0.0, 1.0);
@@ -1041,20 +1119,19 @@ function createPlanetSurfaceMaterial(planet, textures) {
         vec3 hemiAmbient = mix(groundBounceAmb, skyZenithAmb, hemiUp);
         vec3 starlightAmb = vec3(0.005, 0.007, 0.012);
 
-        vec3 color =
-          albedo * creviceAO * (sunIrradiance * directDiffuse * cloudShadow + hemiAmbient + starlightAmb) +
-          sunIrradiance * spec * 0.68 +
-          emissive;
-
-        if (isOcean && uBiome != 3) {
-          vec3 skyReflCol = mix(uAtmoZenithCol * 1.35 + uRayleighColor * 0.22, uAtmoHorizonCol * 0.92, pow(oneMinusNdotV, 1.6));
-          vec3 skyRefl = mix(vec3(0.010, 0.022, 0.052), skyReflCol, daySkyFactor);
-          color = mix(color, skyRefl, fresnel * 0.78);
+        vec3 color = albedo * creviceAO * (sunIrradiance * directDiffuse * cloudShadow + hemiAmbient + starlightAmb);
+        if (liquid > 0.0) {
+          float ndv = clamp(dot(N, V), 0.0, 1.0);
+          float fresnel = 0.021 + 0.979 * pow(1.0 - ndv, 5.0);
+          vec3 sky = reflectedSky(sphereUp, reflect(-V, N), daySkyFactor, pixelM);
+          color = mix(color, sky, fresnel * liquid);
         }
-        if (temperate) color *= isOcean ? 0.42 : 0.51;
+        color += sunIrradiance * spec * 0.68 + emissive;
+        if (isOcean && uBiome != 3) color *= 0.52;
+        else if (temperate) color *= 0.51;
 
         // Subtle shoreline wet-sand AA feathering so coastlines never stair-step across coarse global triangles
-        if (uHasOcean > 0.5 && uBiome != 3) {
+        if (uHasOcean > 0.5 && uBiome != 3 && !isOcean) {
           float shoreFeather = 1.0 - smoothstep(0.0, temperate ? 0.002 : 0.008, abs(rawElev - oceanCut));
           if (shoreFeather > 0.01) {
             // Wet-sand shoreline lit with the same terms as the surrounding surface, so it fades with the land at night
@@ -1215,21 +1292,29 @@ function createCloudLayerMaterial(planet, textures) {
 
       // Only coverage is spherical. Evaluate the billows in rotating 3D space,
       // so two rays through the same point always encounter the same cloud.
-      float cumulus(vec3 p, float h, float weather, float stepRatio) {
-        if (h <= 0.0 || h >= 1.0 || weather < 0.02) return 0.0;
-        vec3 cell = OCT_ROT * p * (1.65 / (uCloudTopAlt - uCloudBaseAlt)) + uSeed;
-        vec4 low = cloudNoise(cell);
-        vec3 q = OCT_ROT * cell * 2.3 + low.xyz * 0.65;
-        vec4 medium = cloudNoise(q);
-        float shape = weather * 0.70 + low.a * 0.62 + medium.r * 0.42;
-        float base = smoothstep(0.0, 0.32, h + low.g * 0.20);
-        float crown = 1.0 - smoothstep(0.28, 1.0, h + low.b * 0.28);
-        shape -= 0.85 * (1.0 - base * crown);
-        if (shape > 0.0 && stepRatio < 0.32) {
-          shape += 0.28 * cloudNoise(q * 2.7 + medium.yzw).g * (1.0 - smoothstep(0.06, 0.32, stepRatio));
-          shape += 0.14 * cloudNoise(cell * 16.0).b * (1.0 - smoothstep(0.04, 0.14, stepRatio));
+      float cloudDensity(vec3 p, float h, vec3 weather, float footprint) {
+        if (h <= 0.0 || h >= 1.0 || (weather.x < 0.04 && (weather.z < 0.01 || h < 0.4))) return 0.0;
+        vec3 cell = OCT_ROT * p * (1.25 / (uCloudTopAlt - uCloudBaseAlt)) + uSeed;
+        vec4 low = cloudNoise(cell, 1.25 * footprint);
+        float convection = weather.y;
+        float top = 0.42 + 0.21 * weather.x + 0.37 * convection;
+        float base = smoothstep(0.0, 0.24, h + low.g * 0.11);
+        float crown = 1.0 - smoothstep(0.23, top, h + low.b * (0.07 + 0.18 * convection));
+        float variation = mix(0.32, 1.0, convection) * (1.0 - 0.33 * smoothstep(0.04, 0.4, footprint));
+        float shape = weather.x * 0.74 + (low.a * 0.38 + low.r * 0.32) * variation - 0.87 * (1.0 - base * crown);
+        if (shape > -0.18 && footprint < 0.34) {
+          vec3 q = OCT_ROT * cell * 3.3 + low.xyz * 0.85;
+          vec4 detail = cloudNoise(q, footprint * 4.2);
+          shape += (detail.a * 0.35 + detail.b * 0.24) * variation * (1.0 - smoothstep(0.06, 0.34, footprint));
+          if (footprint < 0.12) {
+            vec4 fine = cloudNoise(OCT_ROT * q * 3.6 + detail.xyz, footprint * 15.0);
+            shape += (fine.a * 0.24 + fine.r * 0.14) * variation * (1.0 - smoothstep(0.03, 0.12, footprint));
+          }
         }
-        return smoothstep(0.13, 0.62, shape) * smoothstep(0.0, 0.12, min(h, 1.0 - h));
+        float water = smoothstep(0.10, 0.60, shape) * (0.60 + 0.40 * convection) * smoothstep(0.04, 0.26, weather.x);
+        float iceHeight = (h - 0.74 + low.g * 0.14) * 6.5;
+        float ice = weather.z * exp(-iceHeight * iceHeight) * max(0.0, 0.21 + low.r * 0.58);
+        return (water + ice) * smoothstep(0.0, 0.12, min(h, 1.0 - h));
       }
 
       void main() {
@@ -1239,128 +1324,85 @@ function createCloudLayerMaterial(planet, textures) {
         vec3 camRel = cameraPosition - uPlanetCenter;
         float camRadialAlt = max(0.0, length(camRel) - uPlanetRadius);
 
-        // Resolve distant weather as a single layer, retaining the volume for fly-throughs.
-        float orbital = smoothstep(15.0, 95.0, camRadialAlt - uCloudTopAlt);
         vec3 rd = normalize(vWorldPos - cameraPosition);
-        vec4 deck = vec4(0.0);
-        if (orbital > 0.0) {
-          float radius = uPlanetRadius + 0.5 * (uCloudBaseAlt + uCloudTopAlt);
-          vec2 hit = sphereInterval(camRel, rd, radius);
-          vec3 up = normalize(camRel + rd * min(hit.x, -dot(camRel, rd)));
-          vec3 local = uInvBodyMat * up;
-          vec3 weatherDir = windRotation(local, uTime);
-          float footprint = length(fwidth(local));
-          float density = sampleCloudDensity(weatherDir, uSeed, uCoverage, footprint);
-          // Resolve smaller cloud cells independently of the stretched weather fronts.
-          vec3 cells = OCT_ROT * weatherDir * 48.0 + uSeed;
-          vec4 billows = cloudNoise(cells);
-          float detail = billows.r * 0.56 + cloudNoise(cells * 2.7 + billows.yzw).b * 0.44;
-          detail *= 1.0 - smoothstep(0.006, 0.025, footprint);
-          density *= smoothstep(-0.55, 0.12, detail + 0.15 * density);
-          vec3 gradient = surfaceGradient(local, density);
-          vec3 normal = normalize(local - gradient * 0.0011);
-          float facing = max(0.0, dot(normal, uInvBodyMat * sunDir));
-          float sun = dot(up, sunDir);
+        float pixelAngle = max(length(dFdx(rd)), length(dFdy(rd)));
+        float cloudBaseR = uPlanetRadius + uCloudBaseAlt;
+        float thickness = uCloudTopAlt - uCloudBaseAlt;
+        vec2 hitBase = sphereInterval(camRel, rd, cloudBaseR);
+        vec2 hitTop = sphereInterval(camRel, rd, uPlanetRadius + uCloudTopAlt);
+        float tStart = max(0.0, hitTop.x);
+        float tEnd = hitTop.y;
+        float range = thickness * 7.0;
+        // Keep the sampling interval continuous as a grazing ray crosses the base.
+        if (camRadialAlt < uCloudBaseAlt) {
+          tStart = max(0.0, hitBase.y) * smoothstep(0.0, thickness * 0.20, uCloudBaseAlt - camRadialAlt);
+        } else if (hitBase.x >= tStart && hitBase.y > tStart + range) {
+          float cut = smoothstep(range, range * 2.0, hitBase.y - tStart);
+          tEnd = min(tEnd, mix(tStart + range, hitBase.x, cut));
+        }
+        if (tEnd <= tStart) discard;
+
+        // Only the path within the clouds is bounded. Empty space before the
+        // first intersection must not change the opacity of a weather system.
+        float marchLen = min(tEnd - tStart, range);
+        float resolution = pixelAngle * (tStart + marchLen * 0.5) / thickness;
+        float samples = 5.0 + 15.0 / (1.0 + resolution * 32.0);
+        float steps = clamp(samples * sqrt(marchLen / thickness), 1.0, 36.0);
+        vec3 localStart = windRotation(uInvBodyMat * (camRel + rd * tStart), uTime);
+        vec3 localRay = windRotation(uInvBodyMat * rd, uTime);
+        vec3 localSun = windRotation(uInvBodyMat * sunDir, uTime);
+        float phase = cloudPhase(dot(rd, sunDir));
+        phase = phase / (1.0 + 0.7 * phase);
+        vec3 lightEnergy = vec3(0.0);
+        float avgDist = 0.0;
+        float alpha = 0.0;
+        float previous = 0.0;
+        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float oblique = smoothstep(1.7, 6.0, marchLen / thickness);
+        for (int i = 0; i < 36; i++) {
+          if (float(i) >= steps) break;
+          float f = min(1.0, float(i + 1) / steps);
+          float next = marchLen * f * (1.0 - 0.56 * oblique * (1.0 - f));
+          float stepLen = next - previous;
+          float shift = fract(jitter + float(i) * 0.618034) - 0.5;
+          float t = previous + (0.5 + 0.26 * oblique * shift) * stepLen;
+          previous = next;
+          vec3 pos = localStart + localRay * t;
+          float radius = length(pos);
+          if (radius <= cloudBaseR) continue;
+          vec3 up = pos / radius;
+          float pixelKm = pixelAngle * (tStart + t);
+          float filterKm = max(pixelKm, stepLen * 0.38 * oblique);
+          vec3 weather = cloudWeather(up, uSeed, uCoverage, 1.5 * filterKm / radius);
+          float h = (radius - cloudBaseR) / thickness;
+          float footprint = max(filterKm, stepLen * 0.22) / thickness;
+          float dens = cloudDensity(pos, h, weather, footprint);
+          if (dens <= 0.001) continue;
+
+          float sun = dot(up, localSun);
           float dip = sqrt(1.0 - uPlanetRadius * uPlanetRadius / (radius * radius));
+          float lit = smoothstep(0.0, 0.15, sun + dip);
+          vec3 offset = localSun * thickness;
+          float shadow = cloudDensity(pos + offset * 0.08, h + sun * 0.08, weather, max(0.06, footprint))
+            + 1.6 * cloudDensity(pos + offset * 0.32, h + sun * 0.32, weather, max(0.18, footprint));
           float day = smoothstep(-0.12, 0.32, sun);
-          float view = max(0.0, dot(up, -rd));
-          // High cloud tops catch warm last light after the terrain is in shadow.
-          float lit = smoothstep(0.0, 0.15, sun + dip * (0.8 + 0.20 * density));
-          vec3 sunlight = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.98, 0.93), smoothstep(-0.06, 0.24, sun));
-          vec3 light = (vec3(0.12, 0.14, 0.18) + uRayleighColor * 0.095 * (1.0 - view)) * day;
-          float grazing = (0.045 + 0.05 * density) * (1.0 - day);
-          light += sunlight * lit * max(facing, grazing) * (0.29 + 0.42 * density);
-          light += vec3(0.004, 0.007, 0.012) * (1.0 - day);
-          vec3 deckLight = throughAir(light * uCloudTint, up * radius, rd, hit.x, 6);
-          deck.rgb = pow(acesFilmic(deckLight * 1.05), vec3(1.0 / 2.2));
-          deck.a = density * smoothstep(0.06, 0.30, view) * (0.68 + 0.28 * day);
-          if (orbital >= 1.0) {
-            if (deck.a < 0.008) discard;
-            gl_FragColor = deck;
-            return;
-          }
+          vec3 sunlight = mix(vec3(1.0, 0.32, 0.10), vec3(1.0, 0.97, 0.90), smoothstep(-0.05, 0.26, sun));
+          float diffuse = 0.11 + 0.89 * exp(-1.22 * shadow);
+          vec3 direct = sunlight * lit * diffuse * (0.07 + 0.45 * day + 0.32 * phase);
+          vec3 ambient = mix(uAtmoZenithCol, uAtmoHorizonCol, 0.24) *
+            (0.014 + day * (0.20 + h * 0.32));
+          float fade = 1.0 - smoothstep(range * 0.68, range, t);
+          float weight = (1.0 - alpha) * (1.0 - exp(-dens * stepLen * fade * 0.74));
+          lightEnergy += weight * uCloudTint * (direct + ambient);
+          avgDist += t * weight;
+          alpha += weight;
+          if (alpha > 0.985) break;
         }
-
-        vec4 volCol = vec4(0.0);
-        {
-          float cloudBaseR = uPlanetRadius + uCloudBaseAlt;
-          float cloudTopR = uPlanetRadius + uCloudTopAlt;
-          float thickness = uCloudTopAlt - uCloudBaseAlt;
-          float range = max(30.0, thickness * 5.5);
-          vec2 hitBase = sphereInterval(camRel, rd, cloudBaseR);
-          vec2 hitTop = sphereInterval(camRel, rd, cloudTopR);
-          float tStart = max(0.0, hitTop.x);
-          float tEnd = hitTop.y;
-          // Grazing rays can skim below the base and back into the band.
-          // Keep their sampling range continuous when crossing the base.
-          if (camRadialAlt < uCloudBaseAlt) {
-            tStart = max(0.0, hitBase.y) * smoothstep(0.0, thickness * 0.25, uCloudBaseAlt - camRadialAlt);
-          } else if (hitBase.x >= tStart && hitBase.y > tStart + range) {
-            float cut = smoothstep(range, 2.0 * range, hitBase.y - tStart);
-            tEnd = min(tEnd, mix(tStart + range, hitBase.x, cut));
-          }
-
-          if (tEnd > tStart && tStart < range * 4.0) {
-            float marchLen = min(tEnd - tStart, range);
-            float steps = clamp(marchLen * 6.0 / thickness, 16.0, 32.0);
-            vec3 localCam = windRotation(uInvBodyMat * camRel, uTime);
-            vec3 localRay = windRotation(uInvBodyMat * rd, uTime);
-            vec3 localSun = windRotation(uInvBodyMat * sunDir, uTime);
-            float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-            float transmittance = 1.0;
-            vec3 lightEnergy = vec3(0.0);
-            float phase = cloudPhase(dot(rd, sunDir));
-            phase = phase / (1.0 + 0.7 * phase);
-            float avgDist = 0.0;
-            float previous = 0.0;
-            for (int i = 0; i < 32; i++) {
-              // Clip only the last step so changing the count never shifts the whole ray.
-              if (float(i) >= steps) break;
-              float f = min(1.0, float(i + 1) / steps);
-              float next = marchLen * f * (0.65 + 0.35 * f);
-              float stepLen = next - previous;
-              float t = tStart + previous + stepLen * (0.32 + 0.36 * fract(ign + float(i) * 0.618034));
-              previous = next;
-              vec3 pos = localCam + localRay * t;
-              float radius = length(pos);
-              if (radius <= cloudBaseR) continue;
-              vec3 up = pos / radius;
-              float weather = sampleCloudDensity(up, uSeed, uCoverage, 0.65 * stepLen / radius);
-              float h = (radius - cloudBaseR) / thickness;
-              float dens = cumulus(pos, h, weather, stepLen / thickness);
-              if (dens > 0.008) {
-                float sun = dot(up, localSun);
-                vec3 offset = localSun * thickness;
-                float shadow = cumulus(pos + offset * 0.10, h + sun * 0.10, weather, 1.0)
-                  + 1.6 * cumulus(pos + offset * 0.36, h + sun * 0.36, weather, 1.0);
-                float day = smoothstep(-0.18, 0.14, sun);
-                vec3 sunlight = mix(vec3(1.0, 0.29, 0.09), vec3(1.0, 0.97, 0.90), smoothstep(-0.05, 0.26, sun));
-                vec3 direct = sunlight * day * exp(-1.25 * shadow) * (0.49 + 0.65 * phase);
-                vec3 ambient = mix(uAtmoZenithCol, uAtmoHorizonCol, 0.24) *
-                  (0.012 + smoothstep(-0.28, 0.34, sun) * (0.21 + h * 0.38));
-                float fade = (1.0 - smoothstep(0.65 * range, range, t - tStart))
-                  * (1.0 - smoothstep(range, range * 4.0, t));
-                float weight = transmittance * (1.0 - exp(-dens * stepLen * fade * 0.74));
-                lightEnergy += weight * uCloudTint * (direct + ambient);
-                avgDist += t * weight;
-                transmittance -= weight;
-                if (transmittance < 0.015) break;
-              }
-            }
-
-            float vAlpha = 1.0 - transmittance;
-            if (vAlpha > 0.005) {
-              float distKm = avgDist / vAlpha;
-              vec3 vCol = throughAir(lightEnergy / vAlpha, camRel + rd * distKm, rd, distKm, 3);
-              volCol = vec4(pow(acesFilmic(vCol * 1.05), vec3(1.0 / 2.2)), vAlpha);
-            }
-          }
-        }
-
-        float totalAlpha = mix(volCol.a, deck.a, orbital);
-        if (totalAlpha < 0.008) discard;
-        vec3 finalRgb = mix(volCol.rgb * volCol.a, deck.rgb * deck.a, orbital) / totalAlpha;
-        gl_FragColor = vec4(finalRgb, totalAlpha);
+        if (alpha < 0.005) discard;
+        float distKm = tStart + avgDist / alpha;
+        vec3 color = throughAir(lightEnergy / alpha, camRel + rd * distKm, rd, distKm, 6);
+        vec3 mapped = pow(acesFilmic(color * 1.05), vec3(1.0 / 2.2));
+        gl_FragColor = vec4(mapped, alpha);
       }
     `
     ),
