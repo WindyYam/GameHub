@@ -25,6 +25,7 @@ import {
 import { HyperdriveVisual } from "./hyperdriveVisual.js";
 import { HyperTrail } from "./hyperTrail.js";
 import { BloomPass } from "./bloomPass.js";
+import { LensFlare } from "./lensFlare.js";
 import { PlanetVisual } from "./planetTerrain.js";
 import { samplePlanetTerrain } from "./prng.js";
 import { assignCelestialRenderOrders, computeAtmosphereOpticalProfile, computeStarVisibility } from "./terrainLod.js";
@@ -95,7 +96,7 @@ const AFTERBURN_MIN_THROTTLE = 0.8;
 const AFTERBURN_LENGTH_UNITS = 10;
 // Hyperdrive trace: fires once the drive is past this factor; sample origin aft of the bell, in ship model units
 const HYPER_TRAIL_MIN_FACTOR = 0.05;
-const HYPER_TRAIL_EMIT_AFT_UNITS = 2.1;
+const HYPER_TRAIL_EMIT_AFT_UNITS = 1.95;
 const _vTrailEmit = new THREE.Vector3();
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
@@ -108,6 +109,14 @@ const _vCamPos = new THREE.Vector3();
 const _vCamLook = new THREE.Vector3();
 const _vSunDir = new THREE.Vector3();
 const _vProj = new THREE.Vector3();
+const _vFlareDir = new THREE.Vector3();
+const _vFlareFwd = new THREE.Vector3();
+const _flareWhite = new THREE.Color(1, 1, 1);
+const _flareRaycaster = new THREE.Raycaster();
+_flareRaycaster.firstHitOnly = true;
+const _flareNdc = new THREE.Vector2();
+const _flareSamples = [[0, 0]];
+for (let i = 0; i < 8; i++) _flareSamples.push([Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
 const _vAxisX = new THREE.Vector3(1, 0, 0);
 const _vAxisY = new THREE.Vector3(0, 1, 0);
 const _vAxisZ = new THREE.Vector3(0, 0, 1);
@@ -274,6 +283,11 @@ class SpaceFlightEngine {
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     this.bloom = this.isSoftwareGl ? null : new BloomPass(this.renderer, { threshold: 0.74, strength: 0.62 });
     this.syncBloomSize();
+    this.lensFlare = this.isSoftwareGl ? null : new LensFlare(this.renderer);
+    this.flareOccluders = [];
+    this.flareShipMeshes = [];
+    this.flareVisibility = 0;
+    this.flareColor = new THREE.Color(1, 0.95, 0.85);
     this.renderer.domElement.style.display = "block";
     this.renderer.domElement.style.width = "100%";
     this.renderer.domElement.style.height = "100%";
@@ -421,9 +435,10 @@ class SpaceFlightEngine {
       this.starSurfaceMat = createStarSurfaceMaterial(system.star);
       const starMesh = new THREE.Mesh(starGeo, this.starSurfaceMat);
       this.starGroup.add(starMesh);
-      const coronaSize = system.star.radius * 9.5;
+      const coronaSizeInRadii = 18;
+      const coronaSize = system.star.radius * coronaSizeInRadii;
       const coronaGeo = new THREE.PlaneGeometry(coronaSize, coronaSize);
-      this.starCoronaMat = createSolarCoronaMaterial(system.star);
+      this.starCoronaMat = createSolarCoronaMaterial(system.star, coronaSizeInRadii / 2);
       this.starCoronaMesh = new THREE.Mesh(coronaGeo, this.starCoronaMat);
       this.starCoronaMesh.renderOrder = 1;
       this.starGroup.add(this.starCoronaMesh);
@@ -1865,6 +1880,7 @@ class SpaceFlightEngine {
     ];
     const dominantVisual = !this.orbitingStarMode && this.planetVisuals.get(dom.body.id);
     let upgrade = dominantVisual?.lowRes ? dominantVisual : null;
+    this.flareOccluders.length = 0;
     for (const planet of this.system.planets) {
       const pv = this.planetVisuals.get(planet.id);
       if (!pv) continue;
@@ -1874,6 +1890,12 @@ class SpaceFlightEngine {
         state.position[1] - this.shipPos[1],
         state.position[2] - this.shipPos[2]
       );
+      this.flareOccluders.push({
+        x: _vC.x,
+        y: _vC.y,
+        z: _vC.z,
+        r: planet.radius + (planet.atmosphere.enabled ? planet.atmosphere.height * 0.12 : 0)
+      });
       const isDom = !this.orbitingStarMode && planet.id === dom.body.id;
       if (!upgrade && pv.lowRes && _vC.length() < planet.radius * PLANET_DETAIL_RANGE) upgrade = pv;
       if (pv === upgrade) pv.advanceDetailUpgrade();
@@ -2076,6 +2098,97 @@ class SpaceFlightEngine {
       this.frameId = window.setTimeout(cb, 90);
     }
   }
+  /**
+   * Projects the star onto the screen and decides how strongly the lens flare shows:
+   * fades when the star is behind the camera, near/off the frame edge, or hidden behind a planet.
+   */
+  /**
+   * Fraction (0..1) of the sun disc not hidden behind the ship or astronaut, found by casting rays
+   * through the disc. The flare is a screen overlay, so it needs this to stay behind solid geometry.
+   */
+  sampleShipClearance(ndcX, ndcY, size) {
+    const meshes = this.flareShipMeshes;
+    meshes.length = 0;
+    const collect = (o) => {
+      if (!o.visible) return;
+      if (o.isMesh && !o.material?.transparent && !o.material?.isShaderMaterial) meshes.push(o);
+      for (const ch of o.children) collect(ch);
+    };
+    if (this.builtShip?.root) collect(this.builtShip.root);
+    if (this.evaModel?.group?.parent) collect(this.evaModel.group);
+    if (meshes.length === 0) return 1;
+    const aspect = this.camera.aspect || 1;
+    const rad = Math.max(size, 0.02);
+    let clear = 0;
+    for (const [sx, sy] of _flareSamples) {
+      _flareNdc.set(ndcX + (sx * rad * 0.8) / aspect, ndcY + sy * rad * 0.8);
+      _flareRaycaster.setFromCamera(_flareNdc, this.camera);
+      if (_flareRaycaster.intersectObjects(meshes, false).length === 0) clear++;
+    }
+    return clear / _flareSamples.length;
+  }
+  updateLensFlare(dt) {
+    const flare = this.lensFlare;
+    const star = this.system?.star;
+    const usable = star && this.starSurfaceMat && !star.isBlackHole && !star.isPulsar && this.overlayView !== "hangar";
+    let target = 0;
+    let ndcX = 0;
+    let ndcY = 0;
+    let size = 0.1;
+    if (usable) {
+      const cam = this.camera.position;
+      _vFlareDir.copy(this.starGroup.position).sub(cam);
+      const dist = _vFlareDir.length();
+      if (dist > star.radius * 1.05) {
+        _vFlareDir.multiplyScalar(1 / dist);
+        this.camera.updateMatrixWorld();
+        this.camera.getWorldDirection(_vFlareFwd);
+        if (_vFlareDir.dot(_vFlareFwd) > 0.02) {
+          _vProj.copy(cam).addScaledVector(_vFlareDir, 1).project(this.camera);
+          ndcX = _vProj.x;
+          ndcY = _vProj.y;
+          const sunAng = Math.asin(Math.min(1, star.radius / dist));
+          const halfFov = THREE.MathUtils.degToRad(this.camera.fov) * 0.5;
+          size = Math.tan(sunAng) / Math.tan(halfFov);
+          let vis = 1;
+          for (const o of this.flareOccluders) {
+            const ox = o.x - cam.x;
+            const oy = o.y - cam.y;
+            const oz = o.z - cam.z;
+            const dc = Math.hypot(ox, oy, oz);
+            if (dc >= dist) continue;
+            if (dc <= o.r) {
+              vis = 0;
+              break;
+            }
+            const planetAng = Math.asin(o.r / dc);
+            const cosSep = (ox * _vFlareDir.x + oy * _vFlareDir.y + oz * _vFlareDir.z) / dc;
+            const sep = Math.acos(Math.min(1, Math.max(-1, cosSep)));
+            if (sep >= planetAng + sunAng) continue;
+            let v = THREE.MathUtils.smoothstep(sep, planetAng - sunAng, planetAng + sunAng);
+            if (planetAng < sunAng) v = Math.max(v, 1 - (planetAng / sunAng) ** 2);
+            vis = Math.min(vis, v);
+          }
+          if (vis > 0) vis *= this.sampleShipClearance(ndcX, ndcY, size);
+          const edge = Math.max(Math.abs(ndcX), Math.abs(ndcY));
+          const edgeFade = 1 - THREE.MathUtils.smoothstep(edge, 1.0, 1.7);
+          const lum = THREE.MathUtils.clamp(0.55 + 0.45 * (star.luminosity ?? 1), 0.5, 1.3);
+          target = vis * edgeFade * lum;
+        }
+      }
+    }
+    // Ease so passing behind a planet or panning the camera never pops
+    this.flareVisibility = THREE.MathUtils.damp(this.flareVisibility, target, target > this.flareVisibility ? 10 : 14, dt);
+    if (usable) this.flareColor.set(star.colorHex).lerp(_flareWhite, 0.4);
+    flare.update({
+      ndcX,
+      ndcY,
+      intensity: this.flareVisibility,
+      size,
+      color: this.flareColor,
+      time: this.elapsedRealS
+    });
+  }
   tick = () => {
     if (this.disposed) return;
     const now = performance.now();
@@ -2086,6 +2199,10 @@ class SpaceFlightEngine {
     }
     this.renderer.render(this.scene, this.camera);
     this.bloom?.render();
+    if (this.lensFlare) {
+      this.updateLensFlare(rawDt);
+      this.lensFlare.render();
+    }
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
@@ -2110,6 +2227,7 @@ class SpaceFlightEngine {
     dom.removeEventListener("wheel", this.onWheel);
     dom.removeEventListener("webglcontextlost", this.onContextLost);
     this.bloom?.dispose();
+    this.lensFlare?.dispose();
     for (const pv of this.planetVisuals.values()) pv.dispose();
     for (const belt of this.asteroidBeltVisuals) belt.dispose();
     this.blackHoleVisual?.dispose();

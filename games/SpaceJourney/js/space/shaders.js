@@ -1567,17 +1567,64 @@ function createStarSurfaceMaterial(star) {
 
       ${GLSL_NOISE_LIB}
 
+      // Animated 3D cellular distance: bright convection cells separated by dark intergranular lanes
+      float granules(vec3 p, float t) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        float d = 1.5;
+        for (int z = -1; z <= 1; z++) {
+          for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+              vec3 g = vec3(float(x), float(y), float(z));
+              vec3 o = hash33(i + g);
+              o = 0.5 + 0.5 * sin(t + 6.2831 * o);
+              d = min(d, length(g + o - f));
+            }
+          }
+        }
+        return d;
+      }
+
       void main() {
         #include <logdepthbuf_fragment>
-        vec3 p = vLocalDir * 8.5 + vec3(uTime * 0.06, -uTime * 0.04, uTime * 0.05);
-        float gran = fbm3(p) * 0.5 + 0.5;
-        float limb = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
-        float limbDark = pow(limb, 0.50);
-        vec3 coreHDR = mix(uCoreColor, vec3(1.0), 0.55) * 9.0;
-        vec3 limbHDR = mix(uCoronaColor * 1.75, uCoreColor * 3.2, 0.35);
-        vec3 col = mix(limbHDR, coreHDR, limbDark * (0.82 + 0.22 * gran));
-        col = acesFilmic(col);
-        col = pow(col, vec3(1.0 / 2.2));
+        vec3 dir = normalize(vLocalDir);
+        float mu = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+
+        // Slow rotation so the surface boils and drifts rather than sitting still
+        float spin = uTime * 0.012;
+        float cs = cos(spin);
+        float sn = sin(spin);
+        vec3 q = vec3(dir.x * cs - dir.z * sn, dir.y, dir.x * sn + dir.z * cs);
+
+        float cellsFine = granules(q * 34.0, uTime * 0.55);
+        float cellsMid = granules(q * 11.0 + 3.7, uTime * 0.22);
+        float lanes = smoothstep(0.30, 0.95, cellsFine);
+        float meso = smoothstep(0.35, 1.0, cellsMid);
+        float turb = fbm3(q * 6.0 + vec3(0.0, uTime * 0.03, 0.0));
+        float surf = 1.0 - 0.30 * lanes - 0.16 * meso + 0.10 * turb;
+
+        // Sunspots: dark umbra + lighter penumbra, confined to the active latitude bands
+        float band = 1.0 - smoothstep(0.30, 0.62, abs(dir.y));
+        float spotNoise = fbm3(q * 2.7 + 9.1);
+        float penumbra = smoothstep(0.17, 0.27, spotNoise) * band;
+        float umbra = smoothstep(0.27, 0.36, spotNoise) * band;
+        surf *= 1.0 - 0.38 * penumbra - 0.42 * umbra;
+
+        // Faculae: bright plage patches that stand out toward the limb
+        float plage = smoothstep(0.10, 0.30, fbm3(q * 4.3 - 5.0)) * (1.0 - mu) * band;
+        surf += 0.50 * plage;
+
+        // Limb darkening is stronger in blue, so the rim drifts orange-red like the real photosphere
+        vec3 darkening = vec3(0.50, 0.72, 0.95);
+        vec3 limbLaw = clamp(vec3(1.0) - darkening * (1.0 - mu), 0.04, 1.0);
+
+        vec3 hot = mix(uCoreColor, vec3(1.0, 0.97, 0.90), 0.45);
+        vec3 cool = mix(uCoronaColor, uCoreColor, 0.4) * vec3(1.0, 0.80, 0.55);
+        vec3 tint = mix(cool, hot, pow(mu, 0.55));
+        vec3 hdr = tint * limbLaw * surf * 4.6;
+
+        // Photographic exposure curve keeps the cell structure readable instead of clipping to flat white
+        vec3 col = vec3(1.0) - exp(-hdr);
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -1585,10 +1632,11 @@ function createStarSurfaceMaterial(star) {
     toneMapped: false
   });
 }
-function createSolarCoronaMaterial(star) {
+function createSolarCoronaMaterial(star, halfSizeInRadii = 4.75) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uHalfSize: { value: halfSizeInRadii },
       uCoreColor: { value: new THREE.Color(star.colorHex) },
       uCoronaColor: { value: new THREE.Color(star.coronaColorHex) }
     },
@@ -1613,9 +1661,12 @@ function createSolarCoronaMaterial(star) {
       #include <logdepthbuf_pars_fragment>
 
       uniform float uTime;
+      uniform float uHalfSize;
       uniform vec3 uCoreColor;
       uniform vec3 uCoronaColor;
       varying vec2 vUv;
+
+      ${GLSL_NOISE_LIB}
 
       void main() {
         #include <logdepthbuf_fragment>
@@ -1623,23 +1674,35 @@ function createSolarCoronaMaterial(star) {
         float r = length(p);
         if (r > 1.0) discard;
 
-        float angle = atan(p.y, p.x);
-        float rays =
-          0.52 +
-          0.22 * sin(angle * 7.0 + uTime * 0.14) +
-          0.16 * sin(angle * 15.0 - uTime * 0.21) +
-          0.12 * cos(angle * 23.0 + uTime * 0.09);
+        // Distance from the star centre in stellar radii (1.0 = photosphere edge)
+        float s = max(r * uHalfSize, 1.0);
+        float e = s - 1.0;
+        vec2 dirXY = p / max(r, 1e-4);
 
-        float anamorphic = exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 3.0) * 0.34;
+        // Angular noise sampled on a circle so it wraps without a seam
+        float n1 = vnoise(vec3(dirXY * 2.4, uTime * 0.035));
+        float n2 = vnoise(vec3(dirXY * 6.5 + 3.0, uTime * 0.06));
+        float n3 = vnoise(vec3(dirXY * 15.0 - 7.0, uTime * 0.09));
 
-        float coreGlow = exp(-r * 6.5) * 1.5;
-        // Halo kept soft and low: the bloom pass supplies the wide glow around the bright core
-        float midHalo = exp(-r * 3.6) * (0.30 + 0.20 * rays);
-        float outerScatter = pow(max(0.0, 1.0 - r), 3.6) * (0.12 + 0.10 * rays);
+        // Thin pink chromosphere hugging the limb, ragged with spicules
+        float spic = 0.65 + 0.55 * n3 + 0.35 * n2;
+        float chromo = exp(-e * 26.0 / max(spic, 0.25)) * 1.25;
+        vec3 chromoCol = vec3(1.0, 0.38, 0.30);
 
-        vec3 col = uCoreColor * (coreGlow + anamorphic) + uCoronaColor * (midHalo + outerScatter);
-        float alpha = clamp(coreGlow + midHalo * 0.62 + outerScatter * 0.45 + anamorphic, 0.0, 0.95);
-        gl_FragColor = vec4(col, alpha);
+        // Bright inner corona that follows roughly an inverse-cube falloff from the limb
+        float inner = pow(1.0 / s, 3.1) * 1.35;
+
+        // Streamers: long radial plumes whose length and brightness vary around the disc
+        float streamerMask = pow(clamp(0.5 + 1.15 * n1 + 0.45 * n2, 0.0, 1.0), 2.2);
+        float streamers = streamerMask * pow(1.0 / s, 1.35) * 0.55;
+
+        // Faint, very wide scattered haze
+        float haze = pow(1.0 / s, 1.9) * 0.10;
+
+        vec3 col = chromoCol * chromo + uCoreColor * inner + uCoronaColor * (streamers + haze);
+        // Fade to nothing at the quad border so the billboard edge is never visible
+        col *= 1.0 - smoothstep(0.55, 1.0, r);
+        gl_FragColor = vec4(col, 1.0);
       }
     `
     ),
@@ -1778,11 +1841,19 @@ function createEngineAfterburnMaterial(coreHex, outerHex) {
       varying vec3 vNormal;
       varying vec3 vViewDir;
       uniform float uLength;
+      uniform float uAmount;
       void main() {
         vUv = uv;
         vec3 pos = position;
+        float t = uv.y;
+        // Exhaust profile: bell exit -> quick expansion -> long taper into a point
+        float r = 0.8 + 0.75 * smoothstep(0.0, 0.18, t);
+        r *= 1.0 - 0.92 * smoothstep(0.25, 1.0, t);
+        r *= 0.85 + 0.15 * uAmount;
+        pos.x *= r / max(0.001, length(position.xy));
+        pos.y *= r / max(0.001, length(position.xy));
         pos.z *= uLength;
-        vNormal = normalize(normalMatrix * normal);
+        vNormal = normalize(normalMatrix * vec3(normal.x, normal.y, normal.z));
         vec4 mv = modelViewMatrix * vec4(pos, 1.0);
         vViewDir = normalize(-mv.xyz);
         gl_Position = projectionMatrix * mv;
@@ -1805,17 +1876,48 @@ function createEngineAfterburnMaterial(coreHex, outerHex) {
       varying vec3 vNormal;
       varying vec3 vViewDir;
 
+      float hash31(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.zyx + 31.32);
+        return fract((p.x + p.y) * p.z);
+      }
+      float vnoise(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash31(i), hash31(i + vec3(1, 0, 0)), f.x), mix(hash31(i + vec3(0, 1, 0)), hash31(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(hash31(i + vec3(0, 0, 1)), hash31(i + vec3(1, 0, 1)), f.x), mix(hash31(i + vec3(0, 1, 1)), hash31(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
+
       void main() {
         #include <logdepthbuf_fragment>
         if (uAmount < 0.01) discard;
         float t = vUv.y;
-        float fresnel = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 1.1);
-        // Shock diamonds racing aft through the exhaust
-        float shock = pow(max(0.0, sin(t * 22.0 - uTime * 48.0)), 5.0);
-        float turb = 0.85 + 0.15 * sin(uTime * 90.0 + t * 9.0);
-        float fade = pow(1.0 - t, 1.3) * smoothstep(0.0, 0.06, t);
-        vec3 col = mix(uOuterColor, uCoreColor * 1.6, clamp(fresnel * 0.8 + shock * 0.6 + (1.0 - t) * 0.3, 0.0, 1.0));
-        float alpha = fade * (0.35 + 0.65 * fresnel) * (0.55 + 0.9 * shock) * turb * uAmount;
+        // Volumetric look: opacity follows the chord length through the cone (bright axis, soft limb)
+        float facing = abs(dot(normalize(vNormal), normalize(vViewDir)));
+        float chord = pow(facing, 1.6);
+        // Turbulence: noise on the cone surface, advected aft along the flow
+        float ang = vUv.x * 6.2831853;
+        vec3 q = vec3(cos(ang) * 1.3, sin(ang) * 1.3, t * 9.0 - uTime * 26.0);
+        float turb = vnoise(q) * 0.6 + vnoise(q * 2.3 + 7.0) * 0.3 + vnoise(q * 5.1 + 3.0) * 0.1;
+        // Turbulence grows downstream, the hot core stays smooth near the nozzle
+        turb = mix(0.85, turb * 1.5, smoothstep(0.02, 0.5, t));
+        // Mach disc / shock diamonds: fixed in the nozzle frame, weakening downstream, brightest on the axis
+        float diamonds = pow(max(0.0, sin(t * 26.0 + 0.6)), 6.0) * (1.0 - smoothstep(0.0, 0.7, t)) * chord;
+        float core = chord * (1.0 - smoothstep(0.0, 0.55, t));
+        float fade = pow(1.0 - t, 1.5) * smoothstep(0.0, 0.025, t);
+        // Opacity must reach zero at the silhouette, otherwise the cone mesh shows as a hard faceted outline
+        float limb = smoothstep(0.0, 0.55, facing);
+        float density = fade * limb * (0.08 + 0.92 * chord) * turb;
+        // White-hot axis -> flame core colour -> cooler outer colour (+ slight reddening at the tip)
+        vec3 hot = vec3(1.0, 0.97, 0.92);
+        vec3 col = mix(uOuterColor, uCoreColor * 1.5, clamp(chord * (1.0 - 0.7 * t) + diamonds * 0.5, 0.0, 1.0));
+        col = mix(col, hot * 2.2, clamp(core * core * 0.8 + diamonds * 0.7, 0.0, 1.0));
+        float alpha = density * (0.95 + 0.9 * diamonds) * uAmount;
+        // Mild per-frame flicker
+        alpha *= 0.94 + 0.06 * sin(uTime * 80.0);
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
       }
     `

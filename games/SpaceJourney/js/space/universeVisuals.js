@@ -101,8 +101,8 @@ class PulsarVisual {
     this.coreMat = createStarSurfaceMaterial(star);
     const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(star.radius, 48, 32), this.coreMat);
     this.group.add(coreMesh);
-    this.coronaMat = createSolarCoronaMaterial(star);
-    this.coronaMesh = new THREE.Mesh(new THREE.PlaneGeometry(star.radius * 10.5, star.radius * 10.5), this.coronaMat);
+    this.coronaMat = createSolarCoronaMaterial(star, 9);
+    this.coronaMesh = new THREE.Mesh(new THREE.PlaneGeometry(star.radius * 18, star.radius * 18), this.coronaMat);
     this.coronaMesh.renderOrder = 3;
     this.group.add(this.coronaMesh);
     this.beamPivot = new THREE.Group();

@@ -10,6 +10,11 @@ function computeTerrainLodMorph(altitudeKm, planetRadiusKm) {
   const mesoFullAlt = Math.min(48, mesoOuterAlt * 0.34);
   const microOuterAlt = Math.min(mesoFullAlt, 34, Math.max(10, R * 0.42));
   const microFullAlt = Math.min(8.5, microOuterAlt * 0.28);
+  // The globe is ~24 km per vertex and the meso patch ~1.4 km; morphing straight between
+  // them shifts terrain by kilometres, so a macro patch bridges the two.
+  const macroOuterAlt = Math.min(700, mesoOuterAlt * 3.4);
+  const macroActive = alt < macroOuterAlt;
+  const macroWeight = 1 - smoothstep(mesoOuterAlt, macroOuterAlt, alt);
   const mesoActive = alt < mesoOuterAlt;
   const microActive = alt < microOuterAlt;
   const mesoWeight = 1 - smoothstep(mesoFullAlt, mesoOuterAlt, alt);
@@ -22,6 +27,8 @@ function computeTerrainLodMorph(altitudeKm, planetRadiusKm) {
   const farRockFade = 1 - smoothstep(4, 10.5, alt);
   const farGrassFade = 1 - smoothstep(0.08, 0.22, alt);
   return {
+    macroActive,
+    macroWeight,
     mesoActive,
     microActive,
     mesoWeight,

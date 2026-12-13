@@ -19,7 +19,7 @@ export function createTitleScreen(callbacks) {
         </svg>
       </div>
 
-      <h1 class="title-heading">APHELION</h1>
+      <h1 class="title-heading">SpaceJourney</h1>
 
       <p class="title-desc">
         Chart an infinite procedural universe of stars, relativistic black holes, pulsars,

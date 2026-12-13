@@ -382,7 +382,7 @@ function buildCustomShip(config, textures) {
   const plumeGeo = new THREE.CylinderGeometry(0.42, 1.15, 16, 18, 1, true);
   plumeGeo.translate(0, -8, 0);
   // Afterburner flame: unit length along +z (aft), narrow at the nozzle, flaring toward the tip; stretched in the shader
-  const afterburnGeo = new THREE.CylinderGeometry(1.9, 0.75, 1, 24, 6, true);
+  const afterburnGeo = new THREE.CylinderGeometry(1.9, 0.75, 1, 48, 40, true);
   afterburnGeo.translate(0, 0.5, 0);
   afterburnGeo.rotateX(Math.PI / 2);
   const afterburnMaterials = [];

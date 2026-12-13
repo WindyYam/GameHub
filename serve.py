@@ -15,8 +15,30 @@ mimetypes.add_type('application/javascript', '.mjs')
 mimetypes.add_type('application/wasm', '.wasm')
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """Handle requests in a separate thread."""
+    """Handle requests in a separate thread.
+
+    TLS is applied per connection inside the worker thread, not on the listening socket.
+    Wrapping the listening socket makes accept() run the handshake on the single accept
+    thread with no timeout, so one idle browser preconnect stalls every other connection
+    and the small backlog then refuses the rest (ERR_CONNECTION_REFUSED on cold page loads).
+    """
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128  # default of 5 overflows during a browser's burst of module requests
+    ssl_context = None
+    handshake_timeout = 10
+
+    def process_request_thread(self, request, client_address):
+        try:
+            if self.ssl_context is not None:
+                request.settimeout(self.handshake_timeout)
+                request = self.ssl_context.wrap_socket(request, server_side=True)
+                request.settimeout(None)
+        except (ssl.SSLError, OSError):
+            # Idle/aborted/plain-HTTP connection: drop it without affecting other clients
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, client_address)
 
 class CustomHandler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {
@@ -61,8 +83,8 @@ def run_server():
             # Add SSL context
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(certfile='cert.pem', keyfile='key.pem')
-            httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
-            
+            httpd.ssl_context = context
+
             print(f"Secure server started at https://127.0.0.1:{PORT}")
             print("Press Ctrl+C to stop the server")
             httpd.serve_forever()
