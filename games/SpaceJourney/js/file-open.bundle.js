@@ -147,22 +147,34 @@
     return textureLod(uCloudNoise, cells / 8.0, lod) - 0.5;
   }
 
+  // Phase-shifting noise at the cost of ONE texture sample: the 4 channels are independent
+  // noise fields, so rotating channel pairs by a time angle crossfades between decorrelated
+  // patterns (variance preserved). Features grow, split and dissolve in place.
+  vec4 cloudNoiseT(vec3 cells, float footprint, float time, float rate) {
+    vec4 n = cloudNoise(cells, footprint);
+    float ph = time * rate;
+    float c = cos(ph);
+    float s = sin(ph);
+    return vec4(n.x * c + n.y * s, n.y * c - n.x * s, n.z * c + n.w * s, n.w * c - n.z * s);
+  }
+
   vec3 windRotation(vec3 dir, float timeS) {
-    float drift = timeS * 0.000018;
+    float drift = timeS * 0.00022;
     float cd = cos(drift);
     float sd = sin(drift);
     return vec3(dir.x * cd - dir.z * sd, dir.y, dir.x * sd + dir.z * cd);
   }
 
   // Coverage, convection and high ice share the same wind field at every altitude.
-  vec3 cloudWeather(vec3 p, float seed, float coverage, float footprint) {
-    vec3 q = OCT_ROT * p * 2.8 + seed;
-    vec3 flow = cloudNoise(q, footprint * 3.0).xyz;
+  vec3 cloudWeather(vec3 p, float seed, float coverage, float footprint, float time) {
+    // Fronts, banks and cells drift at different speeds so the weather evolves instead of sliding rigidly.
+    vec3 q = OCT_ROT * p * 2.8 + seed + vec3(0.0020, 0.0006, -0.0014) * time;
+    vec3 flow = cloudNoiseT(q, footprint * 3.0, time, 0.006).xyz;
     vec3 wind = p + cross(p, flow) * 0.18;
-    vec3 frontDir = wind + cross(p, cloudNoise(wind * 7.0 + seed, footprint * 10.0).xyz) * 0.055;
-    vec4 front = cloudNoise(OCT_ROT * frontDir * vec3(3.6, 10.0, 4.8) + seed, footprint * 13.0);
-    vec4 banks = cloudNoise(frontDir * 23.0 + seed + front.xyz * 0.8, footprint * 38.0);
-    vec4 cells = cloudNoise(OCT_ROT * p * 85.0 + banks.xyz * 1.3 + seed, footprint * 112.0);
+    vec3 frontDir = wind + cross(p, cloudNoise(wind * 7.0 + seed + vec3(0.0030, 0.0, 0.0018) * time, footprint * 10.0).xyz) * 0.055;
+    vec4 front = cloudNoiseT(OCT_ROT * frontDir * vec3(3.6, 10.0, 4.8) + seed + vec3(0.0, 0.0050, 0.0020) * time, footprint * 13.0, time, 0.012);
+    vec4 banks = cloudNoiseT(frontDir * 23.0 + seed + front.xyz * 0.8 + vec3(0.008, -0.004, 0.006) * time, footprint * 38.0, time, 0.035);
+    vec4 cells = cloudNoiseT(OCT_ROT * p * 85.0 + banks.xyz * 1.3 + seed + vec3(-0.02, 0.012, 0.016) * time, footprint * 112.0, time, 0.09);
     float convection = smoothstep(-0.19, 0.24, flow.g + banks.r * 0.48);
     float humidity = front.r * 0.76 + banks.g * 0.44 + cells.b * (0.18 + 0.16 * convection);
     float threshold = mix(0.30, -0.19, coverage);
@@ -171,7 +183,7 @@
     float ice = smoothstep(-0.09, 0.27, front.b * 0.58 + banks.b * 0.50 - threshold);
     if (ice > 0.0) {
       vec3 shear = OCT_ROT * (frontDir + 0.025 * cross(p, banks.xyz) + 0.006 * cells.xyz);
-      float streak = cloudNoise(shear * vec3(47.0, 163.0, 63.0), footprint * 202.0).g;
+      float streak = cloudNoiseT(shear * vec3(47.0, 163.0, 63.0), footprint * 202.0, time, 0.06).g;
       ice *= smoothstep(-0.19, 0.33, streak * 0.79 + cells.g * 0.46 + banks.r * 0.32);
     }
     return vec3(cover, convection, ice);
@@ -181,7 +193,7 @@
     float sunHeight = max(0.0, dot(localSun, d));
     float offset = sqrt(sunHeight * sunHeight + layer * (2.0 + layer)) - sunHeight;
     vec3 shadowDir = normalize(d + localSun * offset);
-    vec3 weather = cloudWeather(windRotation(shadowDir, time), seed * 0.25, coverage, footprint);
+    vec3 weather = cloudWeather(windRotation(shadowDir, time), seed * 0.25, coverage, footprint, time);
     float opacity = smoothstep(0.16, 0.74, weather.x);
     return (1.0 - opacity * 0.76) * (1.0 - 0.22 * weather.z);
   }
@@ -520,7 +532,7 @@
           vec3 skyRay = safeNormalize(ray - up * min(0.0, dot(ray, up)), up);
           float path = sphereInterval(origin, skyRay, uPlanetRadius + uWeatherHeight).y;
           vec3 cloudDir = normalize(uInvBodyMat * (origin + skyRay * path));
-          vec3 weather = cloudWeather(windRotation(cloudDir, uTime), uSeed * 0.25, uCloudCoverage, 0.002);
+          vec3 weather = cloudWeather(windRotation(cloudDir, uTime), uSeed * 0.25, uCloudCoverage, 0.002, uTime);
           float cloud = smoothstep(0.12, 0.8, weather.x) * (1.0 - smoothstep(2.0, 18.0, pixelM));
           sky = mix(sky, vec3(0.39, 0.43, 0.48) + uMieColor * sunward * 0.22, cloud * 0.76);
         }
@@ -1228,8 +1240,9 @@
       // so two rays through the same point always encounter the same cloud.
       float cloudDensity(vec3 p, float h, vec3 weather, float footprint) {
         if (h <= 0.0 || h >= 1.0 || (weather.x < 0.04 && (weather.z < 0.01 || h < 0.4))) return 0.0;
-        vec3 cell = OCT_ROT * p * (1.25 / (uCloudTopAlt - uCloudBaseAlt)) + uSeed;
-        vec4 low = cloudNoise(cell, 1.25 * footprint);
+        // Local wind (~60 m/s) advects the billows and boils them so close-up clouds visibly flow.
+        vec3 cell = OCT_ROT * (p + vec3(0.045, 0.004, 0.028) * uTime) * (1.25 / (uCloudTopAlt - uCloudBaseAlt)) + uSeed + vec3(0.0, 0.004, 0.0) * uTime;
+        vec4 low = cloudNoiseT(cell, 1.25 * footprint, uTime, 0.12);
         float convection = weather.y;
         float top = 0.42 + 0.21 * weather.x + 0.37 * convection;
         float base = smoothstep(0.0, 0.24, h + low.g * 0.11);
@@ -1238,10 +1251,10 @@
         float shape = weather.x * 0.74 + (low.a * 0.38 + low.r * 0.32) * variation - 0.87 * (1.0 - base * crown);
         if (shape > -0.18 && footprint < 0.34) {
           vec3 q = OCT_ROT * cell * 3.3 + low.xyz * 0.85;
-          vec4 detail = cloudNoise(q, footprint * 4.2);
+          vec4 detail = cloudNoiseT(q, footprint * 4.2, uTime, 0.25);
           shape += (detail.a * 0.35 + detail.b * 0.24) * variation * (1.0 - smoothstep(0.06, 0.34, footprint));
           if (footprint < 0.12) {
-            vec4 fine = cloudNoise(OCT_ROT * q * 3.6 + detail.xyz, footprint * 15.0);
+            vec4 fine = cloudNoiseT(OCT_ROT * q * 3.6 + detail.xyz, footprint * 15.0, uTime, 0.45);
             shape += (fine.a * 0.24 + fine.r * 0.14) * variation * (1.0 - smoothstep(0.03, 0.12, footprint));
           }
         }
@@ -1307,7 +1320,7 @@
           vec3 up = pos / radius;
           float pixelKm = pixelAngle * (tStart + t);
           float filterKm = max(pixelKm, stepLen * 0.38 * oblique);
-          vec3 weather = cloudWeather(up, uSeed, uCoverage, 1.5 * filterKm / radius);
+          vec3 weather = cloudWeather(up, uSeed, uCoverage, 1.5 * filterKm / radius, uTime);
           float h = (radius - cloudBaseR) / thickness;
           float footprint = max(filterKm, stepLen * 0.22) / thickness;
           float dens = cloudDensity(pos, h, weather, footprint);
