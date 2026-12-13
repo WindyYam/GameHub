@@ -778,6 +778,8 @@ class PlanetVisual {
   cloudMat = null;
   ringMesh = null;
   ringMat = null;
+  ringBackMesh = null;
+  ringBackMat = null;
   cometTailVisual = null;
   globalMesh;
   mesoMat;
@@ -1118,7 +1120,16 @@ class PlanetVisual {
       this.ringMesh.rotation.x = Math.PI * 0.5 + planet.rings.tiltRad;
       this.ringMesh.rotation.z = planet.axialTilt || 0;
       this.ringMesh.renderOrder = 5;
+      this.ringMesh.frustumCulled = false;
       this.group.add(this.ringMesh);
+      this.ringMat.uniforms.uPass.value = 1;
+      this.ringBackMat = createRingMaterial(planet);
+      this.ringBackMat.uniforms.uPass.value = 0;
+      this.ringBackMesh = new THREE.Mesh(ringGeo, this.ringBackMat);
+      this.ringBackMesh.rotation.copy(this.ringMesh.rotation);
+      this.ringBackMesh.renderOrder = 1;
+      this.ringBackMesh.frustumCulled = false;
+      this.group.add(this.ringBackMesh);
     }
     if (planet.cometTail?.enabled) {
       this.cometTailVisual = new CometTailVisual(planet.radius, planet.cometTail);
@@ -1682,7 +1693,9 @@ class PlanetVisual {
   }
   setRenderOrder(baseOrder, isCameraInsideAtmo = false, localSkyOrder = 500) {
     if (this.ringMesh) {
-      this.ringMesh.renderOrder = baseOrder + 3;
+      // Near half after clouds so clouds never paint over the closer ring.
+      this.ringMesh.renderOrder = baseOrder + 5;
+      this.ringBackMesh.renderOrder = baseOrder + 0.5;
     }
     if (isCameraInsideAtmo) {
       if (this.atmosphereMesh) this.atmosphereMesh.renderOrder = localSkyOrder;
@@ -1749,9 +1762,10 @@ class PlanetVisual {
       this.cloudMesh.scale.setScalar(shell.radiusKm / this.cloudBaseRadiusKm);
       this.cloudMat.side = shell.frontSide ? THREE.FrontSide : THREE.BackSide;
     }
-    if (this.ringMat) {
-      this.ringMat.uniforms.uSunDir.value.copy(sunDirWorld);
-      this.ringMat.uniforms.uPlanetCenter.value.copy(planetRelToCam);
+    for (const rm of [this.ringMat, this.ringBackMat]) {
+      if (!rm) continue;
+      rm.uniforms.uSunDir.value.copy(sunDirWorld);
+      rm.uniforms.uPlanetCenter.value.copy(planetRelToCam);
     }
     if (this.cometTailVisual) {
       this.cometTailVisual.update(sunDirWorld, simTimeS);

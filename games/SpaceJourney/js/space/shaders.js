@@ -1446,7 +1446,9 @@ function createRingMaterial(planet) {
       uOuterRadius: { value: planet.radius * planet.rings.outerRadius },
       uColorInner: { value: new THREE.Color(planet.rings.colorInner) },
       uColorOuter: { value: new THREE.Color(planet.rings.colorOuter) },
-      uOpacity: { value: planet.rings.opacity }
+      uOpacity: { value: planet.rings.opacity },
+      // 0 = only ring fragments behind the planet's view plane, 1 = only those in front
+      uPass: { value: 0 }
     },
     vertexShader: (
       /* glsl */
@@ -1479,6 +1481,7 @@ function createRingMaterial(planet) {
       uniform vec3 uColorInner;
       uniform vec3 uColorOuter;
       uniform float uOpacity;
+      uniform float uPass;
 
       varying vec3 vWorldPos;
       varying float vRadialDist;
@@ -1487,6 +1490,11 @@ function createRingMaterial(planet) {
 
       void main() {
         #include <logdepthbuf_fragment>
+
+        // Split the ring around the planet's view plane so the far half is drawn
+        // before atmosphere/clouds and the near half after them.
+        float frontSign = dot(vWorldPos - uPlanetCenter, cameraPosition - uPlanetCenter);
+        if ((uPass > 0.5) != (frontSign > 0.0)) discard;
 
         float t = clamp((vRadialDist - uInnerRadius) / max(1.0, uOuterRadius - uInnerRadius), 0.0, 1.0);
         float bands =
