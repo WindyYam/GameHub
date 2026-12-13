@@ -1033,6 +1033,8 @@ function createProceduralTextureLibrary(renderer) {
   };
 }
 export {
+  makeCanvas,
+  buildNormalFromHeight,
   createProceduralTextureLibrary,
   createSuitFabric,
   createSpaceEnvironmentMap

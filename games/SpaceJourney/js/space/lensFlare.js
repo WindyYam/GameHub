@@ -147,6 +147,92 @@ class LensFlare {
     this.scene.add(this.quad);
     this.intensity = 0;
     this._size = new THREE.Vector2();
+    this._initProbes();
+  }
+
+  // --- GPU depth occlusion -------------------------------------------------------------
+  // Terrain, props and anything else drawn into the depth buffer can hide the sun, but only the
+  // GPU knows about it. A few tiny invisible probe spheres sit just in front of the sun disc and
+  // are depth-tested against the finished frame with hardware occlusion queries. Results arrive
+  // a frame or two late (no pipeline stall); the engine damps the flare visibility anyway.
+  _initProbes() {
+    const gl = this.renderer.getContext();
+    this.gl = gl && typeof gl.createQuery === "function" ? gl : null;
+    this.depthClear = 1;
+    this.probeScene = new THREE.Scene();
+    this.probeMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: true });
+    this.probeGeo = new THREE.SphereGeometry(1, 8, 6);
+    this.probes = [];
+    for (let i = 0; i < 5; i++) {
+      const mesh = new THREE.Mesh(this.probeGeo, this.probeMat);
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      this.probeScene.add(mesh);
+      this.probes.push({ mesh, query: this.gl ? this.gl.createQuery() : null, pending: false, clear: 1 });
+    }
+    this._pDir = new THREE.Vector3();
+    this._pRight = new THREE.Vector3();
+    this._pUp = new THREE.Vector3();
+    this._pTmp = new THREE.Vector3();
+    this._pNdc = new THREE.Vector3();
+  }
+
+  /** Call right after the main scene render, before post effects. */
+  sampleOcclusion(camera, starPos, starRadius) {
+    const gl = this.gl;
+    if (!gl) return;
+    const cam = camera.position;
+    const dir = this._pDir.copy(starPos).sub(cam);
+    const dist = dir.length();
+    if (dist < 1e-6) return;
+    dir.multiplyScalar(1 / dist);
+    camera.updateMatrixWorld();
+    const right = this._pRight.setFromMatrixColumn(camera.matrixWorld, 0);
+    const up = this._pUp.setFromMatrixColumn(camera.matrixWorld, 1);
+    const R = starRadius;
+    // Never let the probe shrink below a few pixels for a distant, tiny sun
+    const rad = Math.max(R * 0.12, dist * 0.004);
+    const spread = R * 0.7;
+    const offsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+    const r = this.renderer;
+    const prevAutoClear = r.autoClear;
+    const prevTarget = r.getRenderTarget();
+    r.autoClear = false;
+    r.setRenderTarget(null);
+    for (let i = 0; i < this.probes.length; i++) {
+      const p = this.probes[i];
+      if (p.pending && p.query) {
+        if (gl.getQueryParameter(p.query, gl.QUERY_RESULT_AVAILABLE)) {
+          p.clear = gl.getQueryParameter(p.query, gl.QUERY_RESULT) ? 1 : 0;
+          p.pending = false;
+        }
+      }
+      const [ox, oy] = offsets[i];
+      // In front of the disc's near surface, so only real occluders can fail the depth test
+      p.mesh.position.copy(starPos).addScaledVector(dir, -1.02 * R).addScaledVector(right, ox * spread).addScaledVector(up, oy * spread);
+      p.mesh.scale.setScalar(rad);
+      p.mesh.updateMatrixWorld();
+      this._pNdc.copy(p.mesh.position).project(camera);
+      const onScreen = this._pNdc.z < 1 && Math.abs(this._pNdc.x) < 0.98 && Math.abs(this._pNdc.y) < 0.98;
+      if (!onScreen) {
+        // Clipped probes yield zero samples; an off-screen sun is not occluded by anything we can see.
+        p.clear = 1;
+        continue;
+      }
+      if (p.pending || !p.query) continue;
+      for (const q of this.probes) q.mesh.visible = false;
+      p.mesh.visible = true;
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, p.query);
+      r.render(this.probeScene, camera);
+      gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      p.mesh.visible = false;
+      p.pending = true;
+    }
+    r.setRenderTarget(prevTarget);
+    r.autoClear = prevAutoClear;
+    let sum = 0;
+    for (const p of this.probes) sum += p.clear;
+    this.depthClear = sum / this.probes.length;
   }
 
   /**
@@ -185,6 +271,9 @@ class LensFlare {
   }
 
   dispose() {
+    if (this.gl) for (const p of this.probes) if (p.query) this.gl.deleteQuery(p.query);
+    this.probeMat.dispose();
+    this.probeGeo.dispose();
     this.material.dispose();
     this.quad.geometry.dispose();
   }

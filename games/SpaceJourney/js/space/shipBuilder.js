@@ -8,6 +8,48 @@ function scalePanelUVs(geometry) {
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 7, uv.getY(i) / 7);
 }
 
+// Subtle backlit cabin interior glow texture for exterior panoramic observation glass so the
+// outside of every bridge, skylight, flank, and floor window hints at the lit interior within.
+let _windowGlowTex = null;
+function getWindowGlowTexture() {
+  if (_windowGlowTex) return _windowGlowTex;
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const c = canvas.getContext("2d");
+  const bg = c.createLinearGradient(0, 0, 0, 128);
+  bg.addColorStop(0, "#344a5e");
+  bg.addColorStop(0.28, "#7ab8d8");
+  bg.addColorStop(0.55, "#1f3446");
+  bg.addColorStop(0.82, "#4689a8");
+  bg.addColorStop(1, "#16222d");
+  c.fillStyle = bg;
+  c.fillRect(0, 0, 256, 128);
+  // Subtle warm ceiling light coffer reflection band & soft cyan holo telemetry pool
+  const warm = c.createRadialGradient(128, 22, 6, 128, 22, 118);
+  warm.addColorStop(0, "rgba(255,232,196,0.75)");
+  warm.addColorStop(0.5, "rgba(210,224,240,0.22)");
+  warm.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = warm;
+  c.fillRect(0, 0, 256, 80);
+  const holo = c.createRadialGradient(128, 96, 4, 128, 96, 86);
+  holo.addColorStop(0, "rgba(92,226,255,0.68)");
+  holo.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = holo;
+  c.fillRect(0, 48, 256, 80);
+  // Subtle interior rib depth stripes
+  c.fillStyle = "rgba(8,14,22,0.34)";
+  for (let x = 32; x < 256; x += 64) {
+    c.fillRect(x - 3, 0, 6, 128);
+  }
+  const t = new THREE.CanvasTexture(canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.needsUpdate = true;
+  _windowGlowTex = t;
+  return t;
+}
+
 function buildBellGeometry() {
   // Radius, axial position and finish, from the mounting flange around the lip to the liner.
   const profile = [
@@ -31,9 +73,75 @@ function buildBellGeometry() {
   return geometry.rotateX(Math.PI / 2);
 }
 
+// Reusable armored exterior observation window assembly (recessed frame, brushed titanium trim,
+// structural mullions, and reflective backlit multi-layer optical glass).
+function createWindowBay({
+  width,
+  height,
+  depth = 0.14,
+  frameW = 0.12,
+  mullionsX = 0,
+  mullionsY = 0,
+  frameMat,
+  trimMat,
+  glassMat
+}) {
+  const g = new THREE.Group();
+  // Dark structural perimeter frame (4 sides)
+  const top = new THREE.Mesh(new THREE.BoxGeometry(width + frameW * 2, frameW, depth), frameMat);
+  top.position.set(0, height * 0.5 + frameW * 0.5, 0);
+  const bot = new THREE.Mesh(new THREE.BoxGeometry(width + frameW * 2, frameW, depth), frameMat);
+  bot.position.set(0, -height * 0.5 - frameW * 0.5, 0);
+  const left = new THREE.Mesh(new THREE.BoxGeometry(frameW, height, depth), frameMat);
+  left.position.set(-width * 0.5 - frameW * 0.5, 0, 0);
+  const right = new THREE.Mesh(new THREE.BoxGeometry(frameW, height, depth), frameMat);
+  right.position.set(width * 0.5 + frameW * 0.5, 0, 0);
+  g.add(top, bot, left, right);
+
+  // Machined brushed-titanium outer bevel rim
+  const trimD = depth * 0.4;
+  const trimZ = depth * 0.34;
+  const tTop = new THREE.Mesh(new THREE.BoxGeometry(width + frameW * 1.4, frameW * 0.42, trimD), trimMat);
+  tTop.position.set(0, height * 0.5 + frameW * 0.28, trimZ);
+  const tBot = new THREE.Mesh(new THREE.BoxGeometry(width + frameW * 1.4, frameW * 0.42, trimD), trimMat);
+  tBot.position.set(0, -height * 0.5 - frameW * 0.28, trimZ);
+  const tLeft = new THREE.Mesh(new THREE.BoxGeometry(frameW * 0.42, height + frameW * 0.4, trimD), trimMat);
+  tLeft.position.set(-width * 0.5 - frameW * 0.28, 0, trimZ);
+  const tRight = new THREE.Mesh(new THREE.BoxGeometry(frameW * 0.42, height + frameW * 0.4, trimD), trimMat);
+  tRight.position.set(width * 0.5 + frameW * 0.28, 0, trimZ);
+  g.add(tTop, tBot, tLeft, tRight);
+
+  // Recessed armored optical glass pane
+  const pane = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth * 0.42), glassMat);
+  pane.position.z = -depth * 0.08;
+  g.add(pane);
+
+  // Structural vertical & horizontal mullions (matching interior window mullions & cross-ribs)
+  const mullW = Math.max(0.055, frameW * 0.62);
+  for (let i = 1; i <= mullionsX; i++) {
+    const mx = -width * 0.5 + (width * i) / (mullionsX + 1);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(mullW, height + frameW * 0.3, depth * 0.92), frameMat);
+    bar.position.set(mx, 0, depth * 0.08);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(mullW * 0.48, height, trimD * 0.9), trimMat);
+    cap.position.set(mx, 0, trimZ);
+    g.add(bar, cap);
+  }
+  for (let j = 1; j <= mullionsY; j++) {
+    const my = -height * 0.5 + (height * j) / (mullionsY + 1);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(width + frameW * 0.3, mullW, depth * 0.92), frameMat);
+    bar.position.set(0, my, depth * 0.08);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(width, mullW * 0.48, trimD * 0.9), trimMat);
+    cap.position.set(0, my, trimZ);
+    g.add(bar, cap);
+  }
+  return g;
+}
+
 function buildCustomShip(config, textures) {
   const root = new THREE.Group();
-  const shipScaleKm = 1e-3;
+  // Hulls are modelled in "units"; scaling them up makes room for a walkable interior.
+  const hullScale = { vanguard: 2.45, meridian: 2.25, atlas: 2.05 }[config.hull] ?? 2.3;
+  const shipScaleKm = 1e-3 * hullScale;
   root.scale.setScalar(shipScaleKm);
   const finish = FINISH_PALETTES[config.finish];
   const specs = computeShipSpecs(config);
@@ -111,16 +219,24 @@ function buildCustomShip(config, textures) {
     clearcoat: 0.3,
     envMapIntensity: 1.05
   });
+  const windowGlowTex = getWindowGlowTexture();
   const cockpitGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 726306,
-    metalness: 0.22,
-    roughness: 0.05,
+    color: 0x0c1926,
+    metalness: 0.25,
+    roughness: 0.04,
     clearcoat: 1,
     clearcoatRoughness: 0.04,
     reflectivity: 1,
-    emissive: new THREE.Color(596524),
-    emissiveIntensity: 0.28,
-    envMapIntensity: 1.45
+    emissive: new THREE.Color(0x5ac4ec),
+    emissiveMap: windowGlowTex,
+    emissiveIntensity: 0.48,
+    envMapIntensity: 1.75
+  });
+  const windowFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x202730,
+    metalness: 0.62,
+    roughness: 0.42,
+    envMapIntensity: 0.9
   });
   const solarMat = new THREE.MeshPhysicalMaterial({
     color: 16777215,
@@ -141,6 +257,21 @@ function buildCustomShip(config, textures) {
     emissiveIntensity: 0.32,
     envMapIntensity: 0.65
   });
+
+  // Helper to place a framed exterior observation window on any hull surface.
+  const placeWindow = (opts, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const bay = createWindowBay({
+      frameMat: windowFrameMat,
+      trimMat: titaniumMat,
+      glassMat: cockpitGlassMat,
+      ...opts
+    });
+    bay.position.set(x, y, z);
+    bay.rotation.set(rx, ry, rz, "YXZ");
+    root.add(bay);
+    return bay;
+  };
+
   if (config.hull === "vanguard") {
     const bodyShape = new THREE.Shape();
     bodyShape.moveTo(-2.1, -1);
@@ -161,12 +292,14 @@ function buildCustomShip(config, textures) {
     fuselage.castShadow = true;
     fuselage.receiveShadow = true;
     root.add(fuselage);
+
+    // Sculpted lifting-body nose cone with stepped panoramic bridge visor prow
     const nosePts = [
       new THREE.Vector2(0.01, 5.2),
-      new THREE.Vector2(0.42, 4.6),
-      new THREE.Vector2(1.08, 3),
-      new THREE.Vector2(1.58, 1.2),
-      new THREE.Vector2(1.85, 0)
+      new THREE.Vector2(0.45, 4.55),
+      new THREE.Vector2(1.12, 2.95),
+      new THREE.Vector2(1.62, 1.15),
+      new THREE.Vector2(1.88, 0)
     ];
     const noseGeo = new THREE.LatheGeometry(nosePts.reverse(), 24);
     noseGeo.rotateX(-Math.PI / 2);
@@ -175,37 +308,126 @@ function buildCustomShip(config, textures) {
     nose.position.set(0, 0.02, -5.65);
     nose.castShadow = true;
     root.add(nose);
-    const shieldGeo = new THREE.BoxGeometry(4.2, 0.28, 12.2);
-    const shield = new THREE.Mesh(shieldGeo, heatshieldMat);
-    shield.position.set(0, -1.25, -0.4);
-    root.add(shield);
-    const spine = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 7.6), secondaryMat);
-    spine.position.set(0, 1.52, 0.8);
+
+    // Sleek sculpted panoramic bridge visor fairing blending fuselage roof smoothly into the nose
+    const visorShape = new THREE.Shape();
+    visorShape.moveTo(-1.52, 0);
+    visorShape.lineTo(1.52, 0);
+    visorShape.lineTo(1.18, 1.45);
+    visorShape.lineTo(-1.18, 1.45);
+    visorShape.closePath();
+    const visorRoofGeo = new THREE.ExtrudeGeometry(visorShape, {
+      depth: 0.16,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 2
+    });
+    visorRoofGeo.rotateX(-Math.PI / 2);
+    scalePanelUVs(visorRoofGeo);
+    const visorRoof = new THREE.Mesh(visorRoofGeo, primaryMat);
+    visorRoof.position.set(0, 1.3, -4.6);
+    visorRoof.rotation.x = 0.12;
+    root.add(visorRoof);
+
+    // Main forward panoramic 3-pane bridge windshield (2 slim mullions matching interior)
+    placeWindow(
+      { width: 2.34, height: 0.96, depth: 0.16, frameW: 0.1, mullionsX: 2 },
+      0, 1.04, -6.42,
+      -0.54, Math.PI, 0
+    );
+    // Sweeping port & starboard diagonal cheek windows wrapping cleanly around the forward shoulders
+    for (const side of [-1, 1]) {
+      placeWindow(
+        { width: 1.86, height: 0.92, depth: 0.14, frameW: 0.1, mullionsX: 1 },
+        side * 1.76, 0.88, -5.52,
+        -0.36, side * (Math.PI * 0.5 + 0.36), 0
+      );
+    }
+    const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 2.3), accentMat);
+    noseStripe.position.set(0, 0.52, -7.85);
+    noseStripe.rotation.x = 0.26;
+    root.add(noseStripe);
+
+    // Large panoramic dorsal skylight flush-recessed behind the bridge (matches interior 4.3m x 4.55m skylight!)
+    placeWindow(
+      { width: 2.36, height: 2.86, depth: 0.14, frameW: 0.13, mullionsX: 1, mullionsY: 1 },
+      0, 1.44, -2.2,
+      -Math.PI / 2, 0, 0
+    );
+
+    // Huge port & starboard forward observation gallery windows + aft observation windows conforming flush to hull slope
+    const flankTilt = 0.285;
+    for (const side of [-1, 1]) {
+      // Forward panoramic side gallery (flush along sloped flank, clear of wing roots!)
+      placeWindow(
+        { width: 3.16, height: 1.06, depth: 0.14, frameW: 0.11, mullionsX: 1 },
+        side * 2.02, 0.54, -2.05,
+        -flankTilt, side * Math.PI * 0.5, 0
+      );
+      // Aft cabin side observation window (matches interior aft hydroponics/observation bay!)
+      placeWindow(
+        { width: 1.78, height: 0.94, depth: 0.14, frameW: 0.1, mullionsX: 1 },
+        side * 2.02, 0.58, 2.35,
+        -flankTilt, side * Math.PI * 0.5, 0
+      );
+    }
+
+    // Split thermal heatshield belly with recessed central keel + LARGE PORT & STARBOARD FLOOR WINDOWS!
+    // Matches the 4 walkable armored floor observation windows inside the cabin.
+    const bellyY = -1.34;
+    const addShield = (w, d, x, z) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.24, d), heatshieldMat);
+      mesh.position.set(x, bellyY, z);
+      root.add(mesh);
+    };
+    addShield(1.16, 12.1, 0, -0.35);       // Central armored thermal spine keel
+    addShield(4.1, 2.75, 0, -5.08);        // Forward nose thermal apron
+    addShield(4.1, 1.85, 0, 0.52);         // Mid-ship structural thermal rib
+    addShield(4.1, 2.25, 0, 4.48);         // Aft engine-bay thermal apron
+    for (const side of [-1, 1]) {
+      addShield(0.32, 8.6, side * 1.98, 0.15); // Outer side thermal chine rails
+      // Large forward-mid ventral floor observation window (2 transverse titanium ribs matching interior!)
+      placeWindow(
+        { width: 1.12, height: 3.12, depth: 0.16, frameW: 0.1, mullionsY: 2 },
+        side * 1.22, bellyY - 0.04, -2.06,
+        Math.PI / 2, 0, 0
+      );
+      // Aft-side ventral floor observation window (1 transverse titanium rib matching interior!)
+      placeWindow(
+        { width: 1.02, height: 1.78, depth: 0.16, frameW: 0.09, mullionsY: 1 },
+        side * 1.18, bellyY - 0.04, 2.38,
+        Math.PI / 2, 0, 0
+      );
+    }
+
+    // Dorsal equipment spine & docking hatch positioned cleanly AFT of the panoramic skylight
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.44, 4.8), secondaryMat);
+    spine.position.set(0, 1.54, 2.65);
     root.add(spine);
-    const dockingRing = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.095, 8, 32), titaniumMat);
+    const dockingRing = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.09, 8, 32), titaniumMat);
     dockingRing.rotation.x = Math.PI / 2;
-    dockingRing.position.set(0, 1.82, 0.4);
+    dockingRing.position.set(0, 1.82, 1.85);
     root.add(dockingRing);
-    const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.59, 0.78, 0.32, 24), secondaryMat);
-    hatch.position.set(0, 1.68, 0.4);
+    const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.57, 0.76, 0.3, 24), secondaryMat);
+    hatch.position.set(0, 1.68, 1.85);
     root.add(hatch);
+
+    // Aft bulkhead & dorsal hardware fittings (kept cleanly aft of skylight)
     fitting(graphite, 0, 0, 5.81, 3.32, 2.14, 0.12);
-    fitting(steel, 0, 1.79, 3.64, 1.08, 0.095, 1.96);
+    fitting(steel, 0, 1.79, 4.05, 1.08, 0.095, 1.75);
     const socketGeo = new THREE.TorusGeometry(0.23, 0.052, 6, 16);
     for (const side of [-1, 1]) {
       fitting(steel, side * 1.81, 0, 5.86, 0.14, 2.68, 0.16, side * 0.29);
       fitting(aluminum, side * 1.52, 1.15, 5.86, 0.38, 0.12, 0.18);
-      fitting(graphite, side * 1.05, 1.47, 0.64, 0.76, 0.12, 8.1);
+      fitting(graphite, side * 1.05, 1.47, 2.55, 0.76, 0.12, 4.6);
       fitting(steel, side * 1.47, 1.52, 0.65, 0.08, 0.15, 8.25);
-      for (let i = 0; i < 4; i++) {
-        fitting(i === 2 ? graphite : steel, side * 1.03, 1.55, i * 1.96 - 2.26, 0.72, 0.08, 1.86);
-        fitting(aluminum, side * 0.64, 1.64, i * 1.96 - 2.26, 0.07, 0.11, 1.82);
+      for (let i = 0; i < 3; i++) {
+        fitting(i === 1 ? graphite : steel, side * 1.03, 1.55, i * 1.62 + 0.85, 0.72, 0.08, 1.48);
+        fitting(aluminum, side * 0.64, 1.64, i * 1.62 + 0.85, 0.07, 0.11, 1.44);
       }
-      for (let i = 0; i < 7; i++) {
-        fitting(steel, side * 1.03, 1.61, 1.0 + 0.22 * i, 0.65, 0.08, 0.08);
-      }
-      for (const z of [2.72, 4.54]) {
-        fitting(graphite, side * 0.45, 1.85, z, 0.10, 0.06, 0.15);
+      for (const z of [3.2, 4.65]) {
+        fitting(graphite, side * 0.45, 1.85, z, 0.1, 0.06, 0.15);
         fitting(aluminum, side * 0.45, 1.89, z, 0.055, 0.035, 0.065);
       }
       fitting(steel, side * 0.85, 1.07, 5.93, 1.54, 0.065, 0.18);
@@ -215,8 +437,8 @@ function buildCustomShip(config, textures) {
       socket.position.set(side * 1.06, 0.64, 5.99);
       root.add(socket);
       fitting(0x101217, side * 1.06, 0.64, 5.93, 0.42, 0.42, 0.105);
-      fitting(aluminum, side * 0.36, 1.88, 0.4, 0.065, 0.085, 0.76);
-      fitting(steel, 0, 1.88, 0.4 + side * 0.35, 0.72, 0.085, 0.07);
+      fitting(aluminum, side * 0.36, 1.88, 1.85, 0.065, 0.085, 0.74);
+      fitting(steel, 0, 1.88, 1.85 + side * 0.34, 0.7, 0.085, 0.07);
     }
   } else if (config.hull === "meridian") {
     const habGeo = new THREE.CylinderGeometry(1.85, 2.05, 8.8, 24);
@@ -240,10 +462,61 @@ function buildCustomShip(config, textures) {
       tank.position.set(side * 2.55, -0.2, 1.2);
       root.add(tank);
     }
-    const shield = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.25, 10.6), heatshieldMat);
-    shield.position.set(0, -1.92, -1);
-    root.add(shield);
+
+    // Meridian matching panoramic bridge, dorsal skylight, upper-flank galleries, and ventral floor windows
+    placeWindow(
+      { width: 2.15, height: 0.92, depth: 0.16, frameW: 0.1, mullionsX: 2 },
+      0, 1.15, -6.78,
+      -0.42, Math.PI, 0
+    );
+    for (const side of [-1, 1]) {
+      placeWindow(
+        { width: 1.72, height: 0.88, depth: 0.14, frameW: 0.09, mullionsX: 1 },
+        side * 1.38, 1.0, -5.82,
+        -0.24, side * (Math.PI * 0.5 + 0.4), 0
+      );
+      // Large upper-flank observation windows cleanly above saddle tanks
+      placeWindow(
+        { width: 3.1, height: 1.0, depth: 0.14, frameW: 0.1, mullionsX: 1 },
+        side * 1.72, 0.82, -2.9,
+        -0.42, side * Math.PI * 0.5, 0
+      );
+      placeWindow(
+        { width: 1.65, height: 0.88, depth: 0.14, frameW: 0.09, mullionsX: 1 },
+        side * 1.78, 0.82, 0.85,
+        -0.42, side * Math.PI * 0.5, 0
+      );
+    }
+    placeWindow(
+      { width: 2.15, height: 2.95, depth: 0.14, frameW: 0.12, mullionsX: 1, mullionsY: 1 },
+      0, 1.94, -2.95,
+      -Math.PI / 2, 0, 0
+    );
+
+    // Split ventral heatshield + matching side floor observation windows
+    const addShield = (w, d, x, z) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.24, d), heatshieldMat);
+      m.position.set(x, -1.94, z);
+      root.add(m);
+    };
+    addShield(0.92, 10.6, 0, -1.0);
+    addShield(3.4, 2.0, 0, -5.3);
+    addShield(3.4, 1.4, 0, -0.5);
+    addShield(3.4, 2.1, 0, 3.25);
+    for (const side of [-1, 1]) {
+      placeWindow(
+        { width: 0.98, height: 2.85, depth: 0.16, frameW: 0.09, mullionsY: 2 },
+        side * 1.02, -1.98, -2.85,
+        Math.PI / 2, 0, 0
+      );
+      placeWindow(
+        { width: 0.88, height: 1.65, depth: 0.16, frameW: 0.08, mullionsY: 1 },
+        side * 0.98, -1.98, 1.15,
+        Math.PI / 2, 0, 0
+      );
+    }
   } else {
+    // Atlas Heavy Lander (octagonal hull)
     const coreGeo = new THREE.CylinderGeometry(2.8, 3.25, 9.6, 8);
     coreGeo.rotateX(Math.PI / 2);
     const core = new THREE.Mesh(coreGeo, primaryMat);
@@ -261,26 +534,65 @@ function buildCustomShip(config, textures) {
       stripe.position.set(side * 3.35, 0.45, 0.2);
       root.add(stripe);
     }
-    const heavyShield = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 3.45, 0.35, 8), heatshieldMat);
-    heavyShield.position.set(0, -2.65, 0.2);
-    root.add(heavyShield);
+
+    // Atlas matching panoramic bridge brow, dorsal skylight, upper octagonal side galleries & ventral floor windows
+    placeWindow(
+      { width: 2.65, height: 1.08, depth: 0.18, frameW: 0.12, mullionsX: 2 },
+      0, 1.68, -5.85,
+      -0.38, Math.PI, 0
+    );
+    for (const side of [-1, 1]) {
+      placeWindow(
+        { width: 1.95, height: 1.0, depth: 0.15, frameW: 0.1, mullionsX: 1 },
+        side * 1.72, 1.48, -4.9,
+        -0.2, side * (Math.PI * 0.5 + 0.38), 0
+      );
+      // Large upper-octagonal flank windows cleanly above the heavy sponsons
+      placeWindow(
+        { width: 3.25, height: 1.18, depth: 0.15, frameW: 0.11, mullionsX: 1 },
+        side * 2.1, 1.92, -2.0,
+        -0.72, side * Math.PI * 0.5, 0
+      );
+      placeWindow(
+        { width: 1.8, height: 1.02, depth: 0.15, frameW: 0.1, mullionsX: 1 },
+        side * 2.22, 1.92, 2.0,
+        -0.72, side * Math.PI * 0.5, 0
+      );
+    }
+    // Raised armored dorsal skylight collar clearing the octagonal crown ridge
+    const atlasCollar = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.24, 3.38), secondaryMat);
+    atlasCollar.position.set(0, 2.94, -1.9);
+    root.add(atlasCollar);
+    placeWindow(
+      { width: 2.45, height: 3.1, depth: 0.15, frameW: 0.13, mullionsX: 1, mullionsY: 1 },
+      0, 3.07, -1.9,
+      -Math.PI / 2, 0, 0
+    );
+
+    // Split ventral heatshield + matching heavy-armored port & starboard floor windows
+    const addShield = (w, d, x, z) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, d), heatshieldMat);
+      m.position.set(x, -2.74, z);
+      root.add(m);
+    };
+    addShield(1.3, 8.8, 0, 0.1);
+    addShield(4.8, 1.6, 0, -3.9);
+    addShield(4.8, 1.4, 0, 0.55);
+    addShield(4.8, 1.8, 0, 3.8);
+    for (const side of [-1, 1]) {
+      placeWindow(
+        { width: 1.28, height: 2.85, depth: 0.18, frameW: 0.11, mullionsY: 2 },
+        side * 1.38, -2.82, -1.7,
+        Math.PI / 2, 0, 0
+      );
+      placeWindow(
+        { width: 1.15, height: 1.68, depth: 0.18, frameW: 0.1, mullionsY: 1 },
+        side * 1.32, -2.82, 2.1,
+        Math.PI / 2, 0, 0
+      );
+    }
   }
-  const canopyGroup = new THREE.Group();
-  const canopyZ = config.hull === "vanguard" ? -4.3 : config.hull === "meridian" ? -6.1 : -5.4;
-  const canopyY = config.hull === "atlas" ? 1.55 : 1.02;
-  canopyGroup.position.set(0, canopyY, canopyZ);
-  const canopyGeo = new THREE.SphereGeometry(1.18, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
-  canopyGeo.scale(1.05, 0.62, 1.95);
-  const canopyMesh = new THREE.Mesh(canopyGeo, cockpitGlassMat);
-  canopyGroup.add(canopyMesh);
-  const canopyFrame = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.08, 8, 20, Math.PI), secondaryMat);
-  canopyFrame.scale.set(1.05, 0.65, 1);
-  canopyFrame.position.set(0, 0.02, 0.3);
-  canopyGroup.add(canopyFrame);
-  const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 3.2), accentMat);
-  noseStripe.position.set(0, -0.18, -2.1);
-  canopyGroup.add(noseStripe);
-  root.add(canopyGroup);
+
   const wingSpanOffset = config.hull === "atlas" ? 3.8 : config.hull === "meridian" ? 2.3 : 2.05;
   const panelStart = wingSpanOffset + (config.hull === "meridian" ? 1.28 : 0.55);
   if (config.wings === "delta") {
@@ -343,10 +655,10 @@ function buildCustomShip(config, textures) {
     for (const side of [-1, 1]) {
       const wing = new THREE.Mesh(wingGeo, primaryMat);
       wing.scale.x = side;
-      wing.position.set(side * (wingSpanOffset - 0.25), -0.15, 0.6);
+      wing.position.set(side * (wingSpanOffset - 0.25), -0.24, 0.6);
       root.add(wing);
       const canard = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.14, 0.9), accentMat);
-      canard.position.set(side * (wingSpanOffset + 0.5), 0.1, -4.1);
+      canard.position.set(side * (wingSpanOffset + 0.5), -0.1, -4.1);
       canard.rotation.y = side * -0.35;
       root.add(canard);
     }
@@ -415,7 +727,7 @@ function buildCustomShip(config, textures) {
     nozzleGroup.add(plume);
     root.add(nozzleGroup);
   }
-  const engineLight = new THREE.PointLight(new THREE.Color(specs.plumeColorOuter), 0, 0.036, 0);
+  const engineLight = new THREE.PointLight(new THREE.Color(specs.plumeColorOuter), 0, 0.036 * hullScale, 0);
   engineLight.position.set(0, -0.4, engineAftZ + 6.5);
   root.add(engineLight);
   if (solar) {
@@ -434,7 +746,7 @@ function buildCustomShip(config, textures) {
     }
   } else if (config.utility === "deep_dish") {
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.8, 10), titaniumMat);
-    mast.position.set(0, 2.15, 2.1);
+    mast.position.set(0, 2.15, 2.6);
     root.add(mast);
     const dishPts = [
       new THREE.Vector2(0.01, 0),
@@ -444,7 +756,7 @@ function buildCustomShip(config, textures) {
     ];
     const dishGeo = new THREE.LatheGeometry(dishPts, 24);
     const dish = new THREE.Mesh(dishGeo, goldFoilMat);
-    dish.position.set(0, 2.85, 2.1);
+    dish.position.set(0, 2.85, 2.6);
     dish.rotation.x = -0.55;
     root.add(dish);
   } else if (config.utility === "radiators") {
@@ -590,6 +902,7 @@ function buildCustomShip(config, textures) {
     engineLight,
     contactShadow,
     shipScaleKm,
+    hullScale,
     gearFootOffsetKm,
     dispose: () => {
       shadowTex.dispose();

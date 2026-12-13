@@ -156,6 +156,9 @@ export function createFlightHud(callbacks) {
       <button type="button" data-roll="-1" aria-label="Roll right" title="Roll right (E)">E</button>
     </div>
 
+    <div class="walk-dot" aria-hidden="true"></div>
+    <div class="interact-prompt hidden" data-role="interact-prompt" aria-live="polite"></div>
+
     <!-- Unified Collapsible Bottom Flight Dock -->
     <div class="flight-dock-wrap">
       <div class="surface-controls hidden" data-role="surface-controls"></div>
@@ -249,6 +252,7 @@ export function createFlightHud(callbacks) {
 
   const muteBtn = root.querySelector('[data-role="mute-btn"]');
   const surfaceControls = root.querySelector('[data-role="surface-controls"]');
+  const promptEl = root.querySelector('[data-role="interact-prompt"]');
   const dockToggleBtn = root.querySelector('[data-role="dock-toggle"]');
   const flightDockEl = root.querySelector('[data-role="flight-dock"]');
   const throttleSlider = root.querySelector('#hud-throttle');
@@ -377,15 +381,29 @@ export function createFlightHud(callbacks) {
   function updateTelemetry(t) {
     lastTelemetry = t;
     root.dataset.flightPhase = t.flightPhase;
-    root.classList.toggle('on-foot', !!t.eva);
-    const canExit = t.flightPhase === 'landed' && t.dominantBodyCategory !== 'star';
-    surfaceControls.classList.toggle('hidden', !canExit && !t.eva);
-    if (t.eva) {
+    const mode = t.interior?.mode;
+    const walking = mode === 'walk';
+    const atHelm = mode === 'helm';
+    root.classList.toggle('on-foot', !!t.eva || walking);
+    root.classList.toggle('walking', walking);
+    const prompt = walking ? t.interior.prompt : null;
+    promptEl.classList.toggle('hidden', !prompt);
+    if (prompt) {
+      const text = `${prompt.key ? `<kbd>${prompt.key}</kbd>` : ''}${prompt.label}`;
+      if (promptEl.dataset.text !== text) {
+        promptEl.dataset.text = text;
+        promptEl.innerHTML = text;
+      }
+    }
+    surfaceControls.classList.toggle('hidden', !t.eva && !walking && !atHelm);
+    if (walking) {
+      surfaceControls.textContent = 'WASD Move · Mouse Look · F Use station · Walk to the glowing console to take the helm';
+    } else if (atHelm) {
+      surfaceControls.textContent = 'V Change view · Mouse steer · W/S Thrust · Q/E Roll · F Stand up';
+    } else if (t.eva) {
       const look = t.eva.mouseLocked ? 'Mouse look · Esc release' : 'Click or drag to look';
       const board = t.eva.canBoard ? 'F Board' : 'Return to ship';
       surfaceControls.textContent = `WASD Move · Space Jump · ${look} · Wheel Zoom · ${board} (${Math.round(t.eva.distanceM)} m)`;
-    } else if (canExit) {
-      surfaceControls.textContent = 'F Exit ship';
     }
 
     const hyperOpacity = Math.max(0, Math.min(1, t.hyperSpeedFactor));
@@ -410,7 +428,7 @@ export function createFlightHud(callbacks) {
         : t.dominantBodyCategory.replace('_', ' ').toUpperCase();
     domMetaEl.textContent = `${t.systemName} · ${catLabel}`;
 
-    phaseLabelEl.textContent = t.eva ? 'ON FOOT' : PHASE_LABELS[t.flightPhase] || t.flightPhase.toUpperCase();
+    phaseLabelEl.textContent = t.eva ? 'ON FOOT' : walking ? 'ABOARD' : PHASE_LABELS[t.flightPhase] || t.flightPhase.toUpperCase();
     phaseLabelEl.className = 'telemetry-phase ' + (
       t.flightPhase === 'hyperdrive'
         ? 'phase-hyperdrive'
@@ -495,7 +513,7 @@ export function createFlightHud(callbacks) {
       t.cameraMode === 'chase'
         ? 'Chase'
         : t.cameraMode === 'cockpit'
-        ? 'Cockpit'
+        ? 'Interior'
         : 'Orbit Cam';
 
     warpBtns.forEach((btn) => {

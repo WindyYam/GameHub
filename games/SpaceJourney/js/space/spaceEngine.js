@@ -35,6 +35,7 @@ import {
 } from "./proceduralTextures.js";
 import { createDeepSpaceBackdrop } from "./deepSpaceBackdrop.js";
 import { buildAstronautModel } from "./astronaut.js";
+import { BIOME_COLORS, ShipInterior } from "./shipInterior.js";
 import { createEva, jumpEva, lookEva, stepEva } from "./evaMotion.js";
 // Maximum distance from the ship (km) at which the astronaut can climb back in
 const EVA_BOARD_RANGE_KM = 0.03;
@@ -128,6 +129,7 @@ const _qSpinNext = new THREE.Quaternion();
 const _qSpinDelta = new THREE.Quaternion();
 const _qSpinIdentity = new THREE.Quaternion();
 const _mA = new THREE.Matrix4();
+const _qInvShip = new THREE.Quaternion();
 function computeBodySpinDeltaQuat(body, fromTimeS, toTimeS, weight = 1) {
   const q0 = getBodyRotationQuat(body, fromTimeS);
   const q1 = getBodyRotationQuat(body, toTimeS);
@@ -219,6 +221,13 @@ class SpaceFlightEngine {
   landedBodyId = null;
   eva = null;
   evaModel = null;
+  // "walk": roaming the cabin on foot, "helm": at the command console flying the ship
+  interiorMode = "walk";
+  holoClock = 1;
+  _holoKey = 0;
+  _holoSys = null;
+  _intEye = new THREE.Vector3();
+  _intQuat = new THREE.Quaternion();
   landedLocalDir = [0, 1, 0];
   gearDeployed = false;
   sasMode = "off";
@@ -271,7 +280,8 @@ class SpaceFlightEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: "high-performance",
-      logarithmicDepthBuffer: true
+      logarithmicDepthBuffer: true,
+      stencil: true
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -367,6 +377,9 @@ class SpaceFlightEngine {
     this.hyperdriveVisual = new HyperdriveVisual();
     this.scene.add(this.hyperdriveVisual.group);
     this.buildShipVisuals();
+    this.orbitDist = 0.036 * this.camScale;
+    this.interior = new ShipInterior(this.renderer, { shadows: !this.isSoftwareGl });
+    this.interior.placeAtStart();
     this.currentStarNode = getHomeStarNode();
     this.system = generateSolarSystem(initialSeed === this.currentStarNode.seed ? this.currentStarNode : initialSeed);
     const homeId = this.system.planets[1]?.id || this.system.planets[0].id;
@@ -462,8 +475,19 @@ class SpaceFlightEngine {
     const spires = planets.find(pv => pv.treeCanopyInstanced && !pv.treeTrunkInstanced);
     const surface = vegetation ?? spires ?? planets.find(pv => pv.planet.landable);
     const near = surface?.ensureNearPatch();
+    const prevCastShadow = this.sunLight.castShadow;
+    const prevShipVisible = this.builtShip.root.visible;
+    const prevContactShadowVisible = this.builtShip.contactShadow.visible;
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.builtShip.root.visible = true;
+    this.builtShip.contactShadow.visible = true;
     if (!this.isSoftwareGl) this.renderer.compile(this.scene, this.camera);
-    if (!surface) return;
+    if (!surface) {
+      this.sunLight.castShadow = prevCastShadow;
+      this.builtShip.root.visible = prevShipVisible;
+      this.builtShip.contactShadow.visible = prevContactShadowVisible;
+      return;
+    }
 
     // compile() skips the shadow pass and texture uploads. Draw one instance of
     // each surface variant to the normal framebuffer before the first flight frame.
@@ -487,6 +511,9 @@ class SpaceFlightEngine {
         mesh.visible = false;
         mesh.count = mesh.instanceMatrix.count;
       }
+      this.sunLight.castShadow = prevCastShadow;
+      this.builtShip.root.visible = prevShipVisible;
+      this.builtShip.contactShadow.visible = prevContactShadowVisible;
     }
   }
   regenerateSystem(seed) {
@@ -588,7 +615,7 @@ class SpaceFlightEngine {
     this.targetQuat.copy(this.shipQuat);
     _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
     _vUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
-    this.currentCamPos.copy(_vForward).multiplyScalar(-0.029).addScaledVector(_vUp, 95e-4);
+    this.currentCamPos.copy(_vForward).multiplyScalar(-0.029 * this.camScale).addScaledVector(_vUp, 95e-4 * this.camScale);
     this.currentCamUp.copy(_vUp);
     this.lastTrajectoryMs = 0;
     this.flushTelemetryNow();
@@ -661,14 +688,21 @@ class SpaceFlightEngine {
     this.targetQuat.copy(this.shipQuat);
     _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
     _vUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
-    this.currentCamPos.copy(_vForward).multiplyScalar(-0.029).addScaledVector(_vUp, 0.0115);
+    this.currentCamPos.copy(_vForward).multiplyScalar(-0.029 * this.camScale).addScaledVector(_vUp, 0.0115 * this.camScale);
     this.currentCamUp.copy(_vUp);
     this.lastTrajectoryMs = 0;
     this.flushTelemetryNow();
   }
   buildShipVisuals() {
     this.builtShip = buildCustomShip(this.shipConfig, this.textures);
+    this.hullScale = this.builtShip.hullScale;
+    // Third-person cameras sit a little closer than true scale so the bigger hull reads as bigger
+    this.camScale = this.hullScale * 0.82;
+    this.hullClearKm = 18e-4 * this.hullScale;
     this.scene.add(this.builtShip.root);
+    // Keep engineLight directly in the scene so hiding builtShip.root in interior view never changes active light counts.
+    this.engineLightOffset = this.builtShip.engineLight.position.clone();
+    this.scene.add(this.builtShip.engineLight);
     this.hyperTrails = this.builtShip.nozzleOffsets.map((_, i) => new HyperTrail(i));
     for (const trail of this.hyperTrails) this.scene.add(trail.group);
   }
@@ -677,6 +711,7 @@ class SpaceFlightEngine {
     this.shipConfig = { ...config };
     this.shipSpecs = computeShipSpecs(this.shipConfig);
     this.fuelTons = this.shipSpecs.fuelCapacityTons * Math.max(0.25, fuelPct);
+    this.scene.remove(this.builtShip.engineLight);
     this.scene.remove(this.builtShip.root);
     this.builtShip.dispose();
     for (const trail of this.hyperTrails) {
@@ -686,6 +721,7 @@ class SpaceFlightEngine {
     this.buildShipVisuals();
   }
   setGameState(state) {
+    if (state === "playing" && this.gameState === "title" && !this.eva && this.interiorMode === "walk") this.interior.placeAtStart();
     this.gameState = state;
     if (state !== "playing") {
       this.keys.clear();
@@ -702,13 +738,13 @@ class SpaceFlightEngine {
     if (view === "hangar") {
       this.orbitYaw = 0.62;
       this.orbitPitch = 0.34;
-      this.orbitDist = 0.036;
+      this.orbitDist = 0.036 * this.camScale;
       _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
       _vUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
       _vRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
       const r = this.orbitDist;
       const lx = Math.cos(this.orbitPitch) * Math.sin(this.orbitYaw) * r;
-      const ly = Math.sin(this.orbitPitch) * r + 3e-3;
+      const ly = Math.sin(this.orbitPitch) * r + 3e-3 * this.camScale;
       const lz = Math.cos(this.orbitPitch) * Math.cos(this.orbitYaw) * r;
       this.currentCamPos.copy(_vRight).multiplyScalar(lx).addScaledVector(_vUp, ly).addScaledVector(_vForward, -lz);
       this.currentCamUp.copy(_vUp);
@@ -913,7 +949,7 @@ class SpaceFlightEngine {
     this.currentTurnRate = 0;
     _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
     _vUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
-    this.currentCamPos.copy(_vForward).multiplyScalar(-0.028).addScaledVector(_vUp, 68e-4);
+    this.currentCamPos.copy(_vForward).multiplyScalar(-0.028 * this.camScale).addScaledVector(_vUp, 68e-4 * this.camScale);
     this.currentCamUp.copy(_vUp);
     this.angularVel.set(0, 0, 0);
     this.isLanded = false;
@@ -971,9 +1007,13 @@ class SpaceFlightEngine {
     if (e.repeat) return;
     this.keys.add(code);
     if (code === "KeyF") {
-      this.toggleEva();
+      if (this.eva) this.toggleEva();
+      else if (this.interiorMode === "helm") this.leaveHelm();
+      else this.interactInterior();
     } else if (this.eva) {
       if (code === "Space") jumpEva(this.eva, this.eva.frame.body.surfaceGravity);
+    } else if (this.interiorMode === "walk") {
+      // On foot inside the ship: movement keys are read by the cabin walker, flight keys are inert.
     } else {
       if (code === "Space" || code === "KeyB") this.toggleHyperSpeed();
       else if (code === "KeyX") this.setThrottle(0);
@@ -1002,11 +1042,53 @@ class SpaceFlightEngine {
   get controllingEva() {
     return this.eva && this.gameState === "playing" && this.overlayView === "none";
   }
+  get walkingInside() {
+    return !this.eva && this.interiorMode === "walk" && this.gameState === "playing" && this.overlayView === "none";
+  }
+  get controllingOnFoot() {
+    return this.controllingEva || this.walkingInside;
+  }
+  // The cabin (and its windows onto space) is drawn instead of the exterior hull
+  get interiorActive() {
+    return this.gameState !== "title" && this.overlayView !== "hangar" && !this.eva && (this.interiorMode === "walk" || this.cameraMode === "cockpit");
+  }
+  onFootLook(dx, dy) {
+    if (this.eva) lookEva(this.eva, dx, dy);
+    else this.interior.look(dx, dy);
+  }
+  interactInterior() {
+    if (!this.walkingInside) return;
+    const it = this.interior.getInteraction(this.interiorContext());
+    if (!it) return;
+    this.audio.playChime(560);
+    if (it.id === "helm") this.enterHelm();
+    else if (it.id === "map" || it.id === "hangar") this.callbacks.onRequestOverlay?.(it.id);
+    else if (it.id === "airlock" && this.isLanded) this.toggleEva();
+  }
+  interiorContext() {
+    return { landed: this.isLanded && !!this.landedBodyId && this.landedBodyId !== STAR_BODY_ID, active: this.interiorActive };
+  }
+  enterHelm() {
+    this.interiorMode = "helm";
+    this.interior.enterHelm();
+    this.cameraMode = "cockpit";
+    this.releaseEvaMouse();
+    this.keys.clear();
+    this.flushTelemetryNow();
+  }
+  leaveHelm() {
+    this.interiorMode = "walk";
+    this.interior.leaveHelm();
+    this.keys.clear();
+    this.lockEvaMouse();
+    this.audio.playChime(440);
+    this.flushTelemetryNow();
+  }
   lockEvaMouse() {
     const canvas = this.renderer.domElement;
     if (!canvas.requestPointerLock || document.pointerLockElement === canvas) return;
     canvas.requestPointerLock()?.then(() => {
-      if (!this.controllingEva) this.releaseEvaMouse();
+      if (!this.controllingOnFoot) this.releaseEvaMouse();
       else {
         this.isDragging = false;
         this.activePointerId = null;
@@ -1019,14 +1101,14 @@ class SpaceFlightEngine {
     this.activePointerId = null;
   }
   onLockedMouseMove = (e) => {
-    if (this.controllingEva && document.pointerLockElement === this.renderer.domElement) {
-      lookEva(this.eva, e.movementX * 0.003, e.movementY * 0.003);
+    if (this.controllingOnFoot && document.pointerLockElement === this.renderer.domElement) {
+      this.onFootLook(e.movementX * 0.003, e.movementY * 0.003);
     }
   };
   onPointerDown = (e) => {
     if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
     this.audio.unlock();
-    const lockMouse = this.controllingEva && e.pointerType === "mouse";
+    const lockMouse = this.controllingOnFoot && e.pointerType === "mouse";
     if (lockMouse && document.pointerLockElement === this.renderer.domElement) return;
     this.isDragging = true;
     this.activePointerId = e.pointerId;
@@ -1041,12 +1123,12 @@ class SpaceFlightEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    if (this.controllingEva) {
-      if (document.pointerLockElement !== this.renderer.domElement) lookEva(this.eva, dx * 0.005, dy * 0.005);
+    if (this.controllingOnFoot) {
+      if (document.pointerLockElement !== this.renderer.domElement) this.onFootLook(dx * 0.005, dy * 0.005);
     } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
       this.orbitYaw -= dx * 7e-3;
       this.orbitPitch = Math.max(-1.25, Math.min(1.25, this.orbitPitch + dy * 6e-3));
-    } else if (this.gameState === "playing" && this.overlayView === "none" && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping && (dx !== 0 || dy !== 0)) {
+    } else if (this.gameState === "playing" && this.overlayView === "none" && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping && this.interiorMode === "helm" && (dx !== 0 || dy !== 0)) {
       const sensitivity = e.pointerType === "touch" ? 5e-3 : 3e-3;
       _qA.setFromAxisAngle(_vAxisY, -dx * sensitivity);
       _qB.setFromAxisAngle(_vAxisX, -dy * sensitivity);
@@ -1072,8 +1154,10 @@ class SpaceFlightEngine {
   onWheel = (e) => {
     if (this.controllingEva) {
       this.eva.distance = THREE.MathUtils.clamp(this.eva.distance + Math.sign(e.deltaY) * 0.35, 2.7, 8);
+    } else if (this.walkingInside) {
+      // nothing to zoom while walking the cabin
     } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
-      this.orbitDist = Math.max(0.016, Math.min(0.11, this.orbitDist * (1 + Math.sign(e.deltaY) * 0.1)));
+      this.orbitDist = Math.max(0.016 * this.camScale, Math.min(0.11 * this.camScale, this.orbitDist * (1 + Math.sign(e.deltaY) * 0.1)));
     } else if (this.gameState === "playing" && this.overlayView === "none" && !this.hyperSpeedActive && !this.hyperStopping) {
       this.setThrottle(this.throttle + (e.deltaY < 0 ? 0.05 : -0.05));
     }
@@ -1143,14 +1227,22 @@ class SpaceFlightEngine {
     let rollIn = 0;
     let moveFwd = 0;
     let moveRight = 0;
+    let walkFwd = 0;
+    let walkRight = 0;
     if (isPlayingSim) {
-      if (!this.eva) {
+      if (!this.eva && this.interiorMode === "helm") {
         if (this.keys.has("KeyQ")) rollIn += 1;
         if (this.keys.has("KeyE")) rollIn -= 1;
         rollIn = Math.max(-1, Math.min(1, rollIn + this.rollInput));
       }
       moveFwd = (this.keys.has("KeyW") ? 1 : 0) - (this.keys.has("KeyS") ? 1 : 0);
       moveRight = (this.keys.has("KeyD") ? 1 : 0) - (this.keys.has("KeyA") ? 1 : 0);
+      if (!this.eva && this.interiorMode === "walk") {
+        walkFwd = moveFwd;
+        walkRight = moveRight;
+        moveFwd = 0;
+        moveRight = 0;
+      }
       if ((moveFwd !== 0 || moveRight !== 0 || rollIn !== 0) && this.autopilotMode !== "none" && !this.hyperSpeedActive && !this.hyperStopping) {
         this.autopilotMode = "none";
       }
@@ -1166,7 +1258,7 @@ class SpaceFlightEngine {
         this.isLanded = false;
         this.landedBodyId = null;
         this.autopilotMode = "none";
-        this.shipPos = vecAdd(this.shipPos, vecScale(takeoffWorldDir, 3e-3));
+        this.shipPos = vecAdd(this.shipPos, vecScale(takeoffWorldDir, 3e-3 * this.hullScale));
       }
       if (!this.isLanded) {
         if (this.autopilotMode === "descent") {
@@ -1290,7 +1382,7 @@ class SpaceFlightEngine {
       const landedBody = this.findBody(this.landedBodyId) || dom.body;
       const bState = this.stateOfBody(landedBody, this.simTimeS);
       const { surfaceRadiusKm: sRad } = computeSurfaceNormalAndSlope(landedBody, this.landedLocalDir);
-      const padHeight = this.gearDeployed ? this.builtShip.gearFootOffsetKm : 18e-4;
+      const padHeight = this.gearDeployed ? this.builtShip.gearFootOffsetKm : this.hullClearKm;
       const worldDir = rotateBodyLocalToWorld(landedBody, this.simTimeS, this.landedLocalDir);
       this.shipPos = vecAdd(bState.position, vecScale(worldDir, sRad + padHeight));
       const spinDelta = computeBodySpinDeltaQuat(landedBody, prevSimTimeS, this.simTimeS, 1);
@@ -1393,7 +1485,7 @@ class SpaceFlightEngine {
             postBodyLocalDir
           );
           const postSurfNormal = rotateBodyLocalToWorld(dom.body, tSub1, postLocalSurfNormal);
-          const clearanceKm = this.gearDeployed ? this.builtShip.gearFootOffsetKm : 18e-4;
+          const clearanceKm = this.gearDeployed ? this.builtShip.gearFootOffsetKm : this.hullClearKm;
           if (postDist <= postSurfR + clearanceKm) {
             const radialVel = vecDot(this.relVel, postDir);
             const pushingUp = hasMovementCommand && vecDot(targetRelVel, postDir) > 0.01;
@@ -1433,7 +1525,7 @@ class SpaceFlightEngine {
     // Sun surface: touch down on the photosphere the same way planets are landed on
     if (!this.isLanded && !this.hyperSpeedActive && !this.hyperStopping) {
       const starR = this.system.star.radius;
-      const starClearKm = this.gearDeployed ? this.builtShip.gearFootOffsetKm : 18e-4;
+      const starClearKm = this.gearDeployed ? this.builtShip.gearFootOffsetKm : this.hullClearKm;
       const starDistKm = vecLen(this.shipPos);
       if (starDistKm > 0 && starDistKm <= starR + starClearKm) {
         const starUp = vecNorm(this.shipPos);
@@ -1515,7 +1607,7 @@ class SpaceFlightEngine {
     }
     const jumpBurst = this.hyperdriveVisual.getJumpBurst();
     const warpGlow = Math.max(this.hyperSpeedFactor, jumpBurst * 0.85);
-    this.builtShip.engineLight.intensity = activeThrottle * (0.42 + warpGlow * 1.45) + jumpBurst * 0.85 + this.afterburnAmount * 1.6;
+    this.builtShip.engineLight.intensity = this.interiorActive ? 0 : activeThrottle * (0.42 + warpGlow * 1.45) + jumpBurst * 0.85 + this.afterburnAmount * 1.6;
     if (warpGlow > 0.06) {
       this.builtShip.engineLight.color.setHex(3990783);
     } else {
@@ -1540,13 +1632,16 @@ class SpaceFlightEngine {
     if (terrainAltM < 110 && postDom.body.landable) {
       const shadowAlpha = Math.max(0, 1 - terrainAltM / 110) * 0.68;
       this.builtShip.contactShadow.material.opacity = shadowAlpha;
-      this.builtShip.contactShadow.position.y = -Math.max(3.6, terrainAltM + 1.2);
+      this.builtShip.contactShadow.position.y = -Math.max(3.6, (terrainAltM + 1.2) / this.hullScale);
       this.builtShip.contactShadow.visible = true;
     } else {
       this.builtShip.contactShadow.visible = false;
     }
     this.builtShip.root.position.set(0, 0, 0);
     this.builtShip.root.quaternion.copy(this.shipQuat);
+    this.builtShip.root.visible = !this.interiorActive;
+    this.builtShip.engineLight.position.copy(this.engineLightOffset).applyQuaternion(this.shipQuat);
+    this.updateInterior(dt, walkFwd, walkRight);
     this.updateCamera(dt, postWorldDir, postTerrainAltKm);
     this.updateHyperTrail();
     this.updateWorldVisuals(postDom, postRelPos, postRelVel, postTerrainAltKm, postAtmPressure, dt);
@@ -1609,7 +1704,7 @@ class SpaceFlightEngine {
     const shipRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.shipQuat);
     const side = shipRight.sub(up.clone().multiplyScalar(shipRight.dot(up))).normalize();
     // Give the chase camera clearance from the deployed landing struts.
-    const offsetDir = new THREE.Vector3(...vecSub(this.shipPos, bodyPos)).addScaledVector(side, 0.0085).normalize();
+    const offsetDir = new THREE.Vector3(...vecSub(this.shipPos, bodyPos)).addScaledVector(side, 0.0085 * this.hullScale).normalize();
     const fwd = new THREE.Vector3().crossVectors(up, side).normalize();
     this.eva = createEva(worldToBodyLocal(body, t, offsetDir.toArray()), worldToBodyLocal(body, t, fwd.toArray()));
     if (!this.evaModel) {
@@ -1626,6 +1721,8 @@ class SpaceFlightEngine {
   exitEva() {
     if (this.eva.frame.distanceKm > EVA_BOARD_RANGE_KM) return;
     this.clearEva();
+    this.interiorMode = "walk";
+    this.interior.placeAtAirlock();
     this.audio.playChime(440);
     this.flushTelemetryNow();
   }
@@ -1683,6 +1780,51 @@ class SpaceFlightEngine {
     this.currentCamPos.copy(camPos);
     this.currentCamUp.copy(f.up);
   }
+  updateInterior(dt, walkFwd, walkRight) {
+    const it = this.interior;
+    it.update(this.gameState === "playing" ? dt : 0, this.walkingInside ? walkFwd : 0, this.walkingInside ? walkRight : 0, this.interiorContext());
+    this.holoClock += dt;
+    if (this.holoClock > 0.25 && this.interiorActive) {
+      this.holoClock = 0;
+      it.updateHolo(this.buildHoloData());
+    }
+  }
+  buildHoloData() {
+    if (this._holoSys !== this.system) {
+      this._holoSys = this.system;
+      this._holoKey++;
+    }
+    const planets = this.system.planets.filter((p) => p.category === "planet" || p.category === "dwarf_planet");
+    const bodies = planets.map((p) => {
+      const pos = getBodyStateAtTime(p, this.system.planets, this.simTimeS).position;
+      return {
+        id: p.id, name: p.name, category: p.category, radius: p.radius, x: pos[0], y: pos[1], z: pos[2],
+        color: BIOME_COLORS[p.biome] ?? 0xcfe3ff, rings: !!p.rings?.enabled
+      };
+    });
+    const dists = bodies.map((b) => Math.hypot(b.x, b.z)).filter((d) => d > 0);
+    const minDist = Math.max(1, Math.min(...dists, Math.hypot(this.shipPos[0], this.shipPos[2]) || Infinity));
+    const maxDist = Math.max(minDist * 1.5, ...dists);
+    return {
+      key: this._holoKey, bodies, minDist, maxDist, targetId: this.targetBodyId,
+      starColor: this.system.star.colorHex, ship: { x: this.shipPos[0], z: this.shipPos[2] }
+    };
+  }
+  updateInteriorCamera(dt) {
+    const it = this.interior;
+    it.getEye(this._intEye);
+    it.getQuat(this._intQuat);
+    this.camera.position.copy(this._intEye).multiplyScalar(1e-3).applyQuaternion(this.shipQuat);
+    this.camera.quaternion.copy(this.shipQuat).multiply(this._intQuat);
+    this.camera.up.set(0, 1, 0).applyQuaternion(this.shipQuat);
+    const targetFov = 72 + this.hyperSpeedFactor * 6;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+    this.currentCamPos.copy(this.camera.position);
+    this.currentCamUp.copy(this.camera.up);
+  }
   findBody(id) {
     if (id === STAR_BODY_ID) return this.starBody;
     return this.system.planets.find((p) => p.id === id) || null;
@@ -1705,21 +1847,21 @@ class SpaceFlightEngine {
     }
     if (this.gameState === "title") {
       this.titleOrbitAngle += dt * 0.065;
-      const sway = Math.sin(this.titleOrbitAngle) * 55e-4;
-      const elev = 0.0155 + Math.cos(this.titleOrbitAngle * 0.7) * 2e-3;
-      _vCamPos.copy(_vForward).multiplyScalar(-0.024).addScaledVector(_vUp, elev).addScaledVector(_vRight, 0.014 + sway);
+      const sway = Math.sin(this.titleOrbitAngle) * 55e-4 * this.camScale;
+      const elev = (0.0155 + Math.cos(this.titleOrbitAngle * 0.7) * 2e-3) * this.camScale;
+      _vCamPos.copy(_vForward).multiplyScalar(-0.024 * this.camScale).addScaledVector(_vUp, elev).addScaledVector(_vRight, 0.014 * this.camScale + sway);
       this.camera.position.copy(_vCamPos);
       this.camera.up.copy(_vUp);
-      _vCamLook.copy(_vRight).multiplyScalar(-45e-4).addScaledVector(_vUp, -45e-4).addScaledVector(_vForward, 6e-3);
+      _vCamLook.copy(_vRight).multiplyScalar(-45e-4 * this.camScale).addScaledVector(_vUp, -45e-4 * this.camScale).addScaledVector(_vForward, 6e-3 * this.camScale);
       this.camera.lookAt(_vCamLook);
       this.hangarFillLight.intensity = 0.45;
       return;
     }
     if (this.overlayView === "hangar") {
       this.orbitYaw += dt * 0.14 * (this.isDragging ? 0 : 1);
-      const r = Math.max(0.026, this.orbitDist);
+      const r = Math.max(0.026 * this.camScale, this.orbitDist);
       const localX = Math.cos(this.orbitPitch) * Math.sin(this.orbitYaw) * r;
-      const localY = Math.sin(this.orbitPitch) * r + 3e-3;
+      const localY = Math.sin(this.orbitPitch) * r + 3e-3 * this.camScale;
       const localZ = Math.cos(this.orbitPitch) * Math.cos(this.orbitYaw) * r;
       _vCamPos.copy(_vRight).multiplyScalar(localX).addScaledVector(_vUp, localY).addScaledVector(_vForward, -localZ);
       this.currentCamPos.lerp(_vCamPos, 1 - Math.exp(-9 * dt));
@@ -1727,18 +1869,15 @@ class SpaceFlightEngine {
       this.camera.position.copy(this.currentCamPos);
       this.camera.up.copy(this.currentCamUp);
       _vA.crossVectors(_vCamPos, this.currentCamUp).normalize();
-      _vCamLook.copy(_vA).multiplyScalar(-52e-4);
+      _vCamLook.copy(_vA).multiplyScalar(-52e-4 * this.camScale);
       this.camera.lookAt(_vCamLook);
       this.hangarFillLight.intensity = 1.25;
       return;
     }
-    if (this.cameraMode === "cockpit") {
-      this.camera.position.copy(_vUp).multiplyScalar(17e-4).addScaledVector(_vForward, 46e-4);
-      this.camera.up.copy(_vUp);
-      _vCamLook.copy(this.camera.position).addScaledVector(_vForward, 1);
-      this.camera.lookAt(_vCamLook);
+    if (this.interiorActive) {
+      this.updateInteriorCamera(dt);
     } else if (this.cameraMode === "orbit") {
-      const r = Math.max(0.022, this.orbitDist);
+      const r = Math.max(0.022 * this.camScale, this.orbitDist);
       const localX = Math.cos(this.orbitPitch) * Math.sin(this.orbitYaw) * r;
       const localY = Math.sin(this.orbitPitch) * r;
       const localZ = Math.cos(this.orbitPitch) * Math.cos(this.orbitYaw) * r;
@@ -1761,8 +1900,8 @@ class SpaceFlightEngine {
       const jumpBurst = this.hyperdriveVisual.getJumpBurst();
       const vp = computeHyperdriveVisualParams(this.hyperSpeedFactor, jumpBurst);
       const lowAltBlend = 1 - Math.min(1, Math.max(0, (terrainAltKm - 0.35) / 4.5));
-      const distBack = 0.029 + this.moveVisualFactor * 5e-3 + this.hyperSpeedFactor * 9e-3 + jumpBurst * 5e-3;
-      const camElev = 0.0115 - lowAltBlend * 46e-4 - this.hyperSpeedFactor * 24e-4;
+      const distBack = (0.029 + this.moveVisualFactor * 5e-3 + this.hyperSpeedFactor * 9e-3 + jumpBurst * 5e-3) * this.camScale;
+      const camElev = (0.0115 - lowAltBlend * 46e-4 - this.hyperSpeedFactor * 24e-4) * this.camScale;
       _vCamPos.copy(_vAimFwd).multiplyScalar(-distBack).addScaledVector(_vA, camElev);
       const damp = 1 - Math.exp(-7.5 * dt);
       this.currentCamPos.lerp(_vCamPos, damp);
@@ -1774,8 +1913,8 @@ class SpaceFlightEngine {
         this.camera.position.y += (Math.random() - 0.5) * totalShake;
       }
       this.camera.up.copy(this.currentCamUp);
-      const lookVert = -3e-3 + lowAltBlend * 42e-4 + this.hyperSpeedFactor * 24e-4;
-      _vCamLook.copy(_vAimFwd).multiplyScalar(0.018).addScaledVector(_vA, lookVert);
+      const lookVert = (-3e-3 + lowAltBlend * 42e-4 + this.hyperSpeedFactor * 24e-4) * this.camScale;
+      _vCamLook.copy(_vAimFwd).multiplyScalar(0.018 * this.camScale).addScaledVector(_vA, lookVert);
       this.camera.lookAt(_vCamLook);
       const targetFov = vp.targetFovDeg + this.moveVisualFactor * 4.5;
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
@@ -1816,6 +1955,7 @@ class SpaceFlightEngine {
     const baseSunIntensity = 2.65 + this.system.star.luminosity * 0.35;
     const atmoSunVis = Math.max(0, Math.min(1, (sunElevAtShip + 0.06) / 0.22));
     const effectiveSun = baseSunIntensity * (1 - insideAtmo * (1 - atmoSunVis * 0.92));
+    this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.intensity = this.overlayView === "hangar" ? 2.4 : effectiveSun;
     this.sunLight.color.set(this.system.star.colorHex);
     if (insideAtmo > 0.02) {
@@ -1823,6 +1963,11 @@ class SpaceFlightEngine {
       this.sunLight.color.r = THREE.MathUtils.lerp(this.sunLight.color.r, 1, sunsetWarmth * 0.65);
       this.sunLight.color.g = THREE.MathUtils.lerp(this.sunLight.color.g, 0.58, sunsetWarmth * 0.65);
       this.sunLight.color.b = THREE.MathUtils.lerp(this.sunLight.color.b, 0.26, sunsetWarmth * 0.72);
+    }
+    if (this.interiorActive) {
+      _qA.copy(this.shipQuat).invert();
+      _vA.copy(_vSunDir).applyQuaternion(_qA);
+      this.interior.setSun(_vA, this.sunLight.color, effectiveSun);
     }
     const atmoOpt = computeAtmosphereOpticalProfile(
       dom.body.atmosphere.enabled,
@@ -2042,7 +2187,11 @@ class SpaceFlightEngine {
       this.hyperSpeedActive || this.hyperStopping
     );
     const dominantBodyCategory = starDominant ? "star" : dom.body.category;
-    this.callbacks.onTelemetry({
+    const snap = {
+      interior: {
+        mode: this.eva ? "eva" : this.interiorMode,
+        prompt: this.walkingInside ? this.interior.getInteraction(this.interiorContext()) : null
+      },
       eva: this.eva && {
         speed: this.eva.speed, height: this.eva.height,
         distanceM: this.eva.frame.distanceKm * 1000,
@@ -2081,7 +2230,17 @@ class SpaceFlightEngine {
       antiGravityEnabled: this.antiGravityEnabled,
       simTimeS: this.simTimeS,
       surfaceSlopeDeg: starDominant ? 0 : slopeDeg
+    };
+    this.interior.setStatus({
+      speedMs: snap.speedMs, altitudeKm: snap.altitudeKm, throttle: snap.throttle, fuelPct: snap.fuelPct,
+      hullTempC: snap.hullTempC, phase: (flightPhase || "").toUpperCase().replace("_", " "), targetName: snap.targetBodyName,
+      targetDistanceKm: snap.targetDistanceKm, systemName: snap.systemName, starClass: snap.starClass,
+      gear: snap.gearDeployed, hyper: snap.hyperSpeedActive, targetId: snap.targetBodyId,
+      bodies: this.system.planets.filter((p) => p.category === "planet" || p.category === "dwarf_planet").map((p) => ({
+        id: p.id, name: p.name, category: p.category, color: BIOME_COLORS[p.biome] ?? 0xcfe3ff
+      }))
     });
+    this.callbacks.onTelemetry(snap);
   }
   /**
    * Software-WebGL-safe frame pacing using WebGL2 fenceSync (`afterDraw`) so headless Chromium never stalls!
@@ -2131,6 +2290,24 @@ class SpaceFlightEngine {
     }
     return clear / _flareSamples.length;
   }
+  probeSunOcclusion() {
+    const flare = this.lensFlare;
+    const star = this.system?.star;
+    if (!flare || !star || !this.starSurfaceMat || star.isBlackHole || star.isPulsar || this.overlayView === "hangar") {
+      if (flare) flare.depthClear = 1;
+      return;
+    }
+    const cam = this.camera.position;
+    _vFlareDir.copy(this.starGroup.position).sub(cam);
+    const dist = _vFlareDir.length();
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldDirection(_vFlareFwd);
+    if (dist <= star.radius * 1.05 || _vFlareDir.dot(_vFlareFwd) / dist <= 0.02) {
+      flare.depthClear = 1;
+      return;
+    }
+    flare.sampleOcclusion(this.camera, this.starGroup.position, star.radius);
+  }
   updateLensFlare(dt) {
     const flare = this.lensFlare;
     const star = this.system?.star;
@@ -2174,6 +2351,8 @@ class SpaceFlightEngine {
             vis = Math.min(vis, v);
           }
           if (vis > 0) vis *= this.sampleShipClearance(ndcX, ndcY, size);
+          // Terrain, props and other depth-buffer occluders (GPU occlusion probes)
+          if (vis > 0) vis *= flare.depthClear;
           const edge = Math.max(Math.abs(ndcX), Math.abs(ndcY));
           const edgeFade = 1 - THREE.MathUtils.smoothstep(edge, 1.0, 1.7);
           const lum = THREE.MathUtils.clamp(0.55 + 0.45 * (star.luminosity ?? 1), 0.5, 1.3);
@@ -2203,7 +2382,37 @@ class SpaceFlightEngine {
     if (this.gameState !== "paused") {
       this.stepSimulation(rawDt);
     }
-    this.renderer.render(this.scene, this.camera);
+    // The cabin is fill-rate heavy on hi-dpi screens, so render it at a capped pixel ratio.
+    const wantRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, this.interiorActive ? 1.5 : 2);
+    if (this._pixelRatio !== wantRatio) {
+      this._pixelRatio = wantRatio;
+      this.renderer.setPixelRatio(wantRatio);
+      this.handleResize();
+    }
+    if (this.interiorActive) {
+      // Hardware Early-Stencil window masking: opaque cabin writes stencil=1 first so the outer space
+      // scene only shades pixels visible through the viewports and skylight.
+      this.interior.renderOpaque(this.camera.fov, this.camera.aspect, this._intEye, this._intQuat);
+      const gl = this.renderer.getContext();
+      const stencil = this.renderer.state.buffers.stencil;
+      const prevAutoClear = this.renderer.autoClear;
+      this.renderer.autoClear = false;
+      stencil.setLocked(false);
+      stencil.setTest(true);
+      stencil.setFunc(gl.EQUAL, 0, 0xff);
+      stencil.setOp(gl.KEEP, gl.KEEP, gl.KEEP);
+      stencil.setMask(0x00);
+      stencil.setLocked(true);
+      this.renderer.render(this.scene, this.camera);
+      stencil.setLocked(false);
+      stencil.setTest(false);
+      this.renderer.autoClear = prevAutoClear;
+      this.probeSunOcclusion();
+      this.interior.renderTransparent();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+      this.probeSunOcclusion();
+    }
     this.bloom?.render();
     if (this.lensFlare) {
       this.updateLensFlare(rawDt);
@@ -2240,9 +2449,11 @@ class SpaceFlightEngine {
     this.pulsarVisual?.dispose();
     this.neighborStarsVisual?.dispose();
     this.hyperdriveVisual.dispose();
+    this.interior.dispose();
     for (const trail of this.hyperTrails) trail.dispose();
     this.clearEva();
     this.evaModel?.dispose();
+    this.scene.remove(this.builtShip.engineLight);
     this.builtShip.dispose();
     this.backdrop.dispose();
     this.scene.environment?.dispose();

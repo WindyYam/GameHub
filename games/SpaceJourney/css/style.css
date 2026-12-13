@@ -569,6 +569,59 @@ input {
   display: none;
 }
 
+.walk-dot {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: rgba(190, 245, 255, 0.85);
+  box-shadow: 0 0 6px rgba(80, 220, 255, 0.8);
+  pointer-events: none;
+}
+
+.flight-hud.walking .walk-dot {
+  display: block;
+}
+
+.interact-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 22%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 1rem;
+  background: rgba(4, 16, 24, 0.82);
+  border: 1px solid rgba(90, 230, 255, 0.55);
+  border-radius: 0.375rem;
+  box-shadow: 0 0 18px rgba(60, 200, 255, 0.25), inset 0 0 12px rgba(60, 200, 255, 0.08);
+  color: #d6f8ff;
+  font: 600 14px/1 var(--font-mono);
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.interact-prompt.hidden {
+  display: none;
+}
+
+.interact-prompt kbd {
+  display: inline-block;
+  min-width: 1.5rem;
+  padding: 0.25rem 0.4rem;
+  text-align: center;
+  color: #04121b;
+  background: #7df3ff;
+  border-radius: 0.25rem;
+  font: 700 13px/1 var(--font-mono);
+}
+
 .surface-controls {
   width: max-content;
   max-width: 92vw;

@@ -228,12 +228,15 @@ function initApp() {
       const h = canvasContainer.clientHeight || window.innerHeight;
       flightHud.updateNavMarkers(markers, w, h);
     },
+    onRequestOverlay: (name) => updateOverlay(name),
     onSystemChanged: (sys) => {
       currentSystem = sys;
       titleScreen.update(sys);
       systemMap.setSystem(sys);
     },
   });
+
+  if (params.get('debug') === '1') window.__sj = engine;
 
   if (shouldAutostart) {
     gameState = 'playing';

@@ -46,9 +46,11 @@ export function createTitleScreen(callbacks) {
 
     <div class="title-hints">
       <div class="title-hints-keys">
-        <span>WASD Move</span>
+        <span>WASD Walk the ship</span>
         <span aria-hidden="true">·</span>
-        <span>Mouse Steer</span>
+        <span>F Use / Take the helm</span>
+        <span aria-hidden="true">·</span>
+        <span>Mouse Look / Steer</span>
         <span aria-hidden="true">·</span>
         <span>Q/E Roll</span>
         <span aria-hidden="true">·</span>
@@ -58,7 +60,7 @@ export function createTitleScreen(callbacks) {
         <span aria-hidden="true">·</span>
         <span>G Gear</span>
         <span aria-hidden="true">·</span>
-        <span>V Camera</span>
+        <span>V Interior / Chase view</span>
         <span aria-hidden="true">·</span>
         <span>Esc Pause</span>
       </div>
