@@ -1712,78 +1712,99 @@ function createSolarCoronaMaterial(star, halfSizeInRadii = 4.75) {
     toneMapped: false
   });
 }
-function createEnginePlumeMaterial(coreHex, outerHex) {
+// Integrate one continuous exhaust volume from idle through afterburn and hyperdrive.
+function createEnginePlumeMaterial(coreHex, outerHex, nozzleIndex) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uPhase: { value: nozzleIndex * 2.4 },
       uThrottle: { value: 0 },
       uPressure: { value: 0 },
+      uHyper: { value: 0 },
+      uAmount: { value: 0 },
+      uLength: { value: 1 },
+      uEngineCore: { value: new THREE.Color(coreHex) },
+      uEngineOuter: { value: new THREE.Color(outerHex) },
       uCoreColor: { value: new THREE.Color(coreHex) },
       uOuterColor: { value: new THREE.Color(outerHex) }
     },
-    vertexShader: (
-      /* glsl */
-      `
+    vertexShader: /* glsl */ `
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vViewDir;
-      uniform float uPressure;
-      uniform float uThrottle;
+      varying vec3 vEntry;
+      varying vec3 vRay;
+      uniform float uLength;
       void main() {
-        vUv = uv;
-        vec3 pos = position;
-        float vacExpand = mix(1.45, 0.72, clamp(uPressure, 0.0, 1.0));
-        float axial = 1.0 - uv.y;
-        pos.x *= mix(1.0, vacExpand, axial);
-        pos.z *= mix(1.0, vacExpand, axial);
-        pos.y *= (0.25 + 1.15 * uThrottle);
-        vNormal = normalize(normalMatrix * normal);
-        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-        vViewDir = normalize(-mv.xyz);
+        vEntry = position * vec3(4.8, 4.8, uLength);
+        vec4 mv = modelViewMatrix * vec4(vEntry, 1.0);
+        // Uniform scale: the transpose rotates the sight line back into nozzle space.
+        vRay = mv.xyz * mat3(modelViewMatrix);
         gl_Position = projectionMatrix * mv;
         #include <logdepthbuf_vertex>
       }
-    `
-    ),
-    fragmentShader: (
-      /* glsl */
-      `
+    `,
+    fragmentShader: /* glsl */ `
       precision highp float;
       #include <common>
       #include <logdepthbuf_pars_fragment>
-
+      ${GLSL_NOISE_LIB}
+      varying vec3 vEntry;
+      varying vec3 vRay;
+      uniform float uLength;
       uniform float uTime;
+      uniform float uPhase;
       uniform float uThrottle;
       uniform float uPressure;
+      uniform float uHyper;
+      uniform float uAmount;
+      uniform vec3 uEngineCore;
+      uniform vec3 uEngineOuter;
       uniform vec3 uCoreColor;
       uniform vec3 uOuterColor;
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vViewDir;
 
       void main() {
         #include <logdepthbuf_fragment>
-        if (uThrottle < 0.01) discard;
-        float axial = 1.0 - vUv.y;
-        float fresnel = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 1.35);
-
-        float diamondWave = pow(max(0.0, sin(axial * 24.0 - uTime * 36.0)), 4.0);
-        float diamonds = diamondWave * (0.35 + 0.85 * clamp(uPressure, 0.0, 1.0)) * (1.0 - axial);
-
-        float flicker = 0.92 + 0.08 * sin(uTime * 68.0 + axial * 12.0);
-        float fadeTail = smoothstep(1.0, 0.05, axial) * smoothstep(0.0, 0.08, axial);
-
-        vec3 col = mix(uOuterColor, uCoreColor * 1.8, clamp((1.0 - axial * 0.8) * fresnel + diamonds, 0.0, 1.0));
-        float alpha = fadeTail * fresnel * uThrottle * flicker * (0.85 + diamonds * 0.5);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        float power = 0.42 * uThrottle + 0.64 * uAmount;
+        if (power < 0.005) discard;
+        vec3 ray = normalize(vRay);
+        vec3 bounds = vec3(2.4, 2.4, 0.5 * uLength);
+        vec3 centered = vEntry - vec3(0.0, 0.0, bounds.z);
+        vec3 exits = (bounds - sign(ray) * centered) / max(abs(ray), vec3(1e-6));
+        float ds = min(min(exits.x, exits.y), exits.z) / 16.0;
+        float pressure = clamp(uPressure, 0.0, 1.0);
+        float flow = uTime * 9.0 + uPhase;
+        vec3 energy = vec3(0.0);
+        for (int i = 0; i < 16; i++) {
+          vec3 p = vEntry + ray * ((float(i) + 0.5) * ds);
+          float t = p.z / uLength;
+          float breakup = smoothstep(0.05, 0.88, t);
+          float eddy = vnoise(vec3(p.xy * 2.2, p.z * 0.52 - flow));
+          // Atmospheric confinement produces standing shock cells; vacuum lets the jet expand.
+          float cell = cos(p.z * (1.9 + 0.8 * pressure) + t * t * 4.0);
+          float shock = (0.23 + 0.77 * pressure) * (1.0 - t);
+          float radius = 0.68 + (0.28 - 0.26 * pressure - 0.18 * uHyper) * smoothstep(0.0, 0.3, t);
+          radius *= (1.0 - 0.25 * cell * shock) * (1.0 - 0.48 * breakup);
+          radius *= 1.0 + eddy * breakup * 0.65;
+          float r2 = dot(p.xy, p.xy) / (radius * radius);
+          float fade = 1.0 - smoothstep(0.04, 1.0, t - eddy * t * (1.0 - t));
+          float core = exp(-r2 * 8.0) * (1.0 + shock * cell) * (1.0 - t);
+          core *= 1.0 + 0.7 * uAmount * pow(max(cell, 0.0), 4.0);
+          float jet = exp(-r2 * 2.1) * max(0.0, 0.8 + eddy * (0.32 + breakup));
+          float veil = exp(-r2 * 0.56) * (1.0 - smoothstep(1.7, 2.4, length(p.xy)));
+          energy += vec3(core, jet, veil) * fade;
+        }
+        vec3 hot = mix(uEngineCore, uCoreColor, uAmount * 0.72);
+        vec3 jet = mix(uEngineOuter, uOuterColor * vec3(1.0, 0.92, 0.36), uAmount);
+        vec3 edge = mix(uEngineOuter, uOuterColor * vec3(1.0, 0.38, 0.1), 0.58 * uAmount);
+        edge = mix(edge, vec3(0.07, 0.23, 1.0), uHyper);
+        jet = mix(jet, vec3(0.03, 0.55, 1.0), uHyper);
+        vec3 light = hot * energy.x * 2.4 + jet * energy.y * 1.02 + edge * energy.z * 0.16;
+        // Compress the longer sight lines in chase view without washing out the coloured sheath.
+        gl_FragColor = vec4(1.0 - exp(-light * ds * power), 1.0);
       }
-    `
-    ),
+    `,
     transparent: true,
     depthWrite: false,
-    side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     toneMapped: false
   });
@@ -1820,114 +1841,6 @@ function setAfterburnFlameColor(material, speedKmS) {
   material.uniforms.uCoreColor.value.setRGB(...blackbodySRGB(tCore), THREE.SRGBColorSpace);
   material.uniforms.uOuterColor.value.setRGB(...blackbodySRGB(tOuter), THREE.SRGBColorSpace);
   return tCore;
-}
-// Afterburner: a longer, hotter flame stretched aft of the bell when the ship is forced at full throttle.
-// Geometry runs nozzle (uv.y = 0) -> tip (uv.y = 1); uLength stretches it along the thrust axis.
-function createEngineAfterburnMaterial(coreHex, outerHex) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uAmount: { value: 0 },
-      uLength: { value: 1 },
-      uCoreColor: { value: new THREE.Color(coreHex) },
-      uOuterColor: { value: new THREE.Color(outerHex) }
-    },
-    vertexShader: (
-      /* glsl */
-      `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vViewDir;
-      uniform float uLength;
-      uniform float uAmount;
-      void main() {
-        vUv = uv;
-        vec3 pos = position;
-        float t = uv.y;
-        // Exhaust profile: bell exit -> quick expansion -> long taper into a point
-        float r = 0.8 + 0.75 * smoothstep(0.0, 0.18, t);
-        r *= 1.0 - 0.92 * smoothstep(0.25, 1.0, t);
-        r *= 0.85 + 0.15 * uAmount;
-        pos.x *= r / max(0.001, length(position.xy));
-        pos.y *= r / max(0.001, length(position.xy));
-        pos.z *= uLength;
-        vNormal = normalize(normalMatrix * vec3(normal.x, normal.y, normal.z));
-        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-        vViewDir = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-        #include <logdepthbuf_vertex>
-      }
-    `
-    ),
-    fragmentShader: (
-      /* glsl */
-      `
-      precision highp float;
-      #include <common>
-      #include <logdepthbuf_pars_fragment>
-
-      uniform float uTime;
-      uniform float uAmount;
-      uniform vec3 uCoreColor;
-      uniform vec3 uOuterColor;
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vViewDir;
-
-      float hash31(vec3 p) {
-        p = fract(p * 0.1031);
-        p += dot(p, p.zyx + 31.32);
-        return fract((p.x + p.y) * p.z);
-      }
-      float vnoise(vec3 x) {
-        vec3 i = floor(x);
-        vec3 f = fract(x);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(hash31(i), hash31(i + vec3(1, 0, 0)), f.x), mix(hash31(i + vec3(0, 1, 0)), hash31(i + vec3(1, 1, 0)), f.x), f.y),
-          mix(mix(hash31(i + vec3(0, 0, 1)), hash31(i + vec3(1, 0, 1)), f.x), mix(hash31(i + vec3(0, 1, 1)), hash31(i + vec3(1, 1, 1)), f.x), f.y),
-          f.z);
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (uAmount < 0.01) discard;
-        float t = vUv.y;
-        // Volumetric look: opacity follows the chord length through the cone (bright axis, soft limb)
-        float facing = abs(dot(normalize(vNormal), normalize(vViewDir)));
-        float chord = pow(facing, 1.6);
-        // Turbulence: noise on the cone surface, advected aft along the flow
-        float ang = vUv.x * 6.2831853;
-        vec3 q = vec3(cos(ang) * 1.3, sin(ang) * 1.3, t * 9.0 - uTime * 26.0);
-        float turb = vnoise(q) * 0.6 + vnoise(q * 2.3 + 7.0) * 0.3 + vnoise(q * 5.1 + 3.0) * 0.1;
-        // Turbulence grows downstream, the hot core stays smooth near the nozzle
-        turb = mix(0.85, turb * 1.5, smoothstep(0.02, 0.5, t));
-        // Mach disc / shock diamonds: fixed in the nozzle frame, weakening downstream, brightest on the axis
-        float diamonds = pow(max(0.0, sin(t * 26.0 + 0.6)), 6.0) * (1.0 - smoothstep(0.0, 0.7, t)) * chord;
-        float core = chord * (1.0 - smoothstep(0.0, 0.55, t));
-        float fade = pow(1.0 - t, 1.5) * smoothstep(0.0, 0.025, t);
-        // Opacity must reach zero at the silhouette, otherwise the cone mesh shows as a hard faceted outline
-        float limb = smoothstep(0.0, 0.55, facing);
-        float density = fade * limb * (0.08 + 0.92 * chord) * turb;
-        // White-hot axis -> flame core colour -> cooler outer colour (+ slight reddening at the tip)
-        vec3 hot = vec3(1.0, 0.97, 0.92);
-        vec3 col = mix(uOuterColor, uCoreColor * 1.5, clamp(chord * (1.0 - 0.7 * t) + diamonds * 0.5, 0.0, 1.0));
-        col = mix(col, hot * 2.2, clamp(core * core * 0.8 + diamonds * 0.7, 0.0, 1.0));
-        float alpha = density * (0.95 + 0.9 * diamonds) * uAmount;
-        // Mild per-frame flicker
-        alpha *= 0.94 + 0.06 * sin(uTime * 80.0);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
-      }
-    `
-    ),
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    toneMapped: false
-  });
 }
 function createEntryPlasmaMaterial() {
   return new THREE.ShaderMaterial({
@@ -2028,49 +1941,29 @@ function createHyperWarpMaterial() {
 
       ${GLSL_NOISE_LIB}
 
-      float samplePlasmaStream(float angle, float zFlow, float seedShift) {
-        vec3 p = vec3(cos(angle) * 1.45, sin(angle) * 1.45, zFlow * 0.85 + seedShift);
-        float n = fbm3(p) * 0.5 + 0.5;
-        // Sleek silky longitudinal plasma ribbons (smooth laminar relativistic flow, zero noisy squiggles!)
-        float ribbons = pow(0.5 + 0.5 * sin(angle * 10.0 + n * 2.4 - zFlow * 0.7), 3.6);
-        float fineStreaks = pow(0.5 + 0.5 * sin(angle * 22.0 - zFlow * 1.4 + n * 3.1), 3.5);
-        return ribbons * 0.52 + fineStreaks * 0.6;
-      }
-
       void main() {
         #include <logdepthbuf_fragment>
         float power = clamp(uIntensity + uBurst * 0.65, 0.0, 1.35);
         if (power < 0.01) discard;
 
         // Cylindrical coords: vUv.y = 0 (far forward nose) -> 1 (aft behind camera)
-        float angle = vUv.x * 6.2831853 + vUv.y * 0.95 - uTime * 0.28;
-        float flow = vUv.y * 6.2 - uTime * (6.8 + uIntensity * 5.8 + uBurst * 4.5);
-
-        // Relativistic RGB chromatic prism dispersion along laminar flow lines
-        float eR = samplePlasmaStream(angle + 0.045, flow + 0.14, 1.1);
-        float eG = samplePlasmaStream(angle, flow, 0.0);
-        float eB = samplePlasmaStream(angle - 0.045, flow - 0.14, -1.1);
-
-        // Subtle travelling spacetime compression ripples
-        float shockRing = pow(0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 19.0), 4.0) * 0.22;
-
-        // Smooth edge taper so forward aperture & aft behind camera blend invisibly
-        float edgeFade = smoothstep(0.0, 0.26, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-        float grazing = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 1.35);
-
-        vec3 colR = vec3(0.56, 0.14, 0.98) * eR * 0.76;
-        vec3 colG = vec3(0.04, 0.78, 1.0) * eG * 0.98;
-        vec3 colB = vec3(0.18, 0.44, 1.0) * eB * 1.12;
-        vec3 coreWhite = vec3(0.86, 0.97, 1.0) * (pow(eG, 3.0) * 0.52 + shockRing * (0.55 + uBurst * 0.85));
-
-        vec3 col = (colR + colG + colB + coreWhite) * (0.86 + uBurst * 0.55);
-        col = acesFilmic(col);
-
-        float energy = max(eG, max(eR, eB)) + shockRing;
-        float alpha = clamp((0.06 + energy * 0.44) * (0.28 + 0.72 * grazing) * edgeFade * min(1.0, power), 0.0, 0.76);
-        if (alpha < 0.005) discard;
-
-        gl_FragColor = vec4(col, alpha);
+        float z = vUv.y;
+        float angle = vUv.x * PI2 + 0.12 * z + 0.035 * uTime;
+        vec2 ring = vec2(cos(angle), sin(angle));
+        float flow = z - 0.54 * uTime;
+        float swell = vnoise(vec3(ring * 3.0, flow * 2.6));
+        float current = vnoise(vec3(ring * 11.0, flow * 5.0));
+        float lane = angle + 0.035 * swell + 0.012 * current;
+        float ribbons = pow(0.5 + 0.5 * cos(13.0 * lane + sin(5.0 * lane)), 4.0);
+        float threads = pow(0.5 + 0.5 * cos(71.0 * lane + 2.0 * sin(9.0 * lane)), 9.0);
+        float crest = pow(0.5 + 0.5 * cos(12.0 * flow + 1.4 * swell), 5.0);
+        float grazing = 1.0 - abs(dot(normalize(vNormal), normalize(vViewDir)));
+        float envelope = smoothstep(0.04, 0.56, z) * (1.0 - smoothstep(0.78, 1.0, z));
+        float shimmer = clamp(0.48 + current + 0.32 * swell, 0.0, 1.0);
+        vec3 veil = mix(vec3(0.32, 0.10, 0.9), vec3(0.02, 0.67, 1.0), 0.5 + 0.5 * sin(4.0 * angle + swell));
+        vec3 col = veil * (0.06 + 0.42 * ribbons + 0.22 * threads) * shimmer;
+        col += vec3(0.18, 0.72, 1.0) * (0.04 + ribbons * threads * 0.58) * crest;
+        gl_FragColor = vec4(col, power * envelope * (0.52 + 0.48 * grazing));
       }
     `
     ),
@@ -2120,12 +2013,12 @@ function createHyperWarpOuterMaterial() {
         float power = clamp(uIntensity + uBurst * 0.45, 0.0, 1.25);
         if (power < 0.01) discard;
 
-        float angle = vUv.x * 6.2831853 - vUv.y * 0.85 + uTime * 0.14;
-        float zFlow = vUv.y * 4.4 - uTime * (3.8 + uIntensity * 4.2);
+        float angle = vUv.x * PI2 - vUv.y * 0.32 - uTime * 0.024;
+        float zFlow = vUv.y * 4.4 - uTime * 1.38;
 
         vec3 p1 = vec3(cos(angle) * 1.45, sin(angle) * 1.45, zFlow);
         float warp = fbm3(p1);
-        vec3 p2 = vec3(cos(angle + warp * 0.85) * 2.1, sin(angle + warp * 0.85) * 2.1, zFlow * 1.35 - uTime * 1.4);
+        vec3 p2 = vec3(cos(angle + warp * 0.35) * 2.1, sin(angle + warp * 0.35) * 2.1, zFlow * 1.35);
         float clouds = fbm3(p2) * 0.5 + 0.5;
 
         float streaks = pow(0.5 + 0.5 * sin(angle * 7.0 + warp * 3.2), 2.4);
@@ -2141,7 +2034,7 @@ function createHyperWarpOuterMaterial() {
         col = mix(col, hyperCyan, smoothstep(0.45, 0.86, fineCaustics));
         col += warmGold * pow(max(0.0, fineCaustics - 0.66), 2.4) * 1.1;
 
-        float edgeFade = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.66, vUv.y);
+        float edgeFade = smoothstep(0.0, 0.38, vUv.y) * (1.0 - smoothstep(0.66, 1.0, vUv.y));
         float alpha = clamp((0.09 + fineCaustics * 0.48) * edgeFade * min(1.0, power) * 0.72, 0.0, 0.68);
         if (alpha < 0.004) discard;
 
@@ -2349,20 +2242,11 @@ function createWarpShockwaveMaterial() {
         float ringCenter = mix(0.12, 0.88, uProgress);
         float ripple = 0.82 + 0.18 * sin(angle * 16.0 + uProgress * 10.0);
 
-        // Crisp chromatic RGB prism split across the expanding relativistic shockwave crest!
-        float ringR = exp(-pow((r - (ringCenter + 0.028)) * 20.0, 2.0));
-        float ringG = exp(-pow((r - ringCenter) * 22.0, 2.0));
-        float ringB = exp(-pow((r - (ringCenter - 0.028)) * 20.0, 2.0));
-
-        vec3 col = vec3(
-          ringR * 1.05 + ringG * 0.32,
-          ringG * 1.18 + ringB * 0.45,
-          ringB * 1.45 + ringR * 0.55
-        ) * ripple;
-
-        float alpha = clamp(max(ringG, max(ringR, ringB)) * uOpacity, 0.0, 0.88);
-        if (alpha < 0.005) discard;
-        gl_FragColor = vec4(col, alpha);
+        float d = r - ringCenter;
+        float crest = exp(-d * d * 2700.0);
+        float fringe = exp(-abs(d + 0.018) * 25.0);
+        vec3 col = vec3(0.52, 0.94, 1.0) * crest + vec3(0.33, 0.21, 0.92) * fringe * 0.72;
+        gl_FragColor = vec4(col, ripple * uOpacity * 0.84);
       }
     `
     ),
@@ -2376,6 +2260,8 @@ function createWarpShockwaveMaterial() {
 function createWarpSpearMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
+      uTravel: { value: 0 },
+      uLength: { value: 0 },
       uOpacity: { value: 0 },
       uBurst: { value: 0 }
     },
@@ -2384,20 +2270,30 @@ function createWarpSpearMaterial() {
       `
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
+      uniform float uTravel;
+      uniform float uLength;
+      attribute vec4 aPath;
+      attribute vec3 aStyle;
+      attribute vec3 aTint;
+      varying vec3 vStreak;
       varying vec3 vColor;
+      varying float vGain;
       void main() {
-        vUv = uv;
-        #ifdef USE_INSTANCING_COLOR
-          vColor = instanceColor;
-        #else
-          vColor = vec3(0.55, 0.90, 1.0);
-        #endif
-        vec4 mvPosition = vec4(position, 1.0);
-        #ifdef USE_INSTANCING
-          mvPosition = instanceMatrix * mvPosition;
-        #endif
-        mvPosition = modelViewMatrix * mvPosition;
+        float cycle = aPath.z + uTravel * aPath.w;
+        float phase = fract(cycle);
+        float angle = aPath.x + floor(cycle) * 2.399963;
+        vec2 offset = vec2(cos(angle), sin(angle)) * aPath.y;
+        float tail = 0.5 - position.y;
+        float z = mix(-0.36, 0.18, phase) - tail * uLength * aStyle.y;
+        vec4 mvPosition = modelViewMatrix * vec4(offset, z, 1.0);
+        // Face each streak toward the camera without a second intersecting blade.
+        vec3 side = cross(modelViewMatrix[2].xyz, mvPosition.xyz);
+        side /= max(1e-6, length(side));
+        float width = (aStyle.x + 0.004 * abs(mvPosition.z)) * (1.0 - 0.5 * tail);
+        mvPosition.xyz += side * position.x * width;
+        vStreak = vec3(position.x * 2.0 * width, tail, width);
+        vColor = aTint;
+        vGain = aStyle.z * smoothstep(0.0, 0.24, phase) * (1.0 - smoothstep(0.78, 1.0, phase));
         gl_Position = projectionMatrix * mvPosition;
         #include <logdepthbuf_vertex>
       }
@@ -2412,25 +2308,26 @@ function createWarpSpearMaterial() {
 
       uniform float uOpacity;
       uniform float uBurst;
-      varying vec2 vUv;
+      varying vec3 vStreak;
       varying vec3 vColor;
-
+      varying float vGain;
       void main() {
         #include <logdepthbuf_fragment>
         if (uOpacity < 0.01) discard;
 
-        // vUv.x = across spear width (0.5 center core), vUv.y = 0 leading bright head -> 1 fading tail
-        float radial = 1.0 - abs(vUv.x * 2.0 - 1.0);
-        float coreBeam = pow(max(0.0, radial), 1.6);
-        float headGlow = exp(-vUv.y * 7.5);
-        float tailFade = smoothstep(0.0, 0.05, vUv.y) * pow(max(0.0, 1.0 - vUv.y), 1.65);
-
-        vec3 hotWhite = vec3(0.96, 0.99, 1.0);
-        vec3 col = mix(vColor, hotWhite, clamp(headGlow * 0.72 + coreBeam * 0.28, 0.0, 1.0));
-        float alpha = clamp(coreBeam * (tailFade + headGlow * 0.65) * uOpacity, 0.0, 0.94);
-        if (alpha < 0.008) discard;
-
-        gl_FragColor = vec4(col * (1.28 + uBurst * 0.65), alpha);
+        float t = vStreak.y;
+        float x = vStreak.x / vStreak.z;
+        float r2 = x * x;
+        float tip = exp(-t * 11.0);
+        // Filter subpixel cores to avoid sparkling as distant streaks accelerate.
+        float filterWidth = fwidth(x);
+        float spread = 1.0 + 1.8 * filterWidth * filterWidth;
+        float beam = exp(-r2 * 14.0 / spread) * inversesqrt(spread);
+        float glow = exp(-r2 * 3.2) * (1.0 - r2);
+        float fade = smoothstep(0.0, 0.035, t) * (1.0 - smoothstep(0.06, 1.0, t));
+        vec3 hot = mix(vColor, vec3(0.9, 0.97, 1.0), 0.23 + 0.72 * tip);
+        vec3 col = hot * beam * (1.1 + tip) + vColor * glow * (0.38 + 0.45 * tip);
+        gl_FragColor = vec4(col * (1.0 + 0.45 * uBurst), fade * vGain * uOpacity);
       }
     `
     ),
@@ -2804,7 +2701,6 @@ export {
   createCometComaMaterial,
   createCometTailMaterial,
   blackbodySRGB,
-  createEngineAfterburnMaterial,
   createEnginePlumeMaterial,
   flameTemperatureK,
   setAfterburnFlameColor,

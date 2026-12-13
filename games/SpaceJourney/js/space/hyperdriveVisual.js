@@ -8,78 +8,30 @@ import {
   createWarpShockwaveMaterial,
   createWarpSpearMaterial
 } from "./shaders.js";
-const _dummy = new THREE.Object3D();
-function createCrossedSpearGeometry() {
-  const w = 0.5;
-  const positions = new Float32Array([
-    // Horizontal blade
-    -w,
-    0,
-    0,
-    w,
-    0,
-    0,
-    w,
-    0,
-    1,
-    -w,
-    0,
-    0,
-    w,
-    0,
-    1,
-    -w,
-    0,
-    1,
-    // Vertical blade
-    0,
-    -w,
-    0,
-    0,
-    w,
-    0,
-    0,
-    w,
-    1,
-    0,
-    -w,
-    0,
-    0,
-    w,
-    1,
-    0,
-    -w,
-    1
-  ]);
-  const uvs = new Float32Array([
-    0,
-    0,
-    1,
-    0,
-    1,
-    1,
-    0,
-    0,
-    1,
-    1,
-    0,
-    1,
-    0,
-    0,
-    1,
-    0,
-    1,
-    1,
-    0,
-    0,
-    1,
-    1,
-    0,
-    1
-  ]);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+function createSpearGeometry(count) {
+  const geo = new THREE.InstancedBufferGeometry();
+  const quad = new THREE.PlaneGeometry();
+  geo.setIndex(quad.index);
+  geo.setAttribute("position", quad.attributes.position);
+  geo.instanceCount = count;
+  const paths = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  const styles = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+  const tints = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+  const palette = ["#65eeff", "#52bdff", "#7a92ff", "#ac80ff", "#ffc481", "#defaff"].map(hex => new THREE.Color(hex));
+  for (let i = 0; i < count; i++) {
+    // Fine, slow pinstripes give the closer, faster flybys a sense of depth.
+    const bright = Math.random() ** 3;
+    const radius = 0.014 + 0.105 * Math.random() ** 1.35;
+    const speed = 0.65 + 0.65 * Math.random() + 0.38 * bright;
+    paths.setXYZW(i, i * 2.399963, radius, Math.random(), speed);
+    styles.setXYZ(i, 0.00042 + 0.00081 * bright, (0.42 + 0.85 * Math.random()) * speed, 0.38 + 0.62 * bright);
+    const r = Math.random();
+    const color = palette[r < 0.28 ? 0 : r < 0.52 ? 1 : r < 0.70 ? 2 : r < 0.82 ? 3 : r < 0.87 ? 4 : 5];
+    tints.setXYZ(i, color.r, color.g, color.b);
+  }
+  geo.setAttribute("aPath", paths);
+  geo.setAttribute("aStyle", styles);
+  geo.setAttribute("aTint", tints);
   return geo;
 }
 function createBowShockGeometry() {
@@ -111,14 +63,12 @@ class HyperdriveVisual {
   apertureMesh;
   shockwaveMesh;
   spearsMesh;
-  spearCount = 280;
-  // Packed per spear: [x, y, z, speedMult, widthScale, lengthMult]
-  spearData;
+  travel = 0;
   jumpBurst = 0;
   constructor() {
     this.group = new THREE.Group();
     this.group.visible = false;
-    const outerGeo = new THREE.CylinderGeometry(0.036, 0.125, 0.46, 40, 1, true);
+    const outerGeo = new THREE.CylinderGeometry(0.036, 0.125, 0.46, 64, 12, true);
     outerGeo.rotateX(Math.PI * 0.5);
     this.outerTunnelMat = createHyperWarpOuterMaterial();
     this.outerTunnelMesh = new THREE.Mesh(outerGeo, this.outerTunnelMat);
@@ -126,7 +76,7 @@ class HyperdriveVisual {
     this.outerTunnelMesh.frustumCulled = false;
     this.outerTunnelMesh.renderOrder = 810;
     this.group.add(this.outerTunnelMesh);
-    const innerGeo = new THREE.CylinderGeometry(0.017, 0.056, 0.38, 36, 1, true);
+    const innerGeo = new THREE.CylinderGeometry(0.017, 0.056, 0.38, 64, 12, true);
     innerGeo.rotateX(Math.PI * 0.5);
     this.innerTunnelMat = createHyperWarpMaterial();
     this.innerTunnelMesh = new THREE.Mesh(innerGeo, this.innerTunnelMat);
@@ -154,47 +104,11 @@ class HyperdriveVisual {
     this.shockwaveMesh.frustumCulled = false;
     this.shockwaveMesh.renderOrder = 815;
     this.group.add(this.shockwaveMesh);
-    const spearGeo = createCrossedSpearGeometry();
+    const spearGeo = createSpearGeometry(420);
     this.spearMat = createWarpSpearMaterial();
-    this.spearsMesh = new THREE.InstancedMesh(spearGeo, this.spearMat, this.spearCount);
+    this.spearsMesh = new THREE.Mesh(spearGeo, this.spearMat);
     this.spearsMesh.frustumCulled = false;
     this.spearsMesh.renderOrder = 814;
-    this.spearData = new Float32Array(this.spearCount * 6);
-    const palette = [
-      new THREE.Color("#7ceaff"),
-      // Electric ice-cyan
-      new THREE.Color("#00c8ff"),
-      // Vivid Cherenkov cyan
-      new THREE.Color("#4a7cff"),
-      // Deep sapphire O-star
-      new THREE.Color("#9c4dff"),
-      // Relativistic violet
-      new THREE.Color("#ffcc6e"),
-      // Warm golden starlight
-      new THREE.Color("#e6f8ff")
-      // Starlight blue-white
-    ];
-    for (let i = 0; i < this.spearCount; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const isInner = i < this.spearCount * 0.42;
-      const rad = isInner ? 0.0125 + Math.pow(Math.random(), 0.85) * 0.022 : 0.029 + Math.pow(Math.random(), 0.75) * 0.072;
-      const z = -0.3 + Math.random() * 0.39;
-      const spd = isInner ? 1.05 + Math.random() * 0.85 : 0.72 + Math.random() * 0.78;
-      const width = isInner ? 34e-5 + Math.random() * 36e-5 : 46e-5 + Math.random() * 52e-5;
-      const lenMult = 0.75 + Math.random() * 1.1;
-      this.spearData[i * 6] = Math.cos(ang) * rad;
-      this.spearData[i * 6 + 1] = Math.sin(ang) * rad;
-      this.spearData[i * 6 + 2] = z;
-      this.spearData[i * 6 + 3] = spd;
-      this.spearData[i * 6 + 4] = width;
-      this.spearData[i * 6 + 5] = lenMult;
-      const rCol = Math.random();
-      const color = rCol < 0.32 ? palette[1] : rCol < 0.56 ? palette[0] : rCol < 0.74 ? palette[2] : rCol < 0.88 ? palette[3] : rCol < 0.95 ? palette[4] : palette[5];
-      this.spearsMesh.setColorAt(i, color);
-    }
-    if (this.spearsMesh.instanceColor) {
-      this.spearsMesh.instanceColor.needsUpdate = true;
-    }
     this.group.add(this.spearsMesh);
   }
   /**
@@ -221,14 +135,14 @@ class HyperdriveVisual {
     this.group.visible = true;
     this.group.quaternion.copy(shipQuat);
     const vp = computeHyperdriveVisualParams(hyperFactor, this.jumpBurst);
-    this.outerTunnelMat.uniforms.uTime.value = elapsedRealS;
+    // Integrate speed rather than multiplying the whole session clock by the current throttle.
+    this.travel += dt * (0.18 + 1.24 * hyperFactor ** 1.4 + 0.85 * this.jumpBurst);
+    this.outerTunnelMat.uniforms.uTime.value = this.travel;
     this.outerTunnelMat.uniforms.uIntensity.value = vp.tunnelOpacity;
     this.outerTunnelMat.uniforms.uBurst.value = this.jumpBurst;
-    this.innerTunnelMat.uniforms.uTime.value = elapsedRealS;
+    this.innerTunnelMat.uniforms.uTime.value = this.travel;
     this.innerTunnelMat.uniforms.uIntensity.value = vp.tunnelOpacity;
     this.innerTunnelMat.uniforms.uBurst.value = this.jumpBurst;
-    this.outerTunnelMesh.rotation.z = elapsedRealS * 0.14;
-    this.innerTunnelMesh.rotation.z = -elapsedRealS * 0.28;
     this.bowShockMat.uniforms.uTime.value = elapsedRealS;
     this.bowShockMat.uniforms.uIntensity.value = vp.bowShockOpacity;
     this.bowShockMat.uniforms.uBurst.value = this.jumpBurst;
@@ -249,26 +163,10 @@ class HyperdriveVisual {
     } else {
       this.shockwaveMesh.visible = false;
     }
-    const baseLen = 4e-3 + vp.spearLengthScale * 0.078;
-    const travelSpeed = 0.08 + Math.pow(hyperFactor, 1.35) * 1.0 + this.jumpBurst * 0.7;
-    this.spearMat.uniforms.uOpacity.value = Math.min(0.6, Math.pow(hyperFactor, 0.85) * 0.62 + this.jumpBurst * 0.4);
+    this.spearMat.uniforms.uTravel.value = this.travel;
+    this.spearMat.uniforms.uLength.value = 0.004 + vp.spearLengthScale * 0.128;
+    this.spearMat.uniforms.uOpacity.value = Math.min(1, hyperFactor ** 0.85 * 0.9 + this.jumpBurst * 0.62);
     this.spearMat.uniforms.uBurst.value = this.jumpBurst;
-    _dummy.rotation.set(0, 0, 0);
-    for (let i = 0; i < this.spearCount; i++) {
-      const idx = i * 6;
-      const sx = this.spearData[idx];
-      const sy = this.spearData[idx + 1];
-      let sz = this.spearData[idx + 2] + travelSpeed * this.spearData[idx + 3] * dt;
-      if (sz > 0.1) sz -= 0.4;
-      this.spearData[idx + 2] = sz;
-      const width = this.spearData[idx + 4] * (0.85 + activeEnergy * 0.45);
-      const len = baseLen * this.spearData[idx + 5] * this.spearData[idx + 3];
-      _dummy.position.set(sx, sy, sz);
-      _dummy.scale.set(width, width, len);
-      _dummy.updateMatrix();
-      this.spearsMesh.setMatrixAt(i, _dummy.matrix);
-    }
-    this.spearsMesh.instanceMatrix.needsUpdate = true;
   }
   dispose() {
     this.group.traverse((obj) => {

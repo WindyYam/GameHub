@@ -94,9 +94,7 @@ function makeStarSurfaceBody(star) {
 // Afterburner: held W at or above this throttle lights the afterburner; flame length in ship model units
 const AFTERBURN_MIN_THROTTLE = 0.8;
 const AFTERBURN_LENGTH_UNITS = 10;
-// Hyperdrive trace: fires once the drive is past this factor; sample origin aft of the bell, in ship model units
 const HYPER_TRAIL_MIN_FACTOR = 0.05;
-const HYPER_TRAIL_EMIT_AFT_UNITS = 1.95;
 const _vTrailEmit = new THREE.Vector3();
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
@@ -191,6 +189,7 @@ class SpaceFlightEngine {
   hyperdriveVisual;
   // World-anchored light traces left behind during hyperdrive, one per nozzle
   hyperTrails = [];
+  trailFrameShift = [0, 0, 0];
   // 0..1 smoothed afterburner strength
   afterburnAmount = 0;
   // Spacecraft
@@ -367,11 +366,7 @@ class SpaceFlightEngine {
     this.scene.add(this.dustPoints);
     this.hyperdriveVisual = new HyperdriveVisual();
     this.scene.add(this.hyperdriveVisual.group);
-    this.builtShip = buildCustomShip(this.shipConfig, this.textures);
-    this.scene.add(this.builtShip.root);
-    // One world-anchored trace per nozzle, so every engine on the hull leaves its own line
-    this.hyperTrails = this.builtShip.nozzleOffsets.map(() => new HyperTrail());
-    for (const trail of this.hyperTrails) this.scene.add(trail.group);
+    this.buildShipVisuals();
     this.currentStarNode = getHomeStarNode();
     this.system = generateSolarSystem(initialSeed === this.currentStarNode.seed ? this.currentStarNode : initialSeed);
     const homeId = this.system.planets[1]?.id || this.system.planets[0].id;
@@ -671,6 +666,12 @@ class SpaceFlightEngine {
     this.lastTrajectoryMs = 0;
     this.flushTelemetryNow();
   }
+  buildShipVisuals() {
+    this.builtShip = buildCustomShip(this.shipConfig, this.textures);
+    this.scene.add(this.builtShip.root);
+    this.hyperTrails = this.builtShip.nozzleOffsets.map((_, i) => new HyperTrail(i));
+    for (const trail of this.hyperTrails) this.scene.add(trail.group);
+  }
   updateShipConfig(config) {
     const fuelPct = this.shipSpecs.fuelCapacityTons > 0 ? this.fuelTons / this.shipSpecs.fuelCapacityTons : 1;
     this.shipConfig = { ...config };
@@ -678,8 +679,11 @@ class SpaceFlightEngine {
     this.fuelTons = this.shipSpecs.fuelCapacityTons * Math.max(0.25, fuelPct);
     this.scene.remove(this.builtShip.root);
     this.builtShip.dispose();
-    this.builtShip = buildCustomShip(this.shipConfig, this.textures);
-    this.scene.add(this.builtShip.root);
+    for (const trail of this.hyperTrails) {
+      this.scene.remove(trail.group);
+      trail.dispose();
+    }
+    this.buildShipVisuals();
   }
   setGameState(state) {
     this.gameState = state;
@@ -1119,6 +1123,8 @@ class SpaceFlightEngine {
     const bodyAfter = useStarRef ? { position: [0, 0, 0], velocity: [0, 0, 0] } : getBodyStateAtTime(dom.body, this.system.planets, this.simTimeS);
     const bodyBefore = useStarRef ? [0, 0, 0] : preDom.body.id === dom.body.id ? preDom.bodyPos : getBodyStateAtTime(dom.body, this.system.planets, prevSimTimeS).position;
     const deltaBodyPos = vecSub(bodyAfter.position, bodyBefore);
+    // Hyperdrive flies in the inertial frame; otherwise the ship co-moves with the dominant body and the trail must too
+    this.trailFrameShift = this.hyperSpeedActive ? [0, 0, 0] : deltaBodyPos;
     const relPos = vecSub(this.shipPos, bodyBefore);
     const distKm = vecLen(relPos);
     const localDir = vecNorm(relPos);
@@ -1488,22 +1494,21 @@ class SpaceFlightEngine {
       : 0;
     this.moveVisualFactor = THREE.MathUtils.damp(this.moveVisualFactor, targetMoveVisual, 8, dt);
     const activeThrottle = this.moveVisualFactor;
-    for (const pMat of this.builtShip.plumeMaterials) {
-      pMat.uniforms.uTime.value = this.elapsedRealS;
-      pMat.uniforms.uThrottle.value = activeThrottle;
-      pMat.uniforms.uPressure.value = this.hyperSpeedFactor > 0.1 ? 0 : postAtmPressure;
-    }
     // Afterburner: lit for the whole hyperdrive (spooling up with the drive), or forward thrust (W) at high throttle when flying free
     const flightAfterburn = isPlayingSim && moveFwd > 0 && this.throttle >= AFTERBURN_MIN_THROTTLE && !this.eva && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping;
     const afterburnTarget = this.hyperSpeedActive ? this.hyperSpeedFactor : flightAfterburn ? 1 : 0;
     this.afterburnAmount = THREE.MathUtils.damp(this.afterburnAmount, afterburnTarget, afterburnTarget > this.afterburnAmount ? 14 : 6, dt);
     // Flame colour follows exhaust speed through the blackbody curve (orange at crawl → blue-white at hyperdrive)
     const exhaustSpeedKmS = vecLen(this.relVel);
-    for (const aMat of this.builtShip.afterburnMaterials) {
-      aMat.uniforms.uTime.value = this.elapsedRealS;
-      aMat.uniforms.uAmount.value = this.afterburnAmount;
-      aMat.uniforms.uLength.value = AFTERBURN_LENGTH_UNITS * (0.4 + 0.6 * this.afterburnAmount);
-      setAfterburnFlameColor(aMat, exhaustSpeedKmS);
+    for (const plume of this.builtShip.plumeMaterials) {
+      const u = plume.uniforms;
+      u.uTime.value = this.elapsedRealS;
+      u.uThrottle.value = activeThrottle;
+      u.uPressure.value = postAtmPressure * (1 - this.hyperSpeedFactor);
+      u.uHyper.value = this.hyperSpeedFactor;
+      u.uAmount.value = this.afterburnAmount;
+      u.uLength.value = 2 + 4 * activeThrottle + AFTERBURN_LENGTH_UNITS * this.afterburnAmount + 4 * this.hyperSpeedFactor;
+      setAfterburnFlameColor(plume, exhaustSpeedKmS);
     }
     for (const tMat of this.builtShip.throatMaterials) {
       tMat.emissiveIntensity = activeThrottle > 0.01 ? 0.35 + activeThrottle * 1.45 : 0;
@@ -1516,9 +1521,9 @@ class SpaceFlightEngine {
     } else {
       this.builtShip.engineLight.color.setHex(16758900);
     }
-    if (this.afterburnAmount > 0.02 && this.builtShip.afterburnMaterials.length) {
+    if (this.afterburnAmount > 0.02 && this.builtShip.plumeMaterials.length) {
       // Light the surroundings in the flame's own colour
-      this.builtShip.engineLight.color.lerp(this.builtShip.afterburnMaterials[0].uniforms.uCoreColor.value, Math.min(1, this.afterburnAmount));
+      this.builtShip.engineLight.color.lerp(this.builtShip.plumeMaterials[0].uniforms.uCoreColor.value, this.afterburnAmount);
     }
     const hyperVisualDt = dt * (this.timeWarp > 1 ? Math.min(6, Math.log10(this.timeWarp) * 1.6 + 1) : 1);
     this.hyperdriveVisual.update(
@@ -1562,16 +1567,18 @@ class SpaceFlightEngine {
   // Lays the hyperdrive trace from the aft end of the hull; samples are world-anchored, so it stays put as the ship moves on
   updateHyperTrail() {
     const b = this.builtShip;
-    const emitting = this.hyperSpeedActive && this.hyperSpeedFactor > HYPER_TRAIL_MIN_FACTOR;
+    const emitting = (this.hyperSpeedActive || this.hyperStopping) && this.hyperSpeedFactor > HYPER_TRAIL_MIN_FACTOR;
     const visible = this.overlayView === "none" && !this.eva;
     b.nozzleOffsets.forEach(([nx, ny, nz], i) => {
       // Nozzle positions are in ship-local model units; the hull is locked during hyperdrive, so each offset is fixed in the ship frame
-      _vTrailEmit.set(nx, ny, nz + HYPER_TRAIL_EMIT_AFT_UNITS).multiplyScalar(b.shipScaleKm).applyQuaternion(this.shipQuat);
+      _vTrailEmit.set(nx, ny, nz).multiplyScalar(b.shipScaleKm).applyQuaternion(this.shipQuat);
       this.hyperTrails[i].update({
         nowS: this.elapsedRealS,
         shipPosKm: this.shipPos,
         emitPosKm: [this.shipPos[0] + _vTrailEmit.x, this.shipPos[1] + _vTrailEmit.y, this.shipPos[2] + _vTrailEmit.z],
         emitting,
+        drive: this.hyperSpeedFactor,
+        frameShiftKm: this.trailFrameShift,
         cameraPos: this.camera.position,
         visible
       });
@@ -1786,12 +1793,13 @@ class SpaceFlightEngine {
     if (this.blackHoleVisual) {
       this.blackHoleVisual.update(_vA.set(0, 0, 0), this.camera.quaternion, this.elapsedRealS);
     } else if (this.pulsarVisual) {
-      this.pulsarVisual.update(_vA.set(0, 0, 0), this.camera.quaternion, this.elapsedRealS);
+      this.pulsarVisual.update(_vA.set(0, 0, 0), this.camera.position, this.elapsedRealS);
     } else {
       if (this.starSurfaceMat) this.starSurfaceMat.uniforms.uTime.value = this.elapsedRealS;
       if (this.starCoronaMat) this.starCoronaMat.uniforms.uTime.value = this.elapsedRealS;
       if (this.starCoronaMesh) {
-        this.starCoronaMesh.quaternion.copy(this.camera.quaternion);
+        // A screen-parallel plane cuts in front of the visible limb when the star is off-axis.
+        this.starCoronaMesh.lookAt(this.camera.position);
       }
     }
     _vA.set(starRelX, starRelY, starRelZ);
@@ -2099,10 +2107,6 @@ class SpaceFlightEngine {
     }
   }
   /**
-   * Projects the star onto the screen and decides how strongly the lens flare shows:
-   * fades when the star is behind the camera, near/off the frame edge, or hidden behind a planet.
-   */
-  /**
    * Fraction (0..1) of the sun disc not hidden behind the ship or astronaut, found by casting rays
    * through the disc. The flare is a screen overlay, so it needs this to stay behind solid geometry.
    */
@@ -2177,8 +2181,10 @@ class SpaceFlightEngine {
         }
       }
     }
-    // Ease so passing behind a planet or panning the camera never pops
-    this.flareVisibility = THREE.MathUtils.damp(this.flareVisibility, target, target > this.flareVisibility ? 10 : 14, dt);
+    // Never composite a lingering flare over an occluder or at the fallback screen centre.
+    this.flareVisibility = target > 0
+      ? THREE.MathUtils.damp(this.flareVisibility, target, target > this.flareVisibility ? 10 : 14, dt)
+      : 0;
     if (usable) this.flareColor.set(star.colorHex).lerp(_flareWhite, 0.4);
     flare.update({
       ndcX,

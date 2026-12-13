@@ -131,12 +131,12 @@ class PulsarVisual {
     this.northBeam.renderOrder = baseOrder + 3;
     this.southBeam.renderOrder = baseOrder + 3;
   }
-  update(relPos, cameraQuaternion, simTimeS) {
+  update(relPos, cameraPosition, simTimeS) {
     this.group.position.copy(relPos);
     this.coreMat.uniforms.uTime.value = simTimeS;
     this.coronaMat.uniforms.uTime.value = simTimeS;
     this.jetMat.uniforms.uTime.value = simTimeS;
-    this.coronaMesh.quaternion.copy(cameraQuaternion);
+    this.coronaMesh.lookAt(cameraPosition);
     this.beamPivot.rotation.y = simTimeS * 2.4;
   }
   dispose() {
