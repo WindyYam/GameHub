@@ -58,6 +58,10 @@ export function createTitleScreen(callbacks) {
         <span aria-hidden="true">·</span>
         <span>Space Hyperdrive</span>
         <span aria-hidden="true">·</span>
+        <span>Click/J Laser</span>
+        <span aria-hidden="true">·</span>
+        <span>RMB/K Plasma</span>
+        <span aria-hidden="true">·</span>
         <span>G Gear</span>
         <span aria-hidden="true">·</span>
         <span>V Interior / Chase view</span>

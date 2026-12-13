@@ -1,25 +1,27 @@
 import { samplePlanetTerrain } from "./prng.js";
 import { getBodyStateAtTime } from "./solarSystem.js";
 const DEFAULT_SHIP_CONFIG = {
-  name: "APHELION-IV",
-  hull: "vanguard",
+  name: "SIROCCO-IX",
+  hull: "interceptor",
   engine: "methalox",
-  wings: "delta",
+  wings: "bent_foils",
   gear: "quad_struts",
-  utility: "solar_wings",
-  finish: "ceramic_white"
+  utility: "weapons_array",
+  finish: "gunmetal_interceptor"
 };
 const HULL_STATS = {
+  interceptor: { dryMass: 24, fuelCap: 72, drag: 0.72, heat: 90, rcs: 1.42 },
   vanguard: { dryMass: 24, fuelCap: 72, drag: 0.75, heat: 86, rcs: 1.25 },
   meridian: { dryMass: 32, fuelCap: 105, drag: 1, heat: 78, rcs: 1 },
   atlas: { dryMass: 46, fuelCap: 145, drag: 1.28, heat: 94, rcs: 0.85 }
 };
 const ENGINE_STATS = {
-  methalox: { mass: 7.5, thrustKN: 12500, isp: 720, core: "#e4f0ff", outer: "#5b8cff" },
+  methalox: { mass: 7.5, thrustKN: 12500, isp: 720, core: "#dff8ff", outer: "#26b8ff" },
   nerva: { mass: 11, thrustKN: 8800, isp: 1620, core: "#fff3d6", outer: "#ff9640" },
   vasimr: { mass: 9, thrustKN: 6400, isp: 3600, core: "#d9ffff", outer: "#22c8ff" }
 };
 const WING_STATS = {
+  bent_foils: { mass: 4.5, dragMult: 0.84, heatBonus: 10, rcsBonus: 0.28 },
   delta: { mass: 4.5, dragMult: 0.86, heatBonus: 10, rcsBonus: 0.15 },
   shroud: { mass: 2.2, dragMult: 0.68, heatBonus: 4, rcsBonus: 0.05 },
   swept: { mass: 5.4, dragMult: 0.94, heatBonus: 6, rcsBonus: 0.28 }
@@ -30,12 +32,22 @@ const GEAR_STATS = {
   crater_legs: { mass: 4.4, rcsPenalty: 0.08 }
 };
 const UTILITY_STATS = {
+  weapons_array: { mass: 1.8, fuelBonus: 0, heatBonus: 4, ispBonus: 40 },
   solar_wings: { mass: 1.8, fuelBonus: 0, heatBonus: 0, ispBonus: 40 },
   deep_dish: { mass: 2, fuelBonus: 0, heatBonus: 2, ispBonus: 20 },
   radiators: { mass: 2.6, fuelBonus: 0, heatBonus: 16, ispBonus: 55 },
   aux_tanks: { mass: 3.4, fuelBonus: 48, heatBonus: 0, ispBonus: 0 }
 };
 const FINISH_PALETTES = {
+  gunmetal_interceptor: {
+    label: "Gunmetal Armor",
+    primaryHex: "#747e8c",
+    secondaryHex: "#313844",
+    accentHex: "#ff6818",
+    metalness: 0.62,
+    roughness: 0.35,
+    clearcoat: 0.28
+  },
   ceramic_white: {
     label: "Ceramic Thermal",
     primaryHex: "#dde2e8",
@@ -83,11 +95,11 @@ const FINISH_PALETTES = {
   }
 };
 function computeShipSpecs(config) {
-  const hull = HULL_STATS[config.hull];
-  const engine = ENGINE_STATS[config.engine];
-  const wings = WING_STATS[config.wings];
-  const gear = GEAR_STATS[config.gear];
-  const utility = UTILITY_STATS[config.utility];
+  const hull = HULL_STATS[config.hull] ?? HULL_STATS.interceptor;
+  const engine = ENGINE_STATS[config.engine] ?? ENGINE_STATS.methalox;
+  const wings = WING_STATS[config.wings] ?? WING_STATS.bent_foils;
+  const gear = GEAR_STATS[config.gear] ?? GEAR_STATS.quad_struts;
+  const utility = UTILITY_STATS[config.utility] ?? UTILITY_STATS.weapons_array;
   const dryMassTons = hull.dryMass + engine.mass + wings.mass + gear.mass + utility.mass;
   const fuelCapacityTons = hull.fuelCap + utility.fuelBonus;
   const wetMassTons = dryMassTons + fuelCapacityTons;
@@ -334,7 +346,7 @@ function canEngageHyperdrive(isLanded, terrainAltKm) {
 function computeHyperSpeedKmS(hyperFactor, nearestSurfaceDistKm) {
   const f = Math.max(0, Math.min(1, hyperFactor));
   if (f <= 1e-3) return 0;
-  const maxDeepSpaceKmS = 26e3;
+  const maxDeepSpaceKmS = 10e3;
   const baseSpeed = Math.pow(f, 2.4) * maxDeepSpaceKmS;
   const wellScale = Math.max(0.06, Math.min(1, nearestSurfaceDistKm / 14e3));
   return baseSpeed * wellScale;

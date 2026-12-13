@@ -7,7 +7,7 @@ import { createShipHangar } from './ui/shipHangar.js';
 import { createSystemMap } from './ui/systemMap.js';
 import { createTitleScreen } from './ui/titleScreen.js';
 
-const STORAGE_SHIP_KEY = 'aphelion_ship_config_v1';
+const STORAGE_SHIP_KEY = 'aphelion_ship_config_v2';
 // A fresh random system on every page load or refresh. Up to 2^31-1 so every seed-derived
 // hash and uint shader uniform stays within 32-bit range.
 const INITIAL_SEED = Math.floor(1 + Math.random() * 2147483646);
@@ -162,6 +162,8 @@ function initApp() {
     onToggleHyperSpeed: () => engine?.toggleHyperSpeed(),
     onToggleAntiGravity: () => engine?.toggleAntiGravity(),
     onToggleMute: handleToggleMute,
+    onWeaponHold: (kind, active) => engine?.setWeaponHold(kind, active),
+    onSelectWeapon: (kind) => engine?.setSelectedWeapon(kind),
     onOpenMap: () => updateOverlay('map'),
     onOpenHangar: () => updateOverlay('hangar'),
     onPause: () => updateGameState('paused'),

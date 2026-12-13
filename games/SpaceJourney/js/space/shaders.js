@@ -1848,9 +1848,9 @@ function blackbodySRGB(tK) {
   }
   return [clamp255(r) / 255, clamp255(g) / 255, clamp255(b) / 255];
 }
-// Flame temperature climbs with exhaust-relative speed (log scale, 0 → 26,000 km/s hyperdrive ceiling):
+// Flame temperature climbs with exhaust-relative speed (log scale, 0 → 10,000 km/s hyperdrive ceiling):
 // orange-yellow at crawl speeds, white at high speed, blue-white in hyperdrive.
-const FLAME_MAX_SPEED_KMS = 26000;
+const FLAME_MAX_SPEED_KMS = 10000;
 function flameTemperatureK(speedKmS) {
   const s = Math.max(0, Math.min(1, Math.log10(1 + Math.max(0, speedKmS)) / Math.log10(1 + FLAME_MAX_SPEED_KMS)));
   return 1800 + 18000 * Math.pow(s, 0.9);

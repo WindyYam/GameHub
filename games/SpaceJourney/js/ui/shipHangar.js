@@ -6,6 +6,7 @@ import {
 import { icon, escHtml } from './icons.js';
 
 const HULL_OPTIONS = [
+  { id: 'interceptor', label: 'Sirocco Interceptor', note: 'Starfighter · Quad blasters' },
   { id: 'vanguard', label: 'Vanguard Recon', note: 'Lifting body · Low drag' },
   { id: 'meridian', label: 'Meridian Explorer', note: 'Deep space · High fuel' },
   { id: 'atlas', label: 'Atlas Heavy Lander', note: 'Wide frame · Max armor' },
@@ -18,6 +19,7 @@ const ENGINE_OPTIONS = [
 ];
 
 const WING_OPTIONS = [
+  { id: 'bent_foils', label: 'Bent Solar Foils', note: 'Interceptor · Twin plasma' },
   { id: 'delta', label: 'Delta Thermal Wings', note: 'High entry heat shield' },
   { id: 'shroud', label: 'Orbital Shroud', note: 'Minimal mass & drag' },
   { id: 'swept', label: 'Swept Aero Foils', note: 'Agile atmospheric roll' },
@@ -30,6 +32,7 @@ const GEAR_OPTIONS = [
 ];
 
 const UTILITY_OPTIONS = [
+  { id: 'weapons_array', label: 'Heavy Plasma Core', note: '+40 s Isp · Overcharge' },
   { id: 'solar_wings', label: 'Solar Wings', note: '+40 s Isp efficiency' },
   { id: 'deep_dish', label: 'Deep-Space Dish', note: 'Long-range telemetry' },
   { id: 'radiators', label: 'Thermal Radiators', note: '+16 Heat tolerance' },
@@ -108,7 +111,7 @@ export function createShipHangar(callbacks) {
 
         <div>
           <div class="hangar-section-label">Aerodynamic Package</div>
-          <div class="hangar-grid-3" data-group="wings"></div>
+          <div class="hangar-grid-2" data-group="wings"></div>
         </div>
 
         <div>

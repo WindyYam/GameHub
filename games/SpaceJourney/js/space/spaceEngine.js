@@ -24,6 +24,7 @@ import {
 } from "./orbitalMechanics.js";
 import { HyperdriveVisual } from "./hyperdriveVisual.js";
 import { HyperTrail } from "./hyperTrail.js";
+import { StarWarsWeaponsSystem } from "./weaponsSystem.js";
 import { BloomPass } from "./bloomPass.js";
 import { LensFlare } from "./lensFlare.js";
 import { PlanetVisual } from "./planetTerrain.js";
@@ -128,6 +129,7 @@ const _qSpinPrev = new THREE.Quaternion();
 const _qSpinNext = new THREE.Quaternion();
 const _qSpinDelta = new THREE.Quaternion();
 const _qSpinIdentity = new THREE.Quaternion();
+const _qWeaponCoRot = new THREE.Quaternion();
 const _mA = new THREE.Matrix4();
 const _qInvShip = new THREE.Quaternion();
 function computeBodySpinDeltaQuat(body, fromTimeS, toTimeS, weight = 1) {
@@ -192,6 +194,14 @@ class SpaceFlightEngine {
   // World-anchored light traces left behind during hyperdrive, one per nozzle
   hyperTrails = [];
   trailFrameShift = [0, 0, 0];
+  // Star Wars combat laser & plasma weapons system
+  weapons;
+  selectedWeapon = "laser";
+  fireLaserHold = false;
+  firePlasmaHold = false;
+  pointerDragDist = 0;
+  weaponFlashKind = null;
+  weaponFlashUntilS = 0;
   // 0..1 smoothed afterburner strength
   afterburnAmount = 0;
   // Spacecraft
@@ -376,6 +386,7 @@ class SpaceFlightEngine {
     this.scene.add(this.dustPoints);
     this.hyperdriveVisual = new HyperdriveVisual();
     this.scene.add(this.hyperdriveVisual.group);
+    this.weapons = new StarWarsWeaponsSystem(this.scene);
     this.buildShipVisuals();
     this.orbitDist = 0.036 * this.camScale;
     this.interior = new ShipInterior(this.renderer, { shadows: !this.isSoftwareGl });
@@ -393,6 +404,7 @@ class SpaceFlightEngine {
   }
   buildSolarSystemScene(system, detailedBodyId) {
     for (const trail of this.hyperTrails) trail.clear();
+    this.weapons?.clearAll();
     for (const pv of this.planetVisuals.values()) {
       this.scene.remove(pv.group);
       pv.dispose();
@@ -725,6 +737,8 @@ class SpaceFlightEngine {
     this.gameState = state;
     if (state !== "playing") {
       this.keys.clear();
+      this.fireLaserHold = false;
+      this.firePlasmaHold = false;
       this.releaseEvaMouse();
       this.audio.silenceLoops();
     }
@@ -733,6 +747,8 @@ class SpaceFlightEngine {
     this.overlayView = view;
     if (view !== "none") {
       this.keys.clear();
+      this.fireLaserHold = false;
+      this.firePlasmaHold = false;
       this.releaseEvaMouse();
     }
     if (view === "hangar") {
@@ -787,6 +803,66 @@ class SpaceFlightEngine {
     this.audio.playChime(600);
     this.flushTelemetryNow();
   }
+  get canFireWeapons() {
+    return (
+      this.gameState === "playing" &&
+      this.overlayView === "none" &&
+      !this.eva &&
+      this.interiorMode === "helm" &&
+      !this.hyperSpeedActive &&
+      !this.hyperStopping
+    );
+  }
+  setSelectedWeapon(kind) {
+    this.selectedWeapon = kind === "plasma" ? "plasma" : "laser";
+    this.weapons?.setSelectedWeapon(this.selectedWeapon);
+    this.audio.playChime(this.selectedWeapon === "plasma" ? 480 : 720);
+    this.flushTelemetryNow();
+  }
+  setWeaponHold(kind, active) {
+    this.audio.unlock();
+    if (kind === "plasma") {
+      this.firePlasmaHold = !!active;
+      if (active) this.firePlasma();
+    } else {
+      this.fireLaserHold = !!active;
+      if (active) this.fireLaser();
+    }
+  }
+  fireLaser() {
+    if (!this.canFireWeapons || !this.weapons) return false;
+    this.audio.unlock();
+    const fired = this.weapons.fireLaser({
+      shipPos: this.shipPos,
+      shipVel: this.relVel,
+      shipQuat: this.shipQuat,
+      builtShip: this.builtShip
+    });
+    if (fired) {
+      this.audio.playLaserShot();
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.018);
+      this.weaponFlashKind = "laser";
+      this.weaponFlashUntilS = this.elapsedRealS + 0.12;
+    }
+    return fired;
+  }
+  firePlasma() {
+    if (!this.canFireWeapons || !this.weapons) return false;
+    this.audio.unlock();
+    const fired = this.weapons.firePlasma({
+      shipPos: this.shipPos,
+      shipVel: this.relVel,
+      shipQuat: this.shipQuat,
+      builtShip: this.builtShip
+    });
+    if (fired) {
+      this.audio.playPlasmaShot();
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.065);
+      this.weaponFlashKind = "plasma";
+      this.weaponFlashUntilS = this.elapsedRealS + 0.2;
+    }
+    return fired;
+  }
   setTimeWarp(warp) {
     // Warp would multiply the per-frame hyperdrive step past the collision-guard range; keep it at 1x while cruising.
     if (this.hyperSpeedActive) return;
@@ -836,7 +912,7 @@ class SpaceFlightEngine {
       this.hyperStopSpeedKmS = vecLen(this.relVel);
       this.hyperdriveVisual.triggerJumpBurst(0.42);
       this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
-      this.audio.playHyperJump(false);
+      this.audio.playHyperJump(false, { factor: this.hyperSpeedFactor });
     }
   }
   /**
@@ -975,6 +1051,7 @@ class SpaceFlightEngine {
     const dom = this.renderer.domElement;
     dom.style.touchAction = "none";
     dom.addEventListener("pointerdown", this.onPointerDown);
+    dom.addEventListener("contextmenu", this.onContextMenu);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("mousemove", this.onLockedMouseMove);
     window.addEventListener("pointerup", this.onPointerUp);
@@ -982,6 +1059,11 @@ class SpaceFlightEngine {
     dom.addEventListener("wheel", this.onWheel, { passive: true });
     dom.addEventListener("webglcontextlost", this.onContextLost);
   }
+  onContextMenu = (e) => {
+    if (this.gameState === "playing" && this.overlayView === "none" && this.interiorMode === "helm") {
+      e.preventDefault();
+    }
+  };
   onContextLost = (e) => {
     e.preventDefault();
   };
@@ -991,6 +1073,8 @@ class SpaceFlightEngine {
     this.isDragging = false;
     this.activePointerId = null;
     this.rollInput = 0;
+    this.fireLaserHold = false;
+    this.firePlasmaHold = false;
   };
   onVisibilityChange = () => {
     if (document.hidden) this.onWindowBlur();
@@ -1016,6 +1100,10 @@ class SpaceFlightEngine {
       // On foot inside the ship: movement keys are read by the cabin walker, flight keys are inert.
     } else {
       if (code === "Space" || code === "KeyB") this.toggleHyperSpeed();
+      else if (code === "KeyJ" || code === "ShiftLeft" || code === "ShiftRight") this.fireLaser();
+      else if (code === "KeyK") this.firePlasma();
+      else if (code === "Digit1") this.setSelectedWeapon("laser");
+      else if (code === "Digit2") this.setSelectedWeapon("plasma");
       else if (code === "KeyX") this.setThrottle(0);
       else if (code === "KeyZ") this.setThrottle(1);
       else if (code === "Equal" || code === "BracketRight") this.setThrottle(this.throttle + 0.05);
@@ -1106,7 +1194,17 @@ class SpaceFlightEngine {
     }
   };
   onPointerDown = (e) => {
-    if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === "mouse" && e.button === 2) {
+      if (this.canFireWeapons) {
+        e.preventDefault();
+        this.audio.unlock();
+        this.firePlasmaHold = true;
+        this.firePlasma();
+      }
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     this.audio.unlock();
     const lockMouse = this.controllingOnFoot && e.pointerType === "mouse";
     if (lockMouse && document.pointerLockElement === this.renderer.domElement) return;
@@ -1114,6 +1212,7 @@ class SpaceFlightEngine {
     this.activePointerId = e.pointerId;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.pointerDragDist = 0;
     if (lockMouse) this.lockEvaMouse();
     else e.currentTarget.setPointerCapture(e.pointerId);
   };
@@ -1123,6 +1222,7 @@ class SpaceFlightEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.pointerDragDist += Math.hypot(dx, dy);
     if (this.controllingOnFoot) {
       if (document.pointerLockElement !== this.renderer.domElement) this.onFootLook(dx * 0.005, dy * 0.005);
     } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
@@ -1147,9 +1247,18 @@ class SpaceFlightEngine {
     }
   };
   onPointerUp = (e) => {
+    if (e.pointerType === "mouse" && e.button === 2) {
+      this.firePlasmaHold = false;
+      return;
+    }
     if (e.pointerId !== this.activePointerId) return;
+    const wasQuickClick = this.pointerDragDist < 6;
     this.isDragging = false;
     this.activePointerId = null;
+    if (wasQuickClick && this.canFireWeapons) {
+      if (this.selectedWeapon === "plasma") this.firePlasma();
+      else this.fireLaser();
+    }
   };
   onWheel = (e) => {
     if (this.controllingEva) {
@@ -1305,6 +1414,8 @@ class SpaceFlightEngine {
       );
     }
     let hasMovementCommand = false;
+    let weaponCoRotQuat = null;
+    let weaponCoRotCenter = bodyAfter.position;
     if (this.hyperSpeedActive && isPlayingSim) {
       this.shipQuat.copy(this.hyperLockedQuat);
       this.targetQuat.copy(this.hyperLockedQuat);
@@ -1390,6 +1501,10 @@ class SpaceFlightEngine {
       this.targetQuat.premultiply(spinDelta).normalize();
       this.currentCamPos.applyQuaternion(spinDelta);
       this.currentCamUp.applyQuaternion(spinDelta).normalize();
+      if (this.landedBodyId !== STAR_BODY_ID) {
+        weaponCoRotQuat = _qWeaponCoRot.copy(spinDelta);
+        weaponCoRotCenter = bState.position;
+      }
       this.relVel = [0, 0, 0];
       this.shipVel = [...bState.velocity];
       this.gForce = 0;
@@ -1434,6 +1549,10 @@ class SpaceFlightEngine {
         if (_vA.lengthSq() > 1e-6) _vA.normalize();
         targetRelVel = [_vA.x * maxSpeedKmS, _vA.y * maxSpeedKmS, _vA.z * maxSpeedKmS];
         accelRateKmS2 = Math.max(maxSpeedKmS, 0.04) / 1.5;
+      }
+      if (!useStarRef && coRotW > 1e-4) {
+        weaponCoRotQuat = _qWeaponCoRot.copy(computeBodySpinDeltaQuat(dom.body, prevSimTimeS, this.simTimeS, coRotW));
+        weaponCoRotCenter = bodyAfter.position;
       }
       const prevSpeed = vecLen(this.relVel);
       const subSteps = this.timeWarp > 10 ? 8 : this.timeWarp > 1 ? 4 : 1;
@@ -1592,18 +1711,25 @@ class SpaceFlightEngine {
     this.afterburnAmount = THREE.MathUtils.damp(this.afterburnAmount, afterburnTarget, afterburnTarget > this.afterburnAmount ? 14 : 6, dt);
     // Flame colour follows exhaust speed through the blackbody curve (orange at crawl → blue-white at hyperdrive)
     const exhaustSpeedKmS = vecLen(this.relVel);
+    const plumeThrottle = this.builtShip.isInterceptor && !this.isLanded
+      ? Math.max(activeThrottle, 0.28)
+      : activeThrottle;
     for (const plume of this.builtShip.plumeMaterials) {
       const u = plume.uniforms;
       u.uTime.value = this.elapsedRealS;
-      u.uThrottle.value = activeThrottle;
+      u.uThrottle.value = plumeThrottle;
       u.uPressure.value = postAtmPressure * (1 - this.hyperSpeedFactor);
       u.uHyper.value = this.hyperSpeedFactor;
       u.uAmount.value = this.afterburnAmount;
-      u.uLength.value = 2 + 4 * activeThrottle + AFTERBURN_LENGTH_UNITS * this.afterburnAmount + 4 * this.hyperSpeedFactor;
+      u.uLength.value = 2 + 4 * plumeThrottle + AFTERBURN_LENGTH_UNITS * this.afterburnAmount + 4 * this.hyperSpeedFactor;
       setAfterburnFlameColor(plume, exhaustSpeedKmS);
     }
     for (const tMat of this.builtShip.throatMaterials) {
-      tMat.emissiveIntensity = activeThrottle > 0.01 ? 0.35 + activeThrottle * 1.45 : 0;
+      if (this.builtShip.isInterceptor) {
+        tMat.emissiveIntensity = this.isLanded ? 0.45 : 1.35 + plumeThrottle * 1.45;
+      } else {
+        tMat.emissiveIntensity = activeThrottle > 0.01 ? 0.35 + activeThrottle * 1.45 : 0;
+      }
     }
     const jumpBurst = this.hyperdriveVisual.getJumpBurst();
     const warpGlow = Math.max(this.hyperSpeedFactor, jumpBurst * 0.85);
@@ -1641,6 +1767,39 @@ class SpaceFlightEngine {
     this.builtShip.root.quaternion.copy(this.shipQuat);
     this.builtShip.root.visible = !this.interiorActive;
     this.builtShip.engineLight.position.copy(this.engineLightOffset).applyQuaternion(this.shipQuat);
+    // Advance existing projectiles first with this frame's planetary frame shift,
+    // THEN fire new held-trigger shots at post-step shipPos so new bolts never double-shift!
+    this.weapons?.update({
+      dt,
+      simDt,
+      elapsedS: this.elapsedRealS,
+      shipPos: this.shipPos,
+      shipQuat: this.shipQuat,
+      builtShip: this.builtShip,
+      frameShiftKm: this.trailFrameShift,
+      coRotQuat: weaponCoRotQuat,
+      coRotCenterKm: weaponCoRotCenter,
+      dominantBody: postDom.body,
+      dominantBodyPos: postDom.bodyPos,
+      dominantBodyVisual: !postUseStarRef ? this.planetVisuals.get(postDom.body.id) ?? null : null,
+      simTimeS: this.simTimeS,
+      interiorActive: this.interiorActive,
+      visible: this.overlayView === "none",
+      onImpact: (kind, distKm) => {
+        this.audio.playWeaponImpact(kind, distKm);
+        if (distKm < 0.25) {
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + (kind === "plasma" ? 0.14 : 0.06));
+        }
+      }
+    });
+    if (this.canFireWeapons) {
+      if (this.fireLaserHold || this.keys.has("KeyJ") || this.keys.has("ShiftLeft") || this.keys.has("ShiftRight")) {
+        this.fireLaser();
+      }
+      if (this.firePlasmaHold || this.keys.has("KeyK")) {
+        this.firePlasma();
+      }
+    }
     this.updateInterior(dt, walkFwd, walkRight);
     this.updateCamera(dt, postWorldDir, postTerrainAltKm);
     this.updateHyperTrail();
@@ -2229,7 +2388,9 @@ class SpaceFlightEngine {
       hyperSpeedFactor: this.hyperSpeedFactor,
       antiGravityEnabled: this.antiGravityEnabled,
       simTimeS: this.simTimeS,
-      surfaceSlopeDeg: starDominant ? 0 : slopeDeg
+      surfaceSlopeDeg: starDominant ? 0 : slopeDeg,
+      selectedWeapon: this.selectedWeapon,
+      weaponFlashKind: this.elapsedRealS < this.weaponFlashUntilS ? this.weaponFlashKind : null
     };
     this.interior.setStatus({
       speedMs: snap.speedMs, altitudeKm: snap.altitudeKm, throttle: snap.throttle, fuelPct: snap.fuelPct,
@@ -2435,6 +2596,7 @@ class SpaceFlightEngine {
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     const dom = this.renderer.domElement;
     dom.removeEventListener("pointerdown", this.onPointerDown);
+    dom.removeEventListener("contextmenu", this.onContextMenu);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("mousemove", this.onLockedMouseMove);
     window.removeEventListener("pointerup", this.onPointerUp);
@@ -2449,6 +2611,7 @@ class SpaceFlightEngine {
     this.pulsarVisual?.dispose();
     this.neighborStarsVisual?.dispose();
     this.hyperdriveVisual.dispose();
+    this.weapons?.dispose();
     this.interior.dispose();
     for (const trail of this.hyperTrails) trail.dispose();
     this.clearEva();

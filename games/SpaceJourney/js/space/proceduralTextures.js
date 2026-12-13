@@ -449,6 +449,46 @@ function createProceduralTextureLibrary(renderer) {
   sc.strokeRect(2.5, 2.5, 507, 507);
   sc.fillRect(0, 0, 512, 12);
   sc.fillRect(0, 500, 512, 12);
+  // Dark ribbed obsidian-graphite starfighter solar-array panels (TIE Interceptor style)
+  const [fSolarCanvas, fsc] = makeCanvas(512);
+  const [fSolarHgtCanvas, fsh] = makeCanvas(512);
+  fsc.fillStyle = "#181e28";
+  fsc.fillRect(0, 0, 512, 512);
+  fsh.fillStyle = "#484848";
+  fsh.fillRect(0, 0, 512, 512);
+  const slatCount = 28;
+  const slatW = 512 / slatCount;
+  for (let s = 0; s < slatCount; s++) {
+    const x = s * slatW;
+    const tone = 34 + Math.floor(rng() * 14);
+    fsc.fillStyle = `rgb(${tone},${tone + 6},${tone + 14})`;
+    fsc.fillRect(x + 2, 0, slatW - 4, 512);
+    // Crisp metallic specular bevel highlight on each solar louver slat
+    fsc.fillStyle = "rgba(175, 192, 214, 0.38)";
+    fsc.fillRect(x + 2, 0, 2, 512);
+    fsc.fillStyle = "rgba(6, 9, 14, 0.92)";
+    fsc.fillRect(x, 0, 2, 512);
+    fsh.fillStyle = "#c8c8c8";
+    fsh.fillRect(x + 2.5, 0, slatW - 5, 512);
+    fsh.fillStyle = "#121212";
+    fsh.fillRect(x, 0, 2.5, 512);
+  }
+  // Fine horizontal solar wafer sub-grid lines + heavy metallic cross bus-bars
+  for (let y = 0; y < 512; y += 32) {
+    fsc.fillStyle = "rgba(180, 196, 216, 0.26)";
+    fsc.fillRect(0, y, 512, 2);
+    fsh.fillStyle = "#282828";
+    fsh.fillRect(0, y, 512, 2.5);
+  }
+  for (const y of [128, 256, 384]) {
+    fsc.fillStyle = "#566070";
+    fsc.fillRect(0, y - 5, 512, 10);
+    fsc.fillStyle = "#a8b4c4";
+    fsc.fillRect(0, y - 5, 512, 2);
+    fsh.fillStyle = "#f0f0f0";
+    fsh.fillRect(0, y - 5, 512, 10);
+  }
+  const fSolarNormCanvas = buildNormalFromHeight(fSolarHgtCanvas, 3.8);
   const TSIZE = 512;
   const [grassAlbCanvas, ga] = makeCanvas(TSIZE);
   const [grassHgtCanvas, gh] = makeCanvas(TSIZE);
@@ -949,6 +989,8 @@ function createProceduralTextureLibrary(renderer) {
   const heatshieldBump = configureTexture(tpsBumpCanvas, false, maxAniso, 2);
   const goldFoilBump = configureTexture(foilCanvas, false, maxAniso, 3);
   const solarCellMap = configureTexture(solarCanvas, true, maxAniso, 1);
+  const fighterSolarMap = configureTexture(fSolarCanvas, true, maxAniso, 1);
+  const fighterSolarNormal = configureTexture(fSolarNormCanvas, false, maxAniso, 1);
   const grassAlbedo = configureTexture(grassAlbCanvas, true, maxAniso, 1);
   const grassNormal = configureTexture(grassNormCanvas, false, maxAniso, 1);
   const rockAlbedo = configureTexture(rockAlbCanvas, true, maxAniso, 1);
@@ -979,6 +1021,8 @@ function createProceduralTextureLibrary(renderer) {
     heatshieldBump,
     goldFoilBump,
     solarCellMap,
+    fighterSolarMap,
+    fighterSolarNormal,
     grassAlbedo,
     grassNormal,
     rockAlbedo,
@@ -1009,6 +1053,8 @@ function createProceduralTextureLibrary(renderer) {
       heatshieldBump.dispose();
       goldFoilBump.dispose();
       solarCellMap.dispose();
+      fighterSolarMap.dispose();
+      fighterSolarNormal.dispose();
       grassAlbedo.dispose();
       grassNormal.dispose();
       rockAlbedo.dispose();

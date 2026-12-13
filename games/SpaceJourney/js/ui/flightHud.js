@@ -156,6 +156,19 @@ export function createFlightHud(callbacks) {
       <button type="button" data-roll="-1" aria-label="Roll right" title="Roll right (E)">E</button>
     </div>
 
+    <div class="weapons-hud hidden" data-role="weapons-hud" role="group" aria-label="Combat Weapons">
+      <button type="button" tabindex="-1" data-fire="laser" class="weapon-trigger-btn is-laser" title="Fire Quad Laser Blasters (Hold J / Shift / Left Click)">
+        <span class="weapon-dot"></span>
+        <span class="weapon-name">LASER</span>
+        <kbd>J</kbd>
+      </button>
+      <button type="button" tabindex="-1" data-fire="plasma" class="weapon-trigger-btn is-plasma" title="Fire Heavy Plasma Cannons (Hold K / Right Click)">
+        <span class="weapon-dot"></span>
+        <span class="weapon-name">PLASMA</span>
+        <kbd>K</kbd>
+      </button>
+    </div>
+
     <div class="walk-dot" aria-hidden="true"></div>
     <div class="interact-prompt hidden" data-role="interact-prompt" aria-live="polite"></div>
 
@@ -251,6 +264,9 @@ export function createFlightHud(callbacks) {
   const hullTempEl = root.querySelector('[data-role="hull-temp"]');
 
   const muteBtn = root.querySelector('[data-role="mute-btn"]');
+  const weaponsHudEl = root.querySelector('[data-role="weapons-hud"]');
+  const laserFireBtn = root.querySelector('button[data-fire="laser"]');
+  const plasmaFireBtn = root.querySelector('button[data-fire="plasma"]');
   const surfaceControls = root.querySelector('[data-role="surface-controls"]');
   const promptEl = root.querySelector('[data-role="interact-prompt"]');
   const dockToggleBtn = root.querySelector('[data-role="dock-toggle"]');
@@ -271,12 +287,24 @@ export function createFlightHud(callbacks) {
   const sasBtns = [...root.querySelectorAll('[data-sas]')];
   const warpBtns = [...root.querySelectorAll('[data-warp]')];
   let rollPointerId = null;
+  let firePointerId = null;
+  let firePointerKind = null;
 
   throttleSlider.addEventListener('input', () => {
     callbacks.onThrottleChange(Number(throttleSlider.value) / 100);
   });
 
   root.addEventListener('pointerdown', (e) => {
+    const fireBtn = e.target.closest('button[data-fire]');
+    if (fireBtn && firePointerId === null) {
+      e.preventDefault();
+      firePointerId = e.pointerId;
+      firePointerKind = fireBtn.dataset.fire;
+      fireBtn.setPointerCapture(e.pointerId);
+      fireBtn.classList.add('is-firing');
+      callbacks.onWeaponHold?.(firePointerKind, true);
+      return;
+    }
     const rollBtn = e.target.closest('button[data-roll]');
     if (!rollBtn || rollPointerId !== null) return;
     e.preventDefault();
@@ -286,6 +314,14 @@ export function createFlightHud(callbacks) {
   });
 
   const stopMobileRoll = (e) => {
+    if (e.pointerId === firePointerId) {
+      firePointerId = null;
+      const kind = firePointerKind;
+      firePointerKind = null;
+      laserFireBtn?.classList.remove('is-firing');
+      plasmaFireBtn?.classList.remove('is-firing');
+      if (kind) callbacks.onWeaponHold?.(kind, false);
+    }
     if (e.pointerId !== rollPointerId) return;
     rollPointerId = null;
     callbacks.onRollChange(0);
@@ -395,11 +431,14 @@ export function createFlightHud(callbacks) {
         promptEl.innerHTML = text;
       }
     }
+    weaponsHudEl.classList.toggle('hidden', !atHelm || !!t.hyperSpeedActive);
+    laserFireBtn?.classList.toggle('is-selected', t.selectedWeapon !== 'plasma');
+    plasmaFireBtn?.classList.toggle('is-selected', t.selectedWeapon === 'plasma');
     surfaceControls.classList.toggle('hidden', !t.eva && !walking && !atHelm);
     if (walking) {
       surfaceControls.textContent = 'WASD Move · Mouse Look · F Use station · Walk to the glowing console to take the helm';
     } else if (atHelm) {
-      surfaceControls.textContent = 'V Change view · Mouse steer · W/S Thrust · Q/E Roll · F Stand up';
+      surfaceControls.textContent = 'V Change view · Mouse steer · W/S Thrust · Q/E Roll · Click/J Laser · RMB/K Plasma · F Stand up';
     } else if (t.eva) {
       const look = t.eva.mouseLocked ? 'Mouse look · Esc release' : 'Click or drag to look';
       const board = t.eva.canBoard ? 'F Board' : 'Return to ship';
@@ -409,11 +448,13 @@ export function createFlightHud(callbacks) {
     const hyperOpacity = Math.max(0, Math.min(1, t.hyperSpeedFactor));
     hyperVignetteEl.style.opacity = hyperOpacity > 0.02 ? String(hyperOpacity * 0.72) : '0';
 
-    reticleWingsEl.setAttribute('stroke', t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
-    reticleWingsEl.setAttribute('stroke-opacity', t.hyperSpeedActive ? '0.85' : '0.6');
-    reticleTopEl.setAttribute('stroke', t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
-    reticleDotEl.setAttribute('fill', t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
-    reticleChevronEl.setAttribute('stroke', t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
+    const flashLaser = t.weaponFlashKind === 'laser';
+    const flashPlasma = t.weaponFlashKind === 'plasma';
+    reticleWingsEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
+    reticleWingsEl.setAttribute('stroke-opacity', flashLaser || flashPlasma ? '0.98' : t.hyperSpeedActive ? '0.85' : '0.6');
+    reticleTopEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
+    reticleDotEl.setAttribute('fill', flashLaser ? '#ff3333' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
+    reticleChevronEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
 
     targetLabelEl.textContent = t.targetBodyName;
     domNameEl.textContent = t.dominantBodyName;

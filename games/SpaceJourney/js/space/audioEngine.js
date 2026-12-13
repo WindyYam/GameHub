@@ -238,12 +238,12 @@ class SpaceAudioEngine {
   }
   /**
    * Hyperdrive one-shots. engaging=true plays the spool-up (with an arrival boom when jump=true);
-   * engaging=false plays the drop-out: pitch and filter fall away, followed by a deceleration clunk.
+   * engaging=false plays the drop-out: a continuous engine wind-down as pitch and filter glide smoothly down.
    */
-  playHyperJump(engaging, { jump = false } = {}) {
+  playHyperJump(engaging, { jump = false, factor = 1 } = {}) {
     if (!this.initialized || !this.ctx || !this.hyperBus || this.muted) return;
     if (engaging) this.scheduleHyperSpoolUp(jump);
-    else this.scheduleHyperDropOut();
+    else this.scheduleHyperDropOut(factor);
   }
   scheduleHyperSpoolUp(jump) {
     const t0 = this.ctx.currentTime + 0.01;
@@ -258,15 +258,53 @@ class SpaceAudioEngine {
       this.scheduleNoiseSweep(tb, { type: "lowpass", from: 2200, to: 300, dur: 0.9, q: 0.7, peak: 0.3, attack: 0.02 });
     }
   }
-  scheduleHyperDropOut() {
+  scheduleHyperDropOut(factor = 1) {
     const t0 = this.ctx.currentTime + 0.01;
-    this.scheduleToneSweep(t0, { type: "sawtooth", from: 240, to: 48, dur: 0.6, lpFrom: 1800, lpTo: 120, q: 3, peak: 0.2, attack: 0.02, detune: -6 });
-    this.scheduleToneSweep(t0, { type: "sawtooth", from: 360, to: 72, dur: 0.6, lpFrom: 1800, lpTo: 120, q: 3, peak: 0.14, attack: 0.02, detune: 6 });
-    this.scheduleNoiseSweep(t0, { type: "bandpass", from: 3600, to: 260, dur: 0.6, q: 1.0, peak: 0.16, attack: 0.04 });
-    this.scheduleToneSweep(t0 + 0.14, { type: "sine", from: 78, to: 34, dur: 0.42, lpFrom: 260, lpTo: 120, q: 0.7, peak: 0.36, attack: 0.01 });
+    const hf = Math.max(0.25, Math.min(1, factor));
+    const dur = 0.8 + hf * 0.65;
+    const startPitch = 84 + hf * 124;
+    const endPitch = 42;
+    this.scheduleToneSweep(t0, {
+      type: "sawtooth", from: startPitch, to: endPitch, dur,
+      lpFrom: 320 + hf * 1100, lpTo: 110, q: 2.2,
+      peak: 0.16, attack: 0.08, sustain: 0.62, sustainLevel: 0.58, detune: -6
+    });
+    this.scheduleToneSweep(t0, {
+      type: "sawtooth", from: startPitch * 1.5, to: endPitch * 1.5, dur: dur * 0.96,
+      lpFrom: 400 + hf * 1300, lpTo: 130, q: 2.2,
+      peak: 0.11, attack: 0.08, sustain: 0.62, sustainLevel: 0.55, detune: 6
+    });
+    this.scheduleToneSweep(t0, {
+      type: "triangle", from: startPitch * 2, to: endPitch * 2, dur: dur * 0.91,
+      lpFrom: 500 + hf * 1600, lpTo: 160, q: 2.6,
+      peak: 0.085, attack: 0.09, sustain: 0.58, sustainLevel: 0.5
+    });
+    this.scheduleToneSweep(t0, {
+      type: "sine", from: startPitch * 0.5, to: 32, dur,
+      lpFrom: 280, lpTo: 75, q: 0.7,
+      peak: 0.17, attack: 0.12, sustain: 0.62, sustainLevel: 0.5
+    });
+    this.scheduleNoiseSweep(t0, {
+      type: "bandpass", from: 700 + hf * 2600, to: 210, dur: dur * 0.93,
+      q: 0.9, peak: 0.11, attack: 0.08, sustain: 0.55, sustainLevel: 0.45
+    });
+  }
+  /** Amplitude envelope connected to hyperBus; optional sustain holds energy during continuous sweeps. */
+  createSweepGain(t0, dur, { peak, attack, sustain = 0, sustainLevel = 0.55 }) {
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(1e-4, t0);
+    if (sustain > 0 && dur * sustain > attack) {
+      g.gain.linearRampToValueAtTime(peak, t0 + attack);
+      g.gain.linearRampToValueAtTime(peak * sustainLevel, t0 + dur * sustain);
+    } else {
+      g.gain.exponentialRampToValueAtTime(peak, t0 + attack);
+    }
+    g.gain.exponentialRampToValueAtTime(1e-4, t0 + dur);
+    g.connect(this.hyperBus);
+    return g;
   }
   /** Oscillator sweep → lowpass sweep → amplitude envelope → hyperdrive bus. */
-  scheduleToneSweep(t0, { type, from, to, dur, lpFrom, lpTo, q, peak, attack, detune = 0 }) {
+  scheduleToneSweep(t0, { type, from, to, dur, lpFrom, lpTo, q, peak, attack, sustain = 0, sustainLevel = 0.55, detune = 0 }) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     osc.type = type;
@@ -278,18 +316,14 @@ class SpaceAudioEngine {
     filter.Q.value = q;
     filter.frequency.setValueAtTime(lpFrom, t0);
     filter.frequency.exponentialRampToValueAtTime(lpTo, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(1e-4, t0);
-    g.gain.exponentialRampToValueAtTime(peak, t0 + attack);
-    g.gain.exponentialRampToValueAtTime(1e-4, t0 + dur);
+    const g = this.createSweepGain(t0, dur, { peak, attack, sustain, sustainLevel });
     osc.connect(filter);
     filter.connect(g);
-    g.connect(this.hyperBus);
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
   }
   /** Shared noise buffer → filter sweep (bandpass/lowpass) → amplitude envelope → hyperdrive bus. */
-  scheduleNoiseSweep(t0, { type, from, to, dur, q, peak, attack }) {
+  scheduleNoiseSweep(t0, { type, from, to, dur, q, peak, attack, sustain = 0, sustainLevel = 0.55 }) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -299,13 +333,9 @@ class SpaceAudioEngine {
     filter.Q.value = q;
     filter.frequency.setValueAtTime(from, t0);
     filter.frequency.exponentialRampToValueAtTime(to, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(1e-4, t0);
-    g.gain.exponentialRampToValueAtTime(peak, t0 + attack);
-    g.gain.exponentialRampToValueAtTime(1e-4, t0 + dur);
+    const g = this.createSweepGain(t0, dur, { peak, attack, sustain, sustainLevel });
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.hyperBus);
     src.start(t0, Math.random());
     src.stop(t0 + dur + 0.05);
   }
@@ -323,6 +353,151 @@ class SpaceAudioEngine {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.34);
+  }
+  playLaserShot() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    // Iconic Star Wars metallic spring-twang laser chirp (fast high-Q resonant downward sweep)
+    const oscA = ctx.createOscillator();
+    oscA.type = "sawtooth";
+    oscA.frequency.setValueAtTime(2250 * jitter, now);
+    oscA.frequency.exponentialRampToValueAtTime(185 * jitter, now + 0.16);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = "triangle";
+    oscB.frequency.setValueAtTime(1480 * jitter, now);
+    oscB.frequency.exponentialRampToValueAtTime(130 * jitter, now + 0.15);
+
+    const filt = ctx.createBiquadFilter();
+    filt.type = "bandpass";
+    filt.Q.value = 4.8;
+    filt.frequency.setValueAtTime(3100 * jitter, now);
+    filt.frequency.exponentialRampToValueAtTime(340 * jitter, now + 0.16);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    oscA.connect(filt);
+    oscB.connect(filt);
+    filt.connect(g);
+    g.connect(this.masterGain);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + 0.19);
+    oscB.stop(now + 0.19);
+
+    // Crisp transient muzzle snap
+    if (this.noiseBuffer) {
+      const snap = ctx.createBufferSource();
+      snap.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 1800;
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(0.18, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      snap.connect(hp);
+      hp.connect(sg);
+      sg.connect(this.masterGain);
+      snap.start(now, Math.random());
+      snap.stop(now + 0.04);
+    }
+  }
+  playPlasmaShot() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // Deep sub-bass plasma discharge punch
+    const sub = ctx.createOscillator();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(180 * jitter, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.42);
+    const subG = ctx.createGain();
+    subG.gain.setValueAtTime(0.001, now);
+    subG.gain.linearRampToValueAtTime(0.42, now + 0.012);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    sub.connect(subG);
+    subG.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.46);
+
+    // Dual detuned ionized plasma scream sweep
+    const oscA = ctx.createOscillator();
+    oscA.type = "sawtooth";
+    oscA.frequency.setValueAtTime(680 * jitter, now);
+    oscA.frequency.exponentialRampToValueAtTime(115 * jitter, now + 0.34);
+    const oscB = ctx.createOscillator();
+    oscB.type = "sawtooth";
+    oscB.frequency.setValueAtTime(680 * jitter * 1.015, now);
+    oscB.frequency.exponentialRampToValueAtTime(112 * jitter, now + 0.34);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.Q.value = 3.8;
+    bp.frequency.setValueAtTime(1600 * jitter, now);
+    bp.frequency.exponentialRampToValueAtTime(220, now + 0.36);
+
+    const pg = ctx.createGain();
+    pg.gain.setValueAtTime(0.001, now);
+    pg.gain.linearRampToValueAtTime(0.24, now + 0.015);
+    pg.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    oscA.connect(bp);
+    oscB.connect(bp);
+    bp.connect(pg);
+    pg.connect(this.masterGain);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + 0.4);
+    oscB.stop(now + 0.4);
+
+    // Crackling ionized plasma discharge tail
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const nf = ctx.createBiquadFilter();
+      nf.type = "bandpass";
+      nf.Q.value = 1.6;
+      nf.frequency.setValueAtTime(2200, now);
+      nf.frequency.exponentialRampToValueAtTime(320, now + 0.34);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.22, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      src.connect(nf);
+      nf.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, Math.random());
+      src.stop(now + 0.38);
+    }
+  }
+  playWeaponImpact(kind, distKm = 0.2) {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted || !this.noiseBuffer) return;
+    const atten = Math.max(0.06, Math.min(1, 1 / (1 + distKm * 1.4)));
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const isPlasma = kind === "plasma";
+    const dur = isPlasma ? 0.55 : 0.28;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(isPlasma ? 980 : 1400, now);
+    lp.frequency.exponentialRampToValueAtTime(110, now + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime((isPlasma ? 0.34 : 0.2) * atten, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random());
+    src.stop(now + dur + 0.02);
   }
   playChime(freq = 660) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
