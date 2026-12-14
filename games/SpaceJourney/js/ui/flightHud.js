@@ -214,10 +214,6 @@ export function createFlightHud(callbacks) {
             ${icon('planeLanding', 14)}
             <span data-role="land-label">Descend &amp; Land</span>
           </button>
-
-          <button type="button" tabindex="-1" data-action="gear" class="dock-action-btn btn-gear" data-role="gear-btn">
-            Gear Up
-          </button>
         </div>
 
         <div class="dock-sep"></div>
@@ -281,7 +277,6 @@ export function createFlightHud(callbacks) {
   const landBtn = root.querySelector('[data-role="land-btn"]');
   const landLabelEl = root.querySelector('[data-role="land-label"]');
   const antigravBtn = root.querySelector('[data-role="antigrav-btn"]');
-  const gearBtn = root.querySelector('[data-role="gear-btn"]');
   const camLabelEl = root.querySelector('[data-role="cam-label"]');
 
   const sasBtns = [...root.querySelectorAll('[data-sas]')];
@@ -383,8 +378,6 @@ export function createFlightHud(callbacks) {
       }
     } else if (action === 'antigrav') {
       callbacks.onToggleAntiGravity();
-    } else if (action === 'gear') {
-      callbacks.onToggleGear();
     } else if (action === 'camera') {
       const order = ['chase', 'cockpit', 'orbit'];
       const cur = lastTelemetry?.cameraMode || 'chase';
@@ -546,9 +539,6 @@ export function createFlightHud(callbacks) {
       antigravBtn.setAttribute('aria-checked', String(t.antiGravityEnabled));
       antigravBtn.classList.toggle('is-active', t.antiGravityEnabled);
     }
-
-    gearBtn.classList.toggle('is-active', t.gearDeployed);
-    gearBtn.textContent = `Gear ${t.gearDeployed ? 'Down' : 'Up'}`;
 
     camLabelEl.textContent =
       t.cameraMode === 'chase'

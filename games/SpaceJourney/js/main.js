@@ -153,7 +153,6 @@ function initApp() {
     onThrottleChange: (v) => engine?.setThrottle(v),
     onRollChange: (v) => engine?.setRollInput(v),
     onSASChange: (m) => engine?.setSASMode(m),
-    onToggleGear: () => engine?.toggleGear(),
     onCameraChange: (c) => engine?.setCameraMode(c),
     onTimeWarpChange: (w) => engine?.setTimeWarp(w),
     onAutopilot: (m) => engine?.engageAutopilot(m),

@@ -1414,15 +1414,28 @@ function buildCustomShip(config, textures) {
     root.add(hardware);
   }
   const gearPivots = [];
-  const gearPositions = [
-    [-2.2, -1.2, -3.4],
-    [2.2, -1.2, -3.4],
-    [-2.6, -1.2, 3.2],
-    [2.6, -1.2, 3.2]
+  // Mount gear on each hull's ventral armor plates, keeping nose struts inboard of bent_foils
+  // lower wingtips and main struts inboard of wings, sponsons, tanks, and engine pods.
+  const gearAnchor = {
+    interceptor: { bellyY: -0.98, frontX: 0.76, frontZ: -3.35, frontFold: -1, rearX: 1.18, rearZ: 2.95 },
+    vanguard:    { bellyY: -1.38, frontX: 0.76, frontZ: -5.1,  frontFold: 1,  rearX: 1.35, rearZ: 3.65 },
+    meridian:    { bellyY: -1.85, frontX: 0.76, frontZ: -4.7,  frontFold: 1,  rearX: 1.35, rearZ: 3.35 },
+    atlas:       { bellyY: -2.75, frontX: 1.45, frontZ: -3.9,  frontFold: -1, rearX: 1.95, rearZ: 3.7 }
+  }[config.hull] ?? { bellyY: -1.38, frontX: 0.76, frontZ: -5.1, frontFold: 1, rearX: 1.35, rearZ: 3.65 };
+  const baseDrop = config.gear === "crater_legs" ? 3.2 : config.gear === "hydraulic_skids" ? 2.5 : 2.8;
+  // Bent solar foils dip down to y = -4.19; extend vertical drop so pads clear the wingtips cleanly.
+  const verticalDrop = config.wings === "bent_foils"
+    ? Math.max(baseDrop, 4.92 + gearAnchor.bellyY)
+    : baseDrop;
+  const gearDefs = [
+    [-gearAnchor.frontX, gearAnchor.bellyY, gearAnchor.frontZ, 0, gearAnchor.frontFold],
+    [gearAnchor.frontX, gearAnchor.bellyY, gearAnchor.frontZ, 0, gearAnchor.frontFold],
+    [-gearAnchor.rearX, gearAnchor.bellyY, gearAnchor.rearZ, -0.22, 1],
+    [gearAnchor.rearX, gearAnchor.bellyY, gearAnchor.rearZ, 0.22, 1]
   ];
-  const baseLegLen = config.gear === "crater_legs" ? 3.4 : config.gear === "hydraulic_skids" ? 2.6 : 2.9;
-  const legLen = config.wings === "bent_foils" ? Math.max(baseLegLen, 3.45) : baseLegLen;
-  for (const [gx, gy, gz] of gearPositions) {
+  const padHalfH = config.gear === "hydraulic_skids" ? 0.09 : 0.11;
+  for (const [gx, gy, gz, baseAngle, foldDir] of gearDefs) {
+    const legLen = verticalDrop / Math.cos(Math.abs(baseAngle));
     const pivot = new THREE.Group();
     pivot.position.set(gx, gy, gz);
     const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, legLen, 10), titaniumMat);
@@ -1434,16 +1447,18 @@ function buildCustomShip(config, textures) {
     if (config.gear === "hydraulic_skids") {
       const skid = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 2.2), secondaryMat);
       skid.position.y = -legLen;
+      skid.rotation.z = -baseAngle;
       pivot.add(skid);
     } else {
       const padRadius = config.gear === "crater_legs" ? 0.72 : 0.48;
       const pad = new THREE.Mesh(new THREE.CylinderGeometry(padRadius * 0.65, padRadius, 0.22, 12), secondaryMat);
       pad.position.y = -legLen;
+      pad.rotation.z = -baseAngle;
       pivot.add(pad);
     }
     root.add(pivot);
     const sideDir = new THREE.Vector3(Math.sign(gx), 0, Math.sign(gz) * 0.3).normalize();
-    gearPivots.push({ group: pivot, side: sideDir, baseAngle: Math.sign(gx) * 0.34 });
+    gearPivots.push({ group: pivot, side: sideDir, baseAngle, foldAngle: foldDir * 0.55 });
   }
   const navGeo = new THREE.SphereGeometry(0.14, 8, 8);
   const portLight = new THREE.Mesh(navGeo, new THREE.MeshBasicMaterial({ color: 16726832, toneMapped: false }));
@@ -1520,7 +1535,7 @@ function buildCustomShip(config, textures) {
       m.receiveShadow = true;
     }
   });
-  const gearFootOffsetKm = (1.2 + legLen) * shipScaleKm;
+  const gearFootOffsetKm = (-gearAnchor.bellyY + verticalDrop + padHalfH) * shipScaleKm;
   return {
     root,
     plumeMaterials,

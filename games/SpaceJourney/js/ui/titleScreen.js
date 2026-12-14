@@ -62,8 +62,6 @@ export function createTitleScreen(callbacks) {
         <span aria-hidden="true">·</span>
         <span>RMB/K Plasma</span>
         <span aria-hidden="true">·</span>
-        <span>G Gear</span>
-        <span aria-hidden="true">·</span>
         <span>V Interior / Chase view</span>
         <span aria-hidden="true">·</span>
         <span>Esc Pause</span>

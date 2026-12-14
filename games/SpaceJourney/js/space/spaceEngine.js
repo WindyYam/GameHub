@@ -784,10 +784,20 @@ class SpaceFlightEngine {
     this.audio.playChime(mode === "off" ? 420 : 680);
     this.flushTelemetryNow();
   }
-  toggleGear() {
-    this.gearDeployed = !this.gearDeployed;
-    this.audio.playChime(this.gearDeployed ? 520 : 620);
-    this.flushTelemetryNow();
+  updateAutoGear(clearanceKm, canDeploy, playAudio = true) {
+    const prev = this.gearDeployed;
+    if (this.isLanded) {
+      this.gearDeployed = true;
+    } else if (!canDeploy) {
+      this.gearDeployed = false;
+    } else if (clearanceKm <= 4.5) {
+      this.gearDeployed = true;
+    } else if (clearanceKm >= 5.5) {
+      this.gearDeployed = false;
+    }
+    if (playAudio && this.gearDeployed !== prev) {
+      this.audio.playChime(this.gearDeployed ? 520 : 620);
+    }
   }
   toggleAntiGravity() {
     this.setAntiGravity(!this.antiGravityEnabled);
@@ -1108,7 +1118,6 @@ class SpaceFlightEngine {
       else if (code === "KeyZ") this.setThrottle(1);
       else if (code === "Equal" || code === "BracketRight") this.setThrottle(this.throttle + 0.05);
       else if (code === "Minus" || code === "BracketLeft") this.setThrottle(this.throttle - 0.05);
-      else if (code === "KeyG") this.toggleGear();
       else if (code === "KeyV") {
         const order = ["chase", "cockpit", "orbit"];
         const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
@@ -1328,6 +1337,9 @@ class SpaceFlightEngine {
     );
     const surfaceNormal = rotateBodyLocalToWorld(dom.body, prevSimTimeS, localSurfNormalPre);
     const terrainAltKm = distKm - surfaceRadiusKm;
+    const preGearClearanceKm = useStarRef ? Math.max(0, distKm - this.system.star.radius) : terrainAltKm;
+    const preGearCanDeploy = (useStarRef || dom.body.landable) && !this.hyperSpeedActive && !this.hyperStopping;
+    this.updateAutoGear(preGearClearanceKm, preGearCanDeploy, isPlayingSim);
     const atmPressure = computeAtmosphericPressure(dom.body, distKm - dom.body.radius);
     let pitchIn = this.mousePitchInput;
     let yawIn = this.mouseYawInput;
@@ -1526,10 +1538,6 @@ class SpaceFlightEngine {
         hasMovementCommand = true;
         if (!useStarRef) coRotW = 1;
         const clearance = useStarRef ? distKm - this.system.star.radius : terrainAltKm;
-        if (clearance < 4.5 && !this.gearDeployed) {
-          this.gearDeployed = true;
-          this.audio.playChime(520);
-        }
         const sinkKmS = clearance > 8 ? clearance * 0.08 : clearance > 1.2 ? 0.14 : clearance > 0.25 ? 0.032 : clearance > 0.04 ? 0.01 : 4e-3;
         targetRelVel = vecScale(localDir, -sinkKmS);
         accelRateKmS2 = Math.max(sinkKmS * 2.5, 0.08);
@@ -1687,11 +1695,15 @@ class SpaceFlightEngine {
     } = computeSurfaceNormalAndSlope(postDom.body, postBodyLocalDir);
     const postTerrainAltKm = Math.max(0, postDistKm - postSurfaceRadiusKm);
     const postAtmPressure = computeAtmosphericPressure(postDom.body, postDistKm - postDom.body.radius);
+    const postGearClearanceKm = postUseStarRef ? Math.max(0, postDistKm - this.system.star.radius) : postTerrainAltKm;
+    const postGearCanDeploy = (postUseStarRef || postDom.body.landable) && !this.hyperSpeedActive && !this.hyperStopping;
+    this.updateAutoGear(postGearClearanceKm, postGearCanDeploy, isPlayingSim);
     const targetGear = this.gearDeployed || this.isLanded ? 1 : 0;
     this.gearDeployAnim = THREE.MathUtils.damp(this.gearDeployAnim, targetGear, 5.5, dt);
     for (const gp of this.builtShip.gearPivots) {
       const fold = 1 - this.gearDeployAnim;
-      gp.group.rotation.z = gp.baseAngle * this.gearDeployAnim + Math.sign(gp.baseAngle) * fold * 1.45;
+      gp.group.rotation.z = gp.baseAngle * this.gearDeployAnim;
+      gp.group.rotation.x = (gp.foldAngle ?? 0) * fold;
       gp.group.scale.y = 0.05 + 0.95 * this.gearDeployAnim;
       gp.group.visible = this.gearDeployAnim > 0.04;
     }
