@@ -169,6 +169,14 @@ export function createFlightHud(callbacks) {
       </button>
     </div>
 
+    <div class="eva-weapon-hud hidden" data-role="eva-weapon-hud" role="group" aria-label="EVA Weapon Slot">
+      <button type="button" tabindex="-1" data-action="eva-weapon" class="weapon-trigger-btn is-plasma" title="Equip / Unarm Plasma Pistol (1)">
+        <span class="weapon-dot"></span>
+        <span class="weapon-name" data-role="eva-weapon-name">PLASMA PISTOL</span>
+        <kbd>1</kbd>
+      </button>
+    </div>
+
     <div class="walk-dot" aria-hidden="true"></div>
     <div class="interact-prompt hidden" data-role="interact-prompt" aria-live="polite"></div>
 
@@ -261,6 +269,9 @@ export function createFlightHud(callbacks) {
 
   const muteBtn = root.querySelector('[data-role="mute-btn"]');
   const weaponsHudEl = root.querySelector('[data-role="weapons-hud"]');
+  const evaWeaponHudEl = root.querySelector('[data-role="eva-weapon-hud"]');
+  const evaWeaponBtn = root.querySelector('button[data-action="eva-weapon"]');
+  const evaWeaponNameEl = root.querySelector('[data-role="eva-weapon-name"]');
   const laserFireBtn = root.querySelector('button[data-fire="laser"]');
   const plasmaFireBtn = root.querySelector('button[data-fire="plasma"]');
   const surfaceControls = root.querySelector('[data-role="surface-controls"]');
@@ -378,6 +389,8 @@ export function createFlightHud(callbacks) {
       }
     } else if (action === 'antigrav') {
       callbacks.onToggleAntiGravity();
+    } else if (action === 'eva-weapon') {
+      callbacks.onToggleEvaWeapon?.();
     } else if (action === 'camera') {
       const order = ['chase', 'cockpit', 'orbit'];
       const cur = lastTelemetry?.cameraMode || 'chase';
@@ -415,6 +428,10 @@ export function createFlightHud(callbacks) {
     const atHelm = mode === 'helm';
     root.classList.toggle('on-foot', !!t.eva || walking);
     root.classList.toggle('walking', walking);
+    root.classList.toggle('eva', !!t.eva);
+    root.classList.toggle('eva-unarmed', !!t.eva && !t.eva.armed);
+    root.classList.toggle('eva-aim', !!t.eva?.armed && !!t.eva?.aimZoom);
+    root.classList.toggle('eva-run', !!t.eva?.running);
     const prompt = walking ? t.interior.prompt : null;
     promptEl.classList.toggle('hidden', !prompt);
     if (prompt) {
@@ -425,6 +442,12 @@ export function createFlightHud(callbacks) {
       }
     }
     weaponsHudEl.classList.toggle('hidden', !atHelm || !!t.hyperSpeedActive);
+    evaWeaponHudEl.classList.toggle('hidden', !t.eva);
+    if (t.eva) {
+      evaWeaponBtn?.classList.toggle('is-selected', !!t.eva.armed);
+      evaWeaponBtn?.classList.toggle('is-unarmed', !t.eva.armed);
+      if (evaWeaponNameEl) evaWeaponNameEl.textContent = t.eva.armed ? 'PLASMA PISTOL' : 'UNARMED';
+    }
     laserFireBtn?.classList.toggle('is-selected', t.selectedWeapon !== 'plasma');
     plasmaFireBtn?.classList.toggle('is-selected', t.selectedWeapon === 'plasma');
     surfaceControls.classList.toggle('hidden', !t.eva && !walking && !atHelm);
@@ -433,9 +456,11 @@ export function createFlightHud(callbacks) {
     } else if (atHelm) {
       surfaceControls.textContent = 'V Change view · Mouse steer · W/S Thrust · Q/E Roll · Click/J Laser · RMB/K Plasma · F Stand up';
     } else if (t.eva) {
-      const look = t.eva.mouseLocked ? 'Mouse look · Esc release' : 'Click or drag to look';
+      const look = t.eva.mouseLocked ? (t.eva.armed ? 'Mouse aim · Esc release' : 'Mouse orbit · Esc release') : (t.eva.armed ? 'Click/drag aim' : 'Drag orbit view');
       const board = t.eva.canBoard ? 'F Board' : 'Return to ship';
-      surfaceControls.textContent = `WASD Move · Space Jump · ${look} · Wheel Zoom · ${board} (${Math.round(t.eva.distanceM)} m)`;
+      surfaceControls.textContent = t.eva.armed
+        ? `1 Unarm · WASD Walk · Shift Run · Space Jump · Click/J Fire · RMB Zoom · ${look} · ${board} (${Math.round(t.eva.distanceM)} m)`
+        : `1 Plasma Pistol · WASD Walk · Shift Run · Space Jump · ${look} · Wheel Zoom · ${board} (${Math.round(t.eva.distanceM)} m)`;
     }
 
     const hyperOpacity = Math.max(0, Math.min(1, t.hyperSpeedFactor));
@@ -443,11 +468,14 @@ export function createFlightHud(callbacks) {
 
     const flashLaser = t.weaponFlashKind === 'laser';
     const flashPlasma = t.weaponFlashKind === 'plasma';
-    reticleWingsEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
-    reticleWingsEl.setAttribute('stroke-opacity', flashLaser || flashPlasma ? '0.98' : t.hyperSpeedActive ? '0.85' : '0.6');
-    reticleTopEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#67e8f9' : '#e2e8f0');
-    reticleDotEl.setAttribute('fill', flashLaser ? '#ff3333' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
-    reticleChevronEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#38e8ff' : t.hyperSpeedActive ? '#38bdf8' : '#f59e0b');
+    const evaDefaultColor = t.eva ? '#38e8ff' : '#e2e8f0';
+    const evaAccentColor = t.eva ? '#67e8f9' : '#f59e0b';
+    reticleWingsEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#a5f3fc' : t.hyperSpeedActive ? '#67e8f9' : evaDefaultColor);
+    reticleWingsEl.setAttribute('stroke-opacity', flashLaser || flashPlasma ? '0.98' : t.hyperSpeedActive || t.eva ? '0.88' : '0.6');
+    reticleTopEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#a5f3fc' : t.hyperSpeedActive ? '#67e8f9' : evaDefaultColor);
+    reticleDotEl.setAttribute('fill', flashLaser ? '#ff3333' : flashPlasma ? '#a5f3fc' : t.hyperSpeedActive ? '#38bdf8' : evaAccentColor);
+    reticleChevronEl.setAttribute('stroke', flashLaser ? '#ff4d4d' : flashPlasma ? '#a5f3fc' : t.hyperSpeedActive ? '#38bdf8' : evaAccentColor);
+    root.classList.toggle('reticle-flash', !!(flashLaser || flashPlasma));
 
     targetLabelEl.textContent = t.targetBodyName;
     domNameEl.textContent = t.dominantBodyName;

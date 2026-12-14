@@ -163,6 +163,7 @@ function initApp() {
     onToggleMute: handleToggleMute,
     onWeaponHold: (kind, active) => engine?.setWeaponHold(kind, active),
     onSelectWeapon: (kind) => engine?.setSelectedWeapon(kind),
+    onToggleEvaWeapon: () => engine?.toggleEvaWeapon(),
     onOpenMap: () => updateOverlay('map'),
     onOpenHangar: () => updateOverlay('hangar'),
     onPause: () => updateGameState('paused'),

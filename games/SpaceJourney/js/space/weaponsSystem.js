@@ -6,6 +6,9 @@ import {
   LASER_COOLDOWN_S,
   LASER_LIFETIME_S,
   LASER_SPEED_KMS,
+  PISTOL_PLASMA_COOLDOWN_S,
+  PISTOL_PLASMA_LIFETIME_S,
+  PISTOL_PLASMA_SPEED_KMS,
   PLASMA_COOLDOWN_S,
   PLASMA_LIFETIME_S,
   PLASMA_SPEED_KMS,
@@ -243,15 +246,20 @@ export class StarWarsWeaponsSystem {
     this.plasmaCoreMat = createPlasmaCoreMaterial();
     this.plasmaTailMat = createPlasmaTailMaterial();
 
-    // Dynamic muzzle flash PointLight that lights the fighter hull & solar wings when firing
+    // Dynamic muzzle flash PointLight that lights the fighter hull or astronaut when firing
     this.muzzleLight = new THREE.PointLight(0xff2820, 0, 0.095, 0);
     scene.add(this.muzzleLight);
     this.muzzleLightEnergy = 0;
     this.muzzleLightColor = new THREE.Color(0xff2820);
+    this.muzzleLightShipAnchored = true;
+    this.muzzleLightScenePos = new THREE.Vector3();
+    this._pistolRaycaster = new THREE.Raycaster();
+    this._pistolRaycaster.firstHitOnly = true;
 
     // Weapon state
     this.laserCooldown = 0;
     this.plasmaCooldown = 0;
+    this.pistolCooldown = 0;
     this.laserPairToggle = 0;
     this.selectedWeapon = "laser";
     this.laserRecoil = [];
@@ -327,6 +335,7 @@ export class StarWarsWeaponsSystem {
       this.group.add(mesh);
       this.plasmas.push({
         active: false,
+        isPistol: false,
         mesh,
         halo,
         posKm: [0, 0, 0],
@@ -355,8 +364,11 @@ export class StarWarsWeaponsSystem {
       this.group.add(sprite);
       this.muzzleFlashes.push({
         active: false,
+        anchoredToShip: true,
+        justSpawned: false,
         sprite,
         localOffset: new THREE.Vector3(),
+        posKm: [0, 0, 0],
         ageS: 0,
         durationS: 0.1,
         maxScale: 0.012
@@ -462,6 +474,8 @@ export class StarWarsWeaponsSystem {
   _spawnMuzzleFlash(localPos, isPlasma, shipScaleKm) {
     const slot = this.muzzleFlashes.find((m) => !m.active) || this.muzzleFlashes[0];
     slot.active = true;
+    slot.anchoredToShip = true;
+    slot.justSpawned = false;
     slot.ageS = 0;
     slot.durationS = isPlasma ? 0.17 : 0.085;
     slot.maxScale = (isPlasma ? 8.2 : 4.8) * shipScaleKm;
@@ -475,14 +489,32 @@ export class StarWarsWeaponsSystem {
     slot.sprite.visible = true;
   }
 
-  _spawnImpact(worldPosKm, normalVec, isPlasma) {
+  _spawnPistolMuzzleFlash(shipPos, muzzleScenePos) {
+    const slot = this.muzzleFlashes.find((m) => !m.active) || this.muzzleFlashes[0];
+    slot.active = true;
+    slot.anchoredToShip = false;
+    slot.justSpawned = true;
+    slot.ageS = 0;
+    slot.durationS = 0.09;
+    slot.maxScale = 0.00065;
+    slot.posKm[0] = shipPos[0] + muzzleScenePos.x;
+    slot.posKm[1] = shipPos[1] + muzzleScenePos.y;
+    slot.posKm[2] = shipPos[2] + muzzleScenePos.z;
+    slot.sprite.position.copy(muzzleScenePos);
+    slot.sprite.scale.setScalar(slot.maxScale * 0.6);
+    slot.sprite.material.color.setRGB(0.65, 2.8, 4.6);
+    slot.sprite.material.opacity = 1;
+    slot.sprite.visible = true;
+  }
+
+  _spawnImpact(worldPosKm, normalVec, isPlasma, isPistol = false) {
     const slot = this.impacts.find((imp) => !imp.active) || this.impacts[0];
     slot.active = true;
     slot.justSpawned = true;
     slot.ageS = 0;
-    slot.durationS = isPlasma ? 0.92 : 0.52;
-    slot.maxRadiusKm = isPlasma ? 0.036 : 0.017;
-    const liftKm = 0.0004;
+    slot.durationS = isPistol ? 0.34 : isPlasma ? 0.92 : 0.52;
+    slot.maxRadiusKm = isPistol ? 0.00055 : isPlasma ? 0.036 : 0.017;
+    const liftKm = isPistol ? 0.00008 : 0.0004;
     if (normalVec) {
       _vTmp.set(normalVec[0], normalVec[1], normalVec[2]).normalize();
       slot.posKm[0] = worldPosKm[0] + _vTmp.x * liftKm;
@@ -565,6 +597,7 @@ export class StarWarsWeaponsSystem {
     }
 
     if (firedAny) {
+      this.muzzleLightShipAnchored = true;
       this.muzzleLightColor.setHex(0xff241c);
       this.muzzleLightEnergy = Math.max(this.muzzleLightEnergy, 2.8);
     }
@@ -598,6 +631,8 @@ export class StarWarsWeaponsSystem {
       );
 
       slot.active = true;
+      slot.isPistol = false;
+      slot.mesh.scale.setScalar(1);
       slot.ageS = 0;
       slot.maxAgeS = PLASMA_LIFETIME_S;
       slot.posKm[0] = shipPos[0] + _vMuzzleWorld.x;
@@ -619,10 +654,43 @@ export class StarWarsWeaponsSystem {
     }
 
     if (firedAny) {
+      this.muzzleLightShipAnchored = true;
       this.muzzleLightColor.setHex(0x28d6ff);
       this.muzzleLightEnergy = Math.max(this.muzzleLightEnergy, 4.4);
     }
     return firedAny;
+  }
+
+  /**
+   * Fires a handheld plasma pistol bolt from the astronaut's weapon toward the crosshair target.
+   */
+  firePistolPlasma({ shipPos, muzzleScenePos, aimDir }) {
+    if (this.pistolCooldown > 0) return false;
+    const slot = this.plasmas.find((p) => !p.active) || this.plasmas[0];
+    this.pistolCooldown = PISTOL_PLASMA_COOLDOWN_S;
+
+    _vAimDir.copy(aimDir).normalize();
+    slot.active = true;
+    slot.isPistol = true;
+    slot.mesh.scale.setScalar(0.052);
+    slot.ageS = 0;
+    slot.maxAgeS = PISTOL_PLASMA_LIFETIME_S;
+    slot.posKm[0] = shipPos[0] + muzzleScenePos.x;
+    slot.posKm[1] = shipPos[1] + muzzleScenePos.y;
+    slot.posKm[2] = shipPos[2] + muzzleScenePos.z;
+    slot.velKmS[0] = _vAimDir.x * PISTOL_PLASMA_SPEED_KMS;
+    slot.velKmS[1] = _vAimDir.y * PISTOL_PLASMA_SPEED_KMS;
+    slot.velKmS[2] = _vAimDir.z * PISTOL_PLASMA_SPEED_KMS;
+    slot.mesh.quaternion.setFromUnitVectors(_vNegZ, _vAimDir);
+    slot.mesh.position.copy(muzzleScenePos);
+    slot.mesh.visible = true;
+
+    this._spawnPistolMuzzleFlash(shipPos, muzzleScenePos);
+    this.muzzleLightShipAnchored = false;
+    this.muzzleLightScenePos.copy(muzzleScenePos);
+    this.muzzleLightColor.setHex(0x28d6ff);
+    this.muzzleLightEnergy = Math.max(this.muzzleLightEnergy, 1.8);
+    return true;
   }
 
   /**
@@ -649,6 +717,7 @@ export class StarWarsWeaponsSystem {
   }) {
     this.laserCooldown = Math.max(0, this.laserCooldown - dt);
     this.plasmaCooldown = Math.max(0, this.plasmaCooldown - dt);
+    this.pistolCooldown = Math.max(0, this.pistolCooldown - dt);
 
     this.laserMat.uniforms.uTime.value = elapsedS;
     this.plasmaCoreMat.uniforms.uTime.value = elapsedS;
@@ -673,31 +742,61 @@ export class StarWarsWeaponsSystem {
       }
     }
 
-    // Dynamic weapon muzzle light illuminating the starfighter hull
+    // Dynamic weapon muzzle light illuminating the starfighter hull or astronaut
     this.muzzleLightEnergy = this.muzzleLightEnergy > 1e-3 ? this.muzzleLightEnergy * Math.exp(-16 * dt) : 0;
     if (this.muzzleLightEnergy > 0.01 && visible && !interiorActive) {
-      _vForward.set(0, 0, -1).applyQuaternion(shipQuat);
-      const offsetKm = (builtShip?.shipScaleKm ?? 0.00245) * 6.8;
-      this.muzzleLight.position.copy(_vForward).multiplyScalar(offsetKm);
+      if (this.muzzleLightShipAnchored) {
+        _vForward.set(0, 0, -1).applyQuaternion(shipQuat);
+        const offsetKm = (builtShip?.shipScaleKm ?? 0.00245) * 6.8;
+        this.muzzleLight.position.copy(_vForward).multiplyScalar(offsetKm);
+        this.muzzleLight.distance = 0.095;
+      } else {
+        this.muzzleLight.position.copy(this.muzzleLightScenePos);
+        this.muzzleLight.distance = 0.014;
+      }
       this.muzzleLight.color.copy(this.muzzleLightColor);
       this.muzzleLight.intensity = this.muzzleLightEnergy;
     } else {
       this.muzzleLight.intensity = 0;
     }
 
-    // Update ship-anchored muzzle flashes
+    const coRotQuatArr = coRotQuat && coRotCenterKm
+      ? [coRotQuat.x, coRotQuat.y, coRotQuat.z, coRotQuat.w]
+      : null;
+
+    // Update muzzle flashes (ship-anchored or world-anchored pistol flash)
     for (const m of this.muzzleFlashes) {
       if (!m.active) continue;
-      m.ageS += dt;
-      if (m.ageS >= m.durationS) {
-        m.active = false;
-        m.sprite.visible = false;
-        continue;
+      if (m.justSpawned) {
+        m.justSpawned = false;
+      } else {
+        m.ageS += dt;
+        if (m.ageS >= m.durationS) {
+          m.active = false;
+          m.sprite.visible = false;
+          continue;
+        }
+        if (!m.anchoredToShip) {
+          m.posKm[0] += frameShiftKm[0];
+          m.posKm[1] += frameShiftKm[1];
+          m.posKm[2] += frameShiftKm[2];
+          if (coRotQuatArr) {
+            rotateProjectileWithBody(m.posKm, null, coRotCenterKm, coRotQuatArr);
+          }
+        }
       }
       const t = m.ageS / m.durationS;
       const env = (1 - t) * (1 - t);
-      _vTmp.copy(m.localOffset).applyQuaternion(shipQuat);
-      m.sprite.position.copy(_vTmp);
+      if (m.anchoredToShip) {
+        _vTmp.copy(m.localOffset).applyQuaternion(shipQuat);
+        m.sprite.position.copy(_vTmp);
+      } else {
+        m.sprite.position.set(
+          m.posKm[0] - shipPos[0],
+          m.posKm[1] - shipPos[1],
+          m.posKm[2] - shipPos[2]
+        );
+      }
       m.sprite.scale.setScalar(m.maxScale * (0.55 + 0.65 * Math.sin(t * Math.PI)));
       m.sprite.material.opacity = env;
       m.sprite.visible = visible && !interiorActive;
@@ -706,9 +805,6 @@ export class StarWarsWeaponsSystem {
     // Precompute rough planet collision bound for fast culling
     const checkBody = dominantBody && dominantBodyPos && dominantBody.landable;
     const maxBodyR = checkBody ? dominantBody.radius + (dominantBody.terrain?.maxElevation ?? 0) + 1.5 : 0;
-    const coRotQuatArr = coRotQuat && coRotCenterKm
-      ? [coRotQuat.x, coRotQuat.y, coRotQuat.z, coRotQuat.w]
-      : null;
 
     const sampleBodySurfaceRadiusKm = (worldDir) => {
       const localDir = worldToBodyLocal(dominantBody, simTimeS, worldDir);
@@ -750,6 +846,39 @@ export class StarWarsWeaponsSystem {
           b.halo.scale.setScalar(0.021 * pulse);
         }
 
+        // Check swept ship hull hit for handheld pistol bolts near the landed ship
+        if (b.isPistol && !interiorActive && builtShip?.root?.visible) {
+          const sx = startPos[0] - shipPos[0];
+          const sy = startPos[1] - shipPos[1];
+          const sz = startPos[2] - shipPos[2];
+          if (sx * sx + sy * sy + sz * sz < 0.004) {
+            _vMuzzleWorld.set(sx, sy, sz);
+            _vAimDir.set(b.posKm[0] - startPos[0], b.posKm[1] - startPos[1], b.posKm[2] - startPos[2]);
+            const segLen = _vAimDir.length();
+            if (segLen > 1e-6) {
+              _vAimDir.divideScalar(segLen);
+              this._pistolRaycaster.set(_vMuzzleWorld, _vAimDir);
+              this._pistolRaycaster.near = 0;
+              this._pistolRaycaster.far = segLen;
+              const hits = this._pistolRaycaster.intersectObject(builtShip.root, true);
+              const hit = hits.find((h) => h.object.visible && !h.object.material?.transparent && h.object !== builtShip.contactShadow);
+              if (hit) {
+                b.active = false;
+                b.mesh.visible = false;
+                const hitWorld = [shipPos[0] + hit.point.x, shipPos[1] + hit.point.y, shipPos[2] + hit.point.z];
+                let hitNormal = [0, 1, 0];
+                if (hit.face) {
+                  _vTmp.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
+                  hitNormal = [_vTmp.x, _vTmp.y, _vTmp.z];
+                }
+                this._spawnImpact(hitWorld, hitNormal, true, true);
+                onImpact?.("plasma", hit.distance + Math.hypot(sx, sy, sz));
+                continue;
+              }
+            }
+          }
+        }
+
         // Check swept surface impact against dominant landable body
         if (checkBody) {
           const segDx = b.posKm[0] - startPos[0];
@@ -764,7 +893,7 @@ export class StarWarsWeaponsSystem {
             : 0;
           const minDist = Math.hypot(fx + segDx * tClosest, fy + segDy * tClosest, fz + segDz * tClosest);
           if (minDist < maxBodyR) {
-            const steps = Math.max(4, Math.min(16, Math.ceil(Math.sqrt(segLenSq) / 0.02)));
+            const steps = Math.max(4, Math.min(16, Math.ceil(Math.sqrt(segLenSq) / (b.isPistol ? 0.002 : 0.02))));
             const hit = findSweptTerrainHit(startPos, b.posKm, dominantBodyPos, sampleBodySurfaceRadiusKm, steps);
             if (hit) {
               const hitLocalDir = worldToBodyLocal(dominantBody, simTimeS, hit.dir);
@@ -783,7 +912,7 @@ export class StarWarsWeaponsSystem {
               }
               b.active = false;
               b.mesh.visible = false;
-              this._spawnImpact(hit.hitPos, hitNormal, isPlasma);
+              this._spawnImpact(hit.hitPos, hitNormal, isPlasma, !!b.isPistol);
               const distFromShipKm = Math.hypot(
                 hit.hitPos[0] - shipPos[0],
                 hit.hitPos[1] - shipPos[1],

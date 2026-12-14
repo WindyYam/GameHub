@@ -350,6 +350,19 @@ input {
   top: 50%;
   transform: translate(-50%, -50%);
   pointer-events: none;
+  transition: transform 0.14s ease-out;
+}
+
+.flight-hud.eva-run .center-reticle {
+  transform: translate(-50%, -50%) scale(1.16);
+}
+
+.flight-hud.eva-aim .center-reticle {
+  transform: translate(-50%, -50%) scale(0.84);
+}
+
+.flight-hud.reticle-flash .center-reticle {
+  transform: translate(-50%, -50%) scale(1.22);
 }
 
 .nav-marker {
@@ -564,9 +577,36 @@ input {
   display: none;
 }
 
-.flight-hud.on-foot :is(.center-reticle, .nav-marker, .telemetry-sec-grid, .telemetry-env-row,
+.flight-hud.on-foot :is(.nav-marker, .telemetry-sec-grid, .telemetry-env-row,
   .mobile-roll-controls, .weapons-hud, .dock-toggle-btn, .flight-dock) {
   display: none;
+}
+
+.flight-hud.walking .center-reticle,
+.flight-hud.eva-unarmed .center-reticle {
+  display: none;
+}
+
+.eva-weapon-hud {
+  position: fixed;
+  right: 1rem;
+  bottom: 1.5rem;
+  z-index: 21;
+  pointer-events: auto;
+}
+
+.weapon-trigger-btn.is-selected.is-plasma {
+  border-color: rgba(56, 226, 255, 0.78);
+  background: rgba(8, 28, 46, 0.88);
+}
+
+.weapon-trigger-btn.is-unarmed {
+  opacity: 0.68;
+}
+
+.weapon-trigger-btn.is-unarmed .weapon-dot {
+  background: #64748b;
+  box-shadow: none;
 }
 
 .weapons-hud {

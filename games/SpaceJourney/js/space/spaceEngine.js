@@ -24,7 +24,7 @@ import {
 } from "./orbitalMechanics.js";
 import { HyperdriveVisual } from "./hyperdriveVisual.js";
 import { HyperTrail } from "./hyperTrail.js";
-import { StarWarsWeaponsSystem } from "./weaponsSystem.js";
+import { StarWarsWeaponsSystem, findSweptTerrainHit } from "./weaponsSystem.js";
 import { BloomPass } from "./bloomPass.js";
 import { LensFlare } from "./lensFlare.js";
 import { PlanetVisual } from "./planetTerrain.js";
@@ -117,6 +117,8 @@ _flareRaycaster.firstHitOnly = true;
 const _flareNdc = new THREE.Vector2();
 const _flareSamples = [[0, 0]];
 for (let i = 0; i < 8; i++) _flareSamples.push([Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
+const _evaRaycaster = new THREE.Raycaster();
+_evaRaycaster.firstHitOnly = true;
 const _vAxisX = new THREE.Vector3(1, 0, 0);
 const _vAxisY = new THREE.Vector3(0, 1, 0);
 const _vAxisZ = new THREE.Vector3(0, 0, 1);
@@ -199,6 +201,12 @@ class SpaceFlightEngine {
   selectedWeapon = "laser";
   fireLaserHold = false;
   firePlasmaHold = false;
+  fireEvaPlasmaHold = false;
+  evaAimZoom = false;
+  evaAimZoomFactor = 0;
+  evaArmedFactor = 1;
+  evaPistolRecoil = 0;
+  evaAimTargetScene = new THREE.Vector3();
   pointerDragDist = 0;
   weaponFlashKind = null;
   weaponFlashUntilS = 0;
@@ -739,6 +747,8 @@ class SpaceFlightEngine {
       this.keys.clear();
       this.fireLaserHold = false;
       this.firePlasmaHold = false;
+      this.fireEvaPlasmaHold = false;
+      this.evaAimZoom = false;
       this.releaseEvaMouse();
       this.audio.silenceLoops();
     }
@@ -749,6 +759,8 @@ class SpaceFlightEngine {
       this.keys.clear();
       this.fireLaserHold = false;
       this.firePlasmaHold = false;
+      this.fireEvaPlasmaHold = false;
+      this.evaAimZoom = false;
       this.releaseEvaMouse();
     }
     if (view === "hangar") {
@@ -1070,7 +1082,7 @@ class SpaceFlightEngine {
     dom.addEventListener("webglcontextlost", this.onContextLost);
   }
   onContextMenu = (e) => {
-    if (this.gameState === "playing" && this.overlayView === "none" && this.interiorMode === "helm") {
+    if (this.gameState === "playing" && this.overlayView === "none" && (this.interiorMode === "helm" || this.eva)) {
       e.preventDefault();
     }
   };
@@ -1085,6 +1097,8 @@ class SpaceFlightEngine {
     this.rollInput = 0;
     this.fireLaserHold = false;
     this.firePlasmaHold = false;
+    this.fireEvaPlasmaHold = false;
+    this.evaAimZoom = false;
   };
   onVisibilityChange = () => {
     if (document.hidden) this.onWindowBlur();
@@ -1106,6 +1120,8 @@ class SpaceFlightEngine {
       else this.interactInterior();
     } else if (this.eva) {
       if (code === "Space") jumpEva(this.eva, this.eva.frame.body.surfaceGravity);
+      else if (code === "Digit1") this.toggleEvaWeapon();
+      else if ((code === "KeyJ" || code === "KeyK") && this.eva.armed) this.fireEvaPlasma();
     } else if (this.interiorMode === "walk") {
       // On foot inside the ship: movement keys are read by the cabin walker, flight keys are inert.
     } else {
@@ -1205,7 +1221,11 @@ class SpaceFlightEngine {
   onPointerDown = (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === "mouse" && e.button === 2) {
-      if (this.canFireWeapons) {
+      if (this.controllingEva && this.eva.armed) {
+        e.preventDefault();
+        this.audio.unlock();
+        this.evaAimZoom = true;
+      } else if (this.canFireWeapons) {
         e.preventDefault();
         this.audio.unlock();
         this.firePlasmaHold = true;
@@ -1216,7 +1236,13 @@ class SpaceFlightEngine {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     this.audio.unlock();
     const lockMouse = this.controllingOnFoot && e.pointerType === "mouse";
-    if (lockMouse && document.pointerLockElement === this.renderer.domElement) return;
+    if (lockMouse && document.pointerLockElement === this.renderer.domElement) {
+      if (this.controllingEva && this.eva.armed) {
+        this.fireEvaPlasmaHold = true;
+        this.fireEvaPlasma();
+      }
+      return;
+    }
     this.isDragging = true;
     this.activePointerId = e.pointerId;
     this.lastPointerX = e.clientX;
@@ -1258,20 +1284,26 @@ class SpaceFlightEngine {
   onPointerUp = (e) => {
     if (e.pointerType === "mouse" && e.button === 2) {
       this.firePlasmaHold = false;
+      this.evaAimZoom = false;
       return;
+    }
+    if (e.pointerType === "mouse" && e.button === 0) {
+      this.fireEvaPlasmaHold = false;
     }
     if (e.pointerId !== this.activePointerId) return;
     const wasQuickClick = this.pointerDragDist < 6;
     this.isDragging = false;
     this.activePointerId = null;
-    if (wasQuickClick && this.canFireWeapons) {
+    if (wasQuickClick && this.controllingEva && this.eva.armed) {
+      this.fireEvaPlasma();
+    } else if (wasQuickClick && this.canFireWeapons) {
       if (this.selectedWeapon === "plasma") this.firePlasma();
       else this.fireLaser();
     }
   };
   onWheel = (e) => {
     if (this.controllingEva) {
-      this.eva.distance = THREE.MathUtils.clamp(this.eva.distance + Math.sign(e.deltaY) * 0.35, 2.7, 8);
+      this.eva.distance = THREE.MathUtils.clamp(this.eva.distance + Math.sign(e.deltaY) * 0.35, 2.2, 8);
     } else if (this.walkingInside) {
       // nothing to zoom while walking the cabin
     } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
@@ -1648,7 +1680,8 @@ class SpaceFlightEngine {
       const targetTemp = 22 + heatRate * (1.15 - this.shipSpecs.heatTolerance * 4e-3);
       this.hullTempC = THREE.MathUtils.damp(this.hullTempC, Math.min(950, targetTemp), 2.8, dt);
     }
-    if (this.eva) this.updateEva(isPlayingSim ? dt : 0, moveFwd, moveRight);
+    const evaRunning = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    if (this.eva) this.updateEva(isPlayingSim ? dt : 0, moveFwd, moveRight, evaRunning);
     // Sun surface: touch down on the photosphere the same way planets are landed on
     if (!this.isLanded && !this.hyperSpeedActive && !this.hyperStopping) {
       const starR = this.system.star.radius;
@@ -1811,6 +1844,10 @@ class SpaceFlightEngine {
       if (this.firePlasmaHold || this.keys.has("KeyK")) {
         this.firePlasma();
       }
+    } else if (this.controllingEva && this.eva.armed) {
+      if (this.fireEvaPlasmaHold || this.keys.has("KeyJ") || this.keys.has("KeyK")) {
+        this.fireEvaPlasma();
+      }
     }
     this.updateInterior(dt, walkFwd, walkRight);
     this.updateCamera(dt, postWorldDir, postTerrainAltKm);
@@ -1866,6 +1903,16 @@ class SpaceFlightEngine {
     if (!this.isLanded || !this.landedBodyId || this.landedBodyId === STAR_BODY_ID || this.hyperSpeedActive || this.hyperStopping) return;
     this.enterEva();
   }
+  toggleEvaWeapon() {
+    if (!this.eva) return;
+    this.eva.armed = !this.eva.armed;
+    if (!this.eva.armed) {
+      this.fireEvaPlasmaHold = false;
+      this.evaAimZoom = false;
+    }
+    this.audio.playChime(this.eva.armed ? 640 : 420);
+    this.flushTelemetryNow();
+  }
   enterEva() {
     const body = this.findBody(this.landedBodyId);
     if (!body) return;
@@ -1883,9 +1930,14 @@ class SpaceFlightEngine {
       this.scene.add(this.evaModel.group);
     }
     this.evaModel.group.visible = true;
+    this.fireEvaPlasmaHold = false;
+    this.evaAimZoom = false;
+    this.evaAimZoomFactor = 0;
+    this.evaArmedFactor = 1;
+    this.evaPistolRecoil = 0;
     this.timeWarp = 1;
     this.audio.playChime(520);
-    this.updateEva(0, 0, 0);
+    this.updateEva(0, 0, 0, false);
     this.lockEvaMouse();
     this.flushTelemetryNow();
   }
@@ -1901,6 +1953,10 @@ class SpaceFlightEngine {
     if (!this.eva) return;
     this.releaseEvaMouse();
     this.keys.clear();
+    this.fireEvaPlasmaHold = false;
+    this.evaAimZoom = false;
+    this.evaAimZoomFactor = 0;
+    this.evaPistolRecoil = 0;
     this.eva = null;
     this.evaModel.group.visible = false;
   }
@@ -1912,11 +1968,93 @@ class SpaceFlightEngine {
     normal.fromArray(surface.normal);
     return surface.surfaceRadiusKm;
   }
-  updateEva(dt, moveFwd, moveRight) {
+  computeEvaCameraPose(outCamPos, outLookPos) {
+    const { frame: f, height, distance, pitch } = this.eva;
+    const armedT = this.evaArmedFactor;
+    const zoomT = this.evaAimZoomFactor * armedT;
+    const effDist = THREE.MathUtils.lerp(distance, Math.min(distance, 2.25), zoomT);
+    const armedRightOffset = THREE.MathUtils.lerp(0.00062, 0.00054, zoomT);
+    const rightOffset = THREE.MathUtils.lerp(0, armedRightOffset, armedT);
+    const armedLookUp = THREE.MathUtils.lerp(1.7, 1.68, zoomT);
+    const lookUp = THREE.MathUtils.lerp(1.15, armedLookUp, armedT) + height * 0.84;
+    outLookPos.copy(this.evaModel.group.position)
+      .addScaledVector(f.up, lookUp * 0.001)
+      .addScaledVector(f.right, rightOffset);
+    outCamPos.copy(outLookPos)
+      .addScaledVector(f.fwd, -Math.cos(pitch) * effDist * 0.001)
+      .addScaledVector(f.up, Math.sin(pitch) * effDist * 0.001);
+    const radial = _vB.copy(outCamPos).sub(f.center);
+    const radiusKm = radial.length();
+    const dir = worldToBodyLocal(f.body, this.simTimeS, radial.normalize().toArray());
+    const floor = this.evaGroundRadius(f.body, dir) + 0.00032;
+    if (radiusKm < floor) outCamPos.addScaledVector(radial, floor - radiusKm);
+    return effDist;
+  }
+  computeEvaAimTarget(camPos, camLook, effDistM, outTarget) {
+    const f = this.eva.frame;
+    const camDir = _vAimFwd.copy(camLook).sub(camPos).normalize();
+    const minT = effDistM * 0.001 + 0.00045;
+    const maxT = 0.25;
+    let bestT = maxT;
+    if (this.builtShip?.root?.visible) {
+      _evaRaycaster.set(camPos, camDir);
+      _evaRaycaster.near = minT;
+      _evaRaycaster.far = bestT;
+      const hits = _evaRaycaster.intersectObject(this.builtShip.root, true);
+      const hit = hits.find((h) => h.object.visible && !h.object.material?.transparent && h.object !== this.builtShip.contactShadow);
+      if (hit && hit.distance < bestT) bestT = hit.distance;
+    }
+    const startPos = [
+      camPos.x + camDir.x * minT,
+      camPos.y + camDir.y * minT,
+      camPos.z + camDir.z * minT
+    ];
+    const endPos = [
+      camPos.x + camDir.x * bestT,
+      camPos.y + camDir.y * bestT,
+      camPos.z + camDir.z * bestT
+    ];
+    const centerArr = [f.center.x, f.center.y, f.center.z];
+    const terrainHit = findSweptTerrainHit(
+      startPos,
+      endPos,
+      centerArr,
+      (worldDir) => this.evaGroundRadius(f.body, worldToBodyLocal(f.body, this.simTimeS, worldDir)),
+      10
+    );
+    if (terrainHit) {
+      outTarget.set(terrainHit.hitPos[0], terrainHit.hitPos[1], terrainHit.hitPos[2]);
+      return;
+    }
+    outTarget.copy(camPos).addScaledVector(camDir, bestT);
+  }
+  fireEvaPlasma() {
+    if (!this.controllingEva || !this.eva.armed || !this.weapons || !this.evaModel?.muzzle) return false;
+    this.audio.unlock();
+    this.evaModel.group.updateMatrixWorld(true);
+    this.evaModel.muzzle.getWorldPosition(_vD);
+    const aimDir = _vProj.copy(this.evaAimTargetScene).sub(_vD);
+    if (aimDir.lengthSq() < 1e-10) aimDir.copy(this.eva.frame.fwd);
+    aimDir.normalize();
+    const fired = this.weapons.firePistolPlasma({
+      shipPos: this.shipPos,
+      muzzleScenePos: _vD,
+      aimDir
+    });
+    if (fired) {
+      this.evaPistolRecoil = 1;
+      this.audio.playPlasmaPistolShot();
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.015);
+      this.weaponFlashKind = "plasma";
+      this.weaponFlashUntilS = this.elapsedRealS + 0.14;
+    }
+    return fired;
+  }
+  updateEva(dt, moveFwd, moveRight, running = false) {
     const e = this.eva;
     const t = this.simTimeS;
     const body = this.findBody(this.landedBodyId);
-    stepEva(e, dt, moveFwd, moveRight, e.frame?.radiusKm ?? body.radius, body.surfaceGravity);
+    stepEva(e, dt, moveFwd, moveRight, e.frame?.radiusKm ?? body.radius, body.surfaceGravity, running);
     const normal = _vC;
     const radiusKm = this.evaGroundRadius(body, e.localDir, normal);
     const up = new THREE.Vector3(...rotateBodyLocalToWorld(body, t, e.localDir)).normalize();
@@ -1931,25 +2069,39 @@ class SpaceFlightEngine {
     model.group.rotateY(-e.facingYaw);
     normal.fromArray(rotateBodyLocalToWorld(body, t, normal.toArray()));
     normal.applyQuaternion(_qA.copy(model.group.quaternion).invert());
-    model.animate(e, normal);
+
+    if (!e.armed) this.evaAimZoom = false;
+    this.evaArmedFactor += ((e.armed ? 1 : 0) - this.evaArmedFactor) * (1 - Math.exp(-12 * dt));
+    this.evaAimZoomFactor += ((this.evaAimZoom ? 1 : 0) - this.evaAimZoomFactor) * (1 - Math.exp(-14 * dt));
+    this.evaPistolRecoil = this.evaPistolRecoil > 1e-4 ? this.evaPistolRecoil * Math.exp(-14 * dt) : 0;
+    const effDistM = this.computeEvaCameraPose(_vCamPos, _vCamLook);
+    let targetLocal = null;
+    if (e.armed) {
+      this.computeEvaAimTarget(_vCamPos, _vCamLook, effDistM, this.evaAimTargetScene);
+      targetLocal = _vProj.copy(this.evaAimTargetScene)
+        .sub(model.group.position)
+        .applyQuaternion(_qB.copy(model.group.quaternion).invert())
+        .multiplyScalar(1000);
+    }
+    model.animate(e, normal, { targetLocal, armed: e.armed, recoil: this.evaPistolRecoil });
+    model.group.updateMatrixWorld(true);
   }
-  updateEvaCamera() {
-    const { frame: f, height, distance, pitch } = this.eva;
-    const look = _vCamLook.copy(this.evaModel.group.position)
-      .addScaledVector(f.up, (1.08 + height * 0.84) * 0.001)
-      .addScaledVector(f.right, 0.00037);
-    const camPos = this.camera.position.copy(look)
-      .addScaledVector(f.fwd, -Math.cos(pitch) * distance * 0.001)
-      .addScaledVector(f.up, Math.sin(pitch) * distance * 0.001);
-    const radial = _vB.copy(camPos).sub(f.center);
-    const radiusKm = radial.length();
-    const dir = worldToBodyLocal(f.body, this.simTimeS, radial.normalize().toArray());
-    const floor = this.evaGroundRadius(f.body, dir) + 0.00032;
-    if (radiusKm < floor) camPos.addScaledVector(radial, floor - radiusKm);
-    this.camera.up.copy(f.up);
-    this.camera.lookAt(look);
-    this.currentCamPos.copy(camPos);
-    this.currentCamUp.copy(f.up);
+  updateEvaCamera(dt = 0.016) {
+    this.computeEvaCameraPose(_vCamPos, _vCamLook);
+    this.camera.position.copy(_vCamPos);
+    this.camera.up.copy(this.eva.frame.up);
+    this.camera.lookAt(_vCamLook);
+    const targetFov = THREE.MathUtils.lerp(
+      56 + 3.5 * (this.eva.runBlend ?? 0),
+      44,
+      this.evaAimZoomFactor * this.evaArmedFactor
+    );
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 12, dt);
+      this.camera.updateProjectionMatrix();
+    }
+    this.currentCamPos.copy(_vCamPos);
+    this.currentCamUp.copy(this.eva.frame.up);
   }
   updateInterior(dt, walkFwd, walkRight) {
     const it = this.interior;
@@ -2013,7 +2165,7 @@ class SpaceFlightEngine {
     this.hangarFillLight.position.copy(_vUp).addScaledVector(_vRight, -0.85).addScaledVector(_vForward, -0.48);
     this.hangarFillLight.intensity = 0.74 * THREE.MathUtils.smoothstep(terrainAltKm, 2, 55);
     if (this.eva && this.gameState === "playing" && this.overlayView === "none") {
-      this.updateEvaCamera();
+      this.updateEvaCamera(dt);
       return;
     }
     if (this.gameState === "title") {
@@ -2365,6 +2517,10 @@ class SpaceFlightEngine {
       },
       eva: this.eva && {
         speed: this.eva.speed, height: this.eva.height,
+        armed: !!this.eva.armed,
+        running: !!this.eva.running,
+        runBlend: this.eva.runBlend ?? 0,
+        aimZoom: !!this.evaAimZoom,
         distanceM: this.eva.frame.distanceKm * 1000,
         canBoard: this.eva.frame.distanceKm <= EVA_BOARD_RANGE_KM,
         mouseLocked: document.pointerLockElement === this.renderer.domElement

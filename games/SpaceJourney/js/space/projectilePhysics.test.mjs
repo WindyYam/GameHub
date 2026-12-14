@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   CONVERGENCE_DIST_KM,
   LASER_SPEED_KMS,
+  PISTOL_PLASMA_COOLDOWN_S,
+  PISTOL_PLASMA_SPEED_KMS,
   PLASMA_SPEED_KMS,
   advanceProjectilePosition,
   computeConvergentAimDirection,
@@ -14,6 +16,8 @@ import {
 test("projectile speeds are substantially faster than original 0.52/0.31 km/s while remaining trackable", () => {
   assert.ok(LASER_SPEED_KMS >= 6 && LASER_SPEED_KMS <= 12, `expected balanced fast laser speed, got ${LASER_SPEED_KMS}`);
   assert.ok(PLASMA_SPEED_KMS >= 3 && PLASMA_SPEED_KMS < LASER_SPEED_KMS, `expected plasma speed slower than laser, got ${PLASMA_SPEED_KMS}`);
+  assert.ok(PISTOL_PLASMA_SPEED_KMS >= 0.1 && PISTOL_PLASMA_SPEED_KMS < 1.0, `expected handheld pistol speed, got ${PISTOL_PLASMA_SPEED_KMS}`);
+  assert.ok(PISTOL_PLASMA_COOLDOWN_S > 0 && PISTOL_PLASMA_COOLDOWN_S < 0.5);
 });
 
 test("default aim targets infinitely far away so wing cannons fire parallel along ship forward", () => {

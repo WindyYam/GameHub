@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { vecDot, vecLen, vecSub } from "./orbitalMechanics.js";
 import {
-  ANKLE_HEIGHT, LEG_SEGMENT, createEva, gaitPose, jumpEva, legPose, lookEva, stepEva
+  ANKLE_HEIGHT, LEG_SEGMENT, RUN_SPEED, WALK_SPEED, createEva, gaitPose, jumpEva, legPose, lookEva, stepEva
 } from "./evaMotion.js";
 
 const start = () => createEva([0, 1, 0], [0, 0, -1]);
@@ -74,4 +74,42 @@ test("boots plant without sliding and clear the floor throughout the swing", () 
     distance += 0.002 * e.speed;
   }
   assert.equal(lifts.size, 2);
+});
+
+test("running accelerates to RUN_SPEED while keeping gait and crosshair alignment", () => {
+  const e = start();
+  lookEva(e, 0.4, -0.2);
+  for (let i = 0; i < 60; i++) stepEva(e, 1 / 60, 1, 0, 1500, 9.81, true);
+  assert.equal(e.running, true);
+  assert.ok(e.speed > WALK_SPEED + 1.5 && e.speed <= RUN_SPEED + 1e-6);
+  assert.ok(Math.abs(e.facingYaw) < 1e-3, "astronaut body stays aligned with crosshair yaw");
+  const pose = gaitPose(e);
+  assert.ok(pose.run > 0.7 && pose.walk === 1);
+
+  // Strafing right turns pelvis right (~-pi/2) while keeping facingYaw aligned with crosshair
+  for (let i = 0; i < 40; i++) stepEva(e, 1 / 60, 0, 1, 1500, 9.81, false);
+  assert.ok(Math.abs(e.facingYaw) < 1e-3);
+  assert.ok(e.pelvisYaw < -1.1 && e.pelvisYaw > -1.65, `expected right pelvis turn, got ${e.pelvisYaw}`);
+
+  // Strafing left turns pelvis left (~+pi/2)
+  for (let i = 0; i < 60; i++) stepEva(e, 1 / 60, 0, -1, 1500, 9.81, false);
+  assert.ok(e.pelvisYaw > 1.1 && e.pelvisYaw < 1.65, `expected left pelvis turn, got ${e.pelvisYaw}`);
+
+  // Backpedaling with right input keeps pelvis forward-angled and reverses stride
+  for (let i = 0; i < 40; i++) stepEva(e, 1 / 60, -1, 1, 1500, 9.81, true);
+  assert.ok(Math.abs(e.facingYaw) < 1e-3);
+  assert.ok(e.moveForward < -0.5 && e.moveRight > 0.5);
+});
+
+test("unarmed mode lets camera orbit 360 degrees around astronaut without snapping body yaw", () => {
+  const e = start();
+  e.armed = false;
+  lookEva(e, Math.PI, 0.1);
+  for (let i = 0; i < 60; i++) stepEva(e, 1 / 60, 0, 0, 1500, 9.81, false);
+  assert.ok(Math.abs(Math.abs(e.facingYaw) - Math.PI) < 1e-6, `expected 180-deg front-view orbit angle, got ${e.facingYaw}`);
+  assert.equal(e.pelvisYaw, 0);
+
+  // Walking while unarmed turns the astronaut into the velocity direction
+  for (let i = 0; i < 60; i++) stepEva(e, 1 / 60, 1, 0, 1500, 9.81, false);
+  assert.ok(Math.abs(e.facingYaw) < 1e-3);
 });

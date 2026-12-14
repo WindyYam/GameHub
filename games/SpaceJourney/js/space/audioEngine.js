@@ -476,6 +476,48 @@ class SpaceAudioEngine {
       src.stop(now + 0.38);
     }
   }
+  playPlasmaPistolShot() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const jitter = 0.95 + Math.random() * 0.1;
+
+    // Punchy handheld plasma pulse
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(1180 * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(175 * jitter, now + 0.14);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.Q.value = 2.6;
+    bp.frequency.setValueAtTime(2100 * jitter, now);
+    bp.frequency.exponentialRampToValueAtTime(360, now + 0.14);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    // Compact low-end kick
+    const thump = ctx.createOscillator();
+    thump.type = "sine";
+    thump.frequency.setValueAtTime(240 * jitter, now);
+    thump.frequency.exponentialRampToValueAtTime(62, now + 0.12);
+    const thumpG = ctx.createGain();
+    thumpG.gain.setValueAtTime(0.001, now);
+    thumpG.gain.linearRampToValueAtTime(0.22, now + 0.006);
+    thumpG.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    thump.connect(thumpG);
+    thumpG.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.14);
+  }
   playWeaponImpact(kind, distKm = 0.2) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted || !this.noiseBuffer) return;
     const atten = Math.max(0.06, Math.min(1, 1 / (1 + distKm * 1.4)));

@@ -65,6 +65,7 @@ export function buildAstronautModel(textures) {
     clearcoat: 1, clearcoatRoughness: 0.07, envMapIntensity: 2.1
   });
   const light = material(0xa9faff, 0.2, 0.22, { emissive: 0x29daff, emissiveIntensity: 1.6 });
+  const plasmaCore = material(0xbffcff, 0.15, 0.1, { emissive: 0x22d3ee, emissiveIntensity: 2.4 });
 
   function add(parent, obj, x, y, z) {
     obj.position.set(x, y, z);
@@ -163,6 +164,7 @@ export function buildAstronautModel(textures) {
     box(ankle, trim, 0, -0.034, -0.165, 0.204, 0.077, 0.104, 0.035);
 
     const shoulder = pivot(torso, side * 0.288, 0.424, 0);
+    if (side === 1) shoulder.rotation.order = "YXZ";
     sleeve(shoulder, 0.312, 0.095);
     oval(shoulder, shell, 0, 0, 0, 0.109, 0.112, 0.12);
     band(shoulder, accent, -0.097, 0.099, 0.055);
@@ -178,29 +180,120 @@ export function buildAstronautModel(textures) {
     limbs.push({ side, hip, knee, ankle, shoulder, elbow, wrist });
   }
 
-  function animate(e, normal) {
+  // Right-hand plasma pistol (wrist local: -Y = barrel forward, -Z = top, +Z = grip down)
+  const rightWrist = limbs.find(l => l.side === 1).wrist;
+  const pistol = pivot(rightWrist, 0, -0.075, -0.01);
+  pistol.name = "plasma-pistol";
+  const grip = pivot(pistol, 0, 0.008, 0.046);
+  grip.rotation.x = 0.2;
+  box(grip, rubber, 0, 0, 0, 0.042, 0.056, 0.125, 0.014);
+  box(grip, trim, 0, 0, 0.066, 0.046, 0.062, 0.02, 0.008);
+  box(pistol, trim, 0, -0.046, 0.024, 0.022, 0.046, 0.034, 0.007);
+  box(pistol, joint, 0, -0.078, -0.024, 0.05, 0.215, 0.054, 0.015);
+  box(pistol, shell, 0, -0.095, -0.056, 0.054, 0.228, 0.044, 0.013);
+  box(pistol, accent, 0, -0.026, -0.064, 0.058, 0.066, 0.024, 0.008);
+  box(pistol, plasmaCore, 0, -0.145, -0.052, 0.06, 0.115, 0.018, 0.006);
+  box(pistol, plasmaCore, 0, -0.138, -0.074, 0.02, 0.118, 0.014, 0.005);
+  mesh(pistol, trim, new THREE.CylinderGeometry(0.023, 0.027, 0.048, 16), 0, -0.224, -0.048);
+  mesh(pistol, plasmaCore, new THREE.CylinderGeometry(0.014, 0.014, 0.016, 14), 0, -0.248, -0.048);
+  const muzzle = pivot(pistol, 0, -0.26, -0.048);
+  muzzle.name = "plasma-pistol-muzzle";
+
+  const _aimLocal = new THREE.Vector3();
+  const _aimTorso = new THREE.Vector3();
+  const _invTorsoQ = new THREE.Quaternion();
+  const _pelvisTorsoQ = new THREE.Quaternion();
+  const _shoulderLocal = new THREE.Vector3();
+  const _pelvisNormal = new THREE.Vector3();
+  const _shadowUp = new THREE.Vector3(0, 0, 1);
+
+  function animate(e, normal, aim) {
+    const armed = aim?.armed ?? (e.armed !== false);
+    pistol.visible = armed;
+    const pelvisYaw = e.pelvisYaw ?? 0;
+    _pelvisNormal.copy(normal).applyAxisAngle(_shadowUp.set(0, 1, 0), -pelvisYaw);
+    _shadowUp.set(0, 0, 1);
     const groundWeight = 1 - Math.min(1, e.height / 0.28);
-    const slope = groundWeight / Math.max(0.94, normal.y);
-    const pose = gaitPose(e, THREE.MathUtils.clamp(normal.z * slope, -0.35, 0.35),
-      THREE.MathUtils.clamp(-normal.x * slope, -0.35, 0.35));
-    const { hips, walk, air, sway, swing } = pose;
+    const slope = groundWeight / Math.max(0.94, _pelvisNormal.y);
+    const pose = gaitPose(e, THREE.MathUtils.clamp(_pelvisNormal.z * slope, -0.35, 0.35),
+      THREE.MathUtils.clamp(-_pelvisNormal.x * slope, -0.35, 0.35));
+    const { hips, walk, run, air, sway, swing } = pose;
     const breath = Math.sin(e.time * 2.3) * (1 - walk);
+    const recoil = armed ? (aim?.recoil ?? 0) : 0;
+
     shadow.material.opacity = 1 / (1 + 2 * e.height);
-    shadow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
-    pelvis.position.set(0.027 * sway, hips + e.height, 0);
+    shadow.quaternion.setFromUnitVectors(_shadowUp, normal);
+    pelvis.position.set(0.027 * sway * Math.cos(pelvisYaw), hips + e.height, -0.027 * sway * Math.sin(pelvisYaw));
+    pelvis.rotation.set(0, pelvisYaw, 0);
     torso.position.y = 0.055 + 0.006 * breath;
-    torso.rotation.set(-0.045 - 0.104 * walk - 0.15 * e.landing, 0.14 * swing, 0.047 * sway);
-    head.rotation.set(-torso.rotation.x * 0.74 + 0.023 * breath, -0.1 * swing, -0.035 * sway);
+
+    let pitchT = 0;
+    let yawT = 0;
+    if (armed) {
+      if (aim?.targetLocal) {
+        _aimLocal.copy(aim.targetLocal).sub(_shoulderLocal.set(0, 1.44 + e.height, 0));
+      } else if (aim?.dirLocal) {
+        _aimLocal.copy(aim.dirLocal);
+      } else {
+        _aimLocal.set(0, -Math.sin(e.pitch), -Math.cos(e.pitch));
+      }
+      if (_aimLocal.lengthSq() < 1e-8) _aimLocal.set(0, 0, -1);
+      _aimLocal.normalize();
+      const aimYawHint = Math.atan2(-_aimLocal.x, -_aimLocal.z);
+      const aimPitchHint = Math.asin(THREE.MathUtils.clamp(_aimLocal.y, -0.95, 0.95));
+
+      // Lower body turns into left/right travel direction; upper body stays half-turned toward crosshair.
+      const desiredTorsoWorldYaw = pelvisYaw * 0.45 + THREE.MathUtils.clamp(aimYawHint, -0.75, 0.75) * 0.55;
+      const torsoRelYaw = desiredTorsoWorldYaw - pelvisYaw;
+      torso.rotation.set(
+        -0.045 - 0.08 * walk - 0.12 * run - 0.15 * e.landing,
+        torsoRelYaw + 0.05 * swing * (1 - 0.4 * run),
+        0.035 * sway
+      );
+      head.rotation.set(
+        -torso.rotation.x * 0.74 + aimPitchHint * 0.58 + 0.02 * breath,
+        THREE.MathUtils.clamp(aimYawHint - desiredTorsoWorldYaw, -0.75, 0.75) * 0.9 - 0.03 * swing,
+        -0.03 * sway
+      );
+
+      _pelvisTorsoQ.multiplyQuaternions(pelvis.quaternion, torso.quaternion);
+      if (aim?.targetLocal) {
+        _shoulderLocal.set(0.288, 0.424, 0).applyQuaternion(torso.quaternion).add(torso.position);
+        _shoulderLocal.applyQuaternion(pelvis.quaternion).add(pelvis.position);
+        _aimLocal.copy(aim.targetLocal).sub(_shoulderLocal);
+        if (_aimLocal.lengthSq() < 1e-8) _aimLocal.set(0, 0, -1);
+        _aimLocal.normalize();
+      }
+      _aimTorso.copy(_aimLocal).applyQuaternion(_invTorsoQ.copy(_pelvisTorsoQ).invert()).normalize();
+      pitchT = Math.asin(THREE.MathUtils.clamp(_aimTorso.y, -0.95, 0.95));
+      yawT = Math.atan2(-_aimTorso.x, -_aimTorso.z);
+      plasmaCore.emissiveIntensity = 2.4 + 3.6 * recoil;
+    } else {
+      torso.rotation.set(-0.045 - 0.104 * walk - 0.12 * run - 0.15 * e.landing, 0.14 * swing, 0.047 * sway);
+      head.rotation.set(-torso.rotation.x * 0.74 + 0.023 * breath, -0.1 * swing, -0.035 * sway);
+    }
+
     for (const { side, hip, knee, ankle, shoulder, elbow, wrist } of limbs) {
       const angles = legPose(e.phase, side, pose);
       hip.rotation.x = angles.hip;
+      hip.rotation.z = angles.hipRoll ?? 0;
       knee.rotation.x = angles.knee;
       ankle.rotation.x = angles.ankle;
       ankle.rotation.z = Math.atan(pose.slopeRight);
-      shoulder.rotation.set(-0.14 + side * (0.47 * swing + 0.38 * air), 0,
-        side * (0.1 + 0.4 * air + 0.065 * walk + 0.015 * breath));
-      elbow.rotation.x = 0.33 + 0.28 * walk + 0.17 * side * swing + 0.32 * air;
-      wrist.rotation.x = -0.14 + 0.09 * side * sway;
+      if (armed && side === 1) {
+        const armBob = 0.018 * Math.sin(e.phase * 2 * Math.PI) * run;
+        shoulder.rotation.set(Math.PI / 2 + pitchT + armBob - 0.06 * recoil, yawT, 0);
+        elbow.rotation.set(0.2 + 0.14 * recoil, 0, 0);
+        wrist.rotation.set(-0.2 + 0.22 * recoil, 0, 0);
+      } else {
+        shoulder.rotation.set(
+          -0.14 + side * (0.47 * swing * (1 + 0.55 * run) + 0.38 * air),
+          0,
+          side * (0.1 + 0.4 * air + 0.065 * walk + 0.05 * run + 0.015 * breath)
+        );
+        elbow.rotation.x = 0.33 + 0.28 * walk + 0.42 * run + 0.17 * side * swing + 0.32 * air;
+        wrist.rotation.x = -0.14 + 0.09 * side * sway;
+      }
     }
   }
   function dispose() {
@@ -215,5 +308,5 @@ export function buildAstronautModel(textures) {
     fabric.normalMap.dispose();
     label.dispose();
   }
-  return { group: root, animate, dispose };
+  return { group: root, muzzle, animate, dispose };
 }

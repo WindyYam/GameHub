@@ -6,6 +6,10 @@ export const PLASMA_SPEED_KMS = 4.5;
 export const PLASMA_LIFETIME_S = 4.5;
 export const PLASMA_COOLDOWN_S = 0.44;
 
+export const PISTOL_PLASMA_SPEED_KMS = 0.24;
+export const PISTOL_PLASMA_LIFETIME_S = 2.2;
+export const PISTOL_PLASMA_COOLDOWN_S = 0.24;
+
 export const CONVERGENCE_DIST_KM = Number.POSITIVE_INFINITY;
 
 /**
