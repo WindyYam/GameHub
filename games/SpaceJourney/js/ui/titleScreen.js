@@ -66,6 +66,15 @@ export function createTitleScreen(callbacks) {
         <span aria-hidden="true">·</span>
         <span>Esc Pause</span>
       </div>
+      <div class="title-hints-touch">
+        <span>Left Stick Move / Thrust</span>
+        <span aria-hidden="true">·</span>
+        <span>Drag Screen Look / Steer</span>
+        <span aria-hidden="true">·</span>
+        <span>Pinch Zoom</span>
+        <span aria-hidden="true">·</span>
+        <span>Tap Prompts &amp; Action Buttons</span>
+      </div>
       <div class="title-hints-cta">
         ${icon('compass', 14, 'color:#fbbf24;')}
         <span>Enter or Space to Launch</span>

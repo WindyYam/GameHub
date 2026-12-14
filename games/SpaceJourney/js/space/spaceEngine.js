@@ -275,6 +275,11 @@ class SpaceFlightEngine {
   keys = /* @__PURE__ */ new Set();
   isDragging = false;
   activePointerId = null;
+  touchPointers = /* @__PURE__ */ new Map();
+  lastPinchDist = 0;
+  touchMoveFwd = 0;
+  touchMoveRight = 0;
+  touchEvaRun = false;
   rollInput = 0;
   mousePitchInput = 0;
   mouseYawInput = 0;
@@ -745,6 +750,9 @@ class SpaceFlightEngine {
     this.gameState = state;
     if (state !== "playing") {
       this.keys.clear();
+      this.touchMoveFwd = 0;
+      this.touchMoveRight = 0;
+      this.touchEvaRun = false;
       this.fireLaserHold = false;
       this.firePlasmaHold = false;
       this.fireEvaPlasmaHold = false;
@@ -757,6 +765,9 @@ class SpaceFlightEngine {
     this.overlayView = view;
     if (view !== "none") {
       this.keys.clear();
+      this.touchMoveFwd = 0;
+      this.touchMoveRight = 0;
+      this.touchEvaRun = false;
       this.fireLaserHold = false;
       this.firePlasmaHold = false;
       this.fireEvaPlasmaHold = false;
@@ -790,6 +801,42 @@ class SpaceFlightEngine {
   }
   setRollInput(value) {
     this.rollInput = Math.max(-1, Math.min(1, value));
+  }
+  setMoveInput(fwd, right) {
+    this.touchMoveFwd = Math.max(-1, Math.min(1, Number(fwd) || 0));
+    this.touchMoveRight = Math.max(-1, Math.min(1, Number(right) || 0));
+  }
+  setEvaRun(active) {
+    this.touchEvaRun = !!active;
+  }
+  jumpEvaAction() {
+    if (!this.controllingEva) return;
+    this.audio.unlock();
+    jumpEva(this.eva, this.eva.frame.body.surfaceGravity);
+  }
+  setEvaAimZoom(active) {
+    if (!this.controllingEva || !this.eva?.armed) {
+      this.evaAimZoom = false;
+      return;
+    }
+    this.audio.unlock();
+    this.evaAimZoom = !!active;
+  }
+  setEvaFireHold(active) {
+    this.audio.unlock();
+    if (!this.controllingEva || !this.eva?.armed) {
+      this.fireEvaPlasmaHold = false;
+      return;
+    }
+    this.fireEvaPlasmaHold = !!active;
+    if (active) this.fireEvaPlasma();
+  }
+  interactAction() {
+    if (this.gameState !== "playing" || this.overlayView !== "none") return;
+    this.audio.unlock();
+    if (this.eva) this.toggleEva();
+    else if (this.interiorMode === "helm") this.leaveHelm();
+    else this.interactInterior();
   }
   setSASMode(mode) {
     this.sasMode = mode;
@@ -1094,6 +1141,11 @@ class SpaceFlightEngine {
     this.keys.clear();
     this.isDragging = false;
     this.activePointerId = null;
+    this.touchPointers.clear();
+    this.lastPinchDist = 0;
+    this.touchMoveFwd = 0;
+    this.touchMoveRight = 0;
+    this.touchEvaRun = false;
     this.rollInput = 0;
     this.fireLaserHold = false;
     this.firePlasmaHold = false;
@@ -1198,6 +1250,7 @@ class SpaceFlightEngine {
     this.flushTelemetryNow();
   }
   lockEvaMouse() {
+    if (window.matchMedia?.("(pointer: coarse)")?.matches || document.documentElement.classList.contains("touch-device")) return;
     const canvas = this.renderer.domElement;
     if (!canvas.requestPointerLock || document.pointerLockElement === canvas) return;
     canvas.requestPointerLock()?.then(() => {
@@ -1219,6 +1272,28 @@ class SpaceFlightEngine {
     }
   };
   onPointerDown = (e) => {
+    if (e.pointerType === "touch") {
+      this.audio.unlock();
+      this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture failures
+      }
+      if (this.touchPointers.size === 1) {
+        this.isDragging = true;
+        this.activePointerId = e.pointerId;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.pointerDragDist = 0;
+        this.lastPinchDist = 0;
+      } else if (this.touchPointers.size >= 2) {
+        const pts = [...this.touchPointers.values()];
+        this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        this.isDragging = false;
+      }
+      return;
+    }
     if (e.isPrimary === false) return;
     if (e.pointerType === "mouse" && e.button === 2) {
       if (this.controllingEva && this.eva.armed) {
@@ -1252,6 +1327,26 @@ class SpaceFlightEngine {
     else e.currentTarget.setPointerCapture(e.pointerId);
   };
   onPointerMove = (e) => {
+    if (e.pointerType === "touch" && this.touchPointers.has(e.pointerId)) {
+      this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.touchPointers.size >= 2) {
+        const pts = [...this.touchPointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (this.lastPinchDist > 0) {
+          const delta = dist - this.lastPinchDist;
+          if (this.controllingEva) {
+            this.eva.distance = THREE.MathUtils.clamp(this.eva.distance - delta * 0.015, 2.2, 8);
+          } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
+            this.orbitDist = Math.max(
+              0.016 * this.camScale,
+              Math.min(0.11 * this.camScale, this.orbitDist * (1 - delta * 0.0035))
+            );
+          }
+        }
+        this.lastPinchDist = dist;
+        return;
+      }
+    }
     if (!this.isDragging || e.pointerId !== this.activePointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
@@ -1259,7 +1354,10 @@ class SpaceFlightEngine {
     this.lastPointerY = e.clientY;
     this.pointerDragDist += Math.hypot(dx, dy);
     if (this.controllingOnFoot) {
-      if (document.pointerLockElement !== this.renderer.domElement) this.onFootLook(dx * 0.005, dy * 0.005);
+      if (document.pointerLockElement !== this.renderer.domElement) {
+        const lookSens = e.pointerType === "touch" ? 5.5e-3 : 5e-3;
+        this.onFootLook(dx * lookSens, dy * lookSens);
+      }
     } else if (this.overlayView === "hangar" || this.cameraMode === "orbit") {
       this.orbitYaw -= dx * 7e-3;
       this.orbitPitch = Math.max(-1.25, Math.min(1.25, this.orbitPitch + dy * 6e-3));
@@ -1282,6 +1380,30 @@ class SpaceFlightEngine {
     }
   };
   onPointerUp = (e) => {
+    if (e.pointerType === "touch") {
+      const hadPinch = this.touchPointers.size >= 2;
+      this.touchPointers.delete(e.pointerId);
+      if (this.touchPointers.size < 2) this.lastPinchDist = 0;
+      if (this.touchPointers.size === 1) {
+        const [remId, remPt] = this.touchPointers.entries().next().value;
+        this.activePointerId = remId;
+        this.lastPointerX = remPt.x;
+        this.lastPointerY = remPt.y;
+        this.isDragging = true;
+        return;
+      }
+      if (e.pointerId !== this.activePointerId) return;
+      const wasQuickTap = !hadPinch && this.pointerDragDist < 8;
+      this.isDragging = false;
+      this.activePointerId = null;
+      if (wasQuickTap && this.controllingEva && this.eva.armed) {
+        this.fireEvaPlasma();
+      } else if (wasQuickTap && this.canFireWeapons) {
+        if (this.selectedWeapon === "plasma") this.firePlasma();
+        else this.fireLaser();
+      }
+      return;
+    }
     if (e.pointerType === "mouse" && e.button === 2) {
       this.firePlasmaHold = false;
       this.evaAimZoom = false;
@@ -1388,8 +1510,10 @@ class SpaceFlightEngine {
         if (this.keys.has("KeyE")) rollIn -= 1;
         rollIn = Math.max(-1, Math.min(1, rollIn + this.rollInput));
       }
-      moveFwd = (this.keys.has("KeyW") ? 1 : 0) - (this.keys.has("KeyS") ? 1 : 0);
-      moveRight = (this.keys.has("KeyD") ? 1 : 0) - (this.keys.has("KeyA") ? 1 : 0);
+      const keyFwd = (this.keys.has("KeyW") ? 1 : 0) - (this.keys.has("KeyS") ? 1 : 0);
+      const keyRight = (this.keys.has("KeyD") ? 1 : 0) - (this.keys.has("KeyA") ? 1 : 0);
+      moveFwd = Math.max(-1, Math.min(1, keyFwd + this.touchMoveFwd));
+      moveRight = Math.max(-1, Math.min(1, keyRight + this.touchMoveRight));
       if (!this.eva && this.interiorMode === "walk") {
         walkFwd = moveFwd;
         walkRight = moveRight;
@@ -1583,11 +1707,13 @@ class SpaceFlightEngine {
         }
       } else if (isPlayingSim && (moveFwd !== 0 || moveRight !== 0) && maxSpeedKmS > 0) {
         hasMovementCommand = true;
+        const thrustScale = Math.min(1, Math.hypot(moveFwd, moveRight));
         _vForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
         _vRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
         _vA.copy(_vForward).multiplyScalar(moveFwd).addScaledVector(_vRight, moveRight);
         if (_vA.lengthSq() > 1e-6) _vA.normalize();
-        targetRelVel = [_vA.x * maxSpeedKmS, _vA.y * maxSpeedKmS, _vA.z * maxSpeedKmS];
+        const scaledMax = maxSpeedKmS * thrustScale;
+        targetRelVel = [_vA.x * scaledMax, _vA.y * scaledMax, _vA.z * scaledMax];
         accelRateKmS2 = Math.max(maxSpeedKmS, 0.04) / 1.5;
       }
       if (!useStarRef && coRotW > 1e-4) {
@@ -1680,7 +1806,7 @@ class SpaceFlightEngine {
       const targetTemp = 22 + heatRate * (1.15 - this.shipSpecs.heatTolerance * 4e-3);
       this.hullTempC = THREE.MathUtils.damp(this.hullTempC, Math.min(950, targetTemp), 2.8, dt);
     }
-    const evaRunning = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    const evaRunning = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchEvaRun;
     if (this.eva) this.updateEva(isPlayingSim ? dt : 0, moveFwd, moveRight, evaRunning);
     // Sun surface: touch down on the photosphere the same way planets are landed on
     if (!this.isLanded && !this.hyperSpeedActive && !this.hyperStopping) {
@@ -1751,7 +1877,7 @@ class SpaceFlightEngine {
     this.moveVisualFactor = THREE.MathUtils.damp(this.moveVisualFactor, targetMoveVisual, 8, dt);
     const activeThrottle = this.moveVisualFactor;
     // Afterburner: lit for the whole hyperdrive (spooling up with the drive), or forward thrust (W) at high throttle when flying free
-    const flightAfterburn = isPlayingSim && moveFwd > 0 && this.throttle >= AFTERBURN_MIN_THROTTLE && !this.eva && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping;
+    const flightAfterburn = isPlayingSim && moveFwd > 0.25 && this.throttle >= AFTERBURN_MIN_THROTTLE && !this.eva && !this.isLanded && !this.hyperSpeedActive && !this.hyperStopping;
     const afterburnTarget = this.hyperSpeedActive ? this.hyperSpeedFactor : flightAfterburn ? 1 : 0;
     this.afterburnAmount = THREE.MathUtils.damp(this.afterburnAmount, afterburnTarget, afterburnTarget > this.afterburnAmount ? 14 : 6, dt);
     // Flame colour follows exhaust speed through the blackbody curve (orange at crawl → blue-white at hyperdrive)
@@ -2182,7 +2308,10 @@ class SpaceFlightEngine {
     }
     if (this.overlayView === "hangar") {
       this.orbitYaw += dt * 0.14 * (this.isDragging ? 0 : 1);
-      const r = Math.max(0.026 * this.camScale, this.orbitDist);
+      const viewW = this.container.clientWidth || window.innerWidth;
+      const viewH = this.container.clientHeight || window.innerHeight;
+      const portraitSheet = viewW < 768 && viewH > viewW;
+      const r = Math.max((portraitSheet ? 0.032 : 0.026) * this.camScale, this.orbitDist);
       const localX = Math.cos(this.orbitPitch) * Math.sin(this.orbitYaw) * r;
       const localY = Math.sin(this.orbitPitch) * r + 3e-3 * this.camScale;
       const localZ = Math.cos(this.orbitPitch) * Math.cos(this.orbitYaw) * r;
@@ -2191,8 +2320,13 @@ class SpaceFlightEngine {
       this.currentCamUp.lerp(_vUp, 1 - Math.exp(-9 * dt)).normalize();
       this.camera.position.copy(this.currentCamPos);
       this.camera.up.copy(this.currentCamUp);
-      _vA.crossVectors(_vCamPos, this.currentCamUp).normalize();
-      _vCamLook.copy(_vA).multiplyScalar(-52e-4 * this.camScale);
+      if (portraitSheet) {
+        // Shift look target down so the spacecraft centers in the upper 40% above the mobile bottom sheet
+        _vCamLook.copy(this.currentCamUp).multiplyScalar(-5.8e-3 * this.camScale);
+      } else {
+        _vA.crossVectors(_vCamPos, this.currentCamUp).normalize();
+        _vCamLook.copy(_vA).multiplyScalar(-52e-4 * this.camScale);
+      }
       this.camera.lookAt(_vCamLook);
       this.hangarFillLight.intensity = 1.25;
       return;

@@ -69,6 +69,22 @@ function loadSavedShipConfig() {
 }
 
 function initApp() {
+  const syncTouchClass = () => {
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+    if (coarse) document.documentElement.classList.add('touch-device');
+  };
+  syncTouchClass();
+  window.matchMedia?.('(pointer: coarse)')?.addEventListener?.('change', syncTouchClass);
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType === 'touch') {
+        document.documentElement.classList.add('touch-device');
+      }
+    },
+    { passive: true }
+  );
+
   const appEl = document.getElementById('app');
   if (!appEl) return;
 
@@ -151,7 +167,13 @@ function initApp() {
 
   const flightHud = createFlightHud({
     onThrottleChange: (v) => engine?.setThrottle(v),
+    onMoveInput: (fwd, right) => engine?.setMoveInput(fwd, right),
     onRollChange: (v) => engine?.setRollInput(v),
+    onInteract: () => engine?.interactAction(),
+    onEvaJump: () => engine?.jumpEvaAction(),
+    onEvaRunToggle: (active) => engine?.setEvaRun(active),
+    onEvaAimZoom: (active) => engine?.setEvaAimZoom(active),
+    onEvaFireHold: (active) => engine?.setEvaFireHold(active),
     onSASChange: (m) => engine?.setSASMode(m),
     onCameraChange: (c) => engine?.setCameraMode(c),
     onTimeWarpChange: (w) => engine?.setTimeWarp(w),

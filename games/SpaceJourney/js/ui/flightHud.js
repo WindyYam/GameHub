@@ -44,6 +44,9 @@ const WARP_STEPS = [1, 10, 100, 1000];
 
 export function createFlightHud(callbacks) {
   let dockCollapsed = true;
+  let telemetryCollapsed = false;
+  let evaRunActive = false;
+  let evaAimActive = false;
   let lastTelemetry = null;
 
   const root = document.createElement('div');
@@ -88,11 +91,16 @@ export function createFlightHud(callbacks) {
     <!-- Compact Flight Telemetry -->
     <div class="telemetry-card" data-testid="flight-telemetry">
       <div class="telemetry-header">
-        <div>
+        <div class="telemetry-title-wrap">
           <div class="telemetry-body-name" data-role="dom-name">Veridia</div>
           <div class="telemetry-body-meta" data-role="dom-meta">Eridani-122 · PLANET</div>
         </div>
-        <span class="telemetry-phase phase-orbit" data-role="phase-label">ORBITAL</span>
+        <div class="telemetry-header-right">
+          <span class="telemetry-phase phase-orbit" data-role="phase-label">ORBITAL</span>
+          <button type="button" tabindex="-1" data-action="toggle-telemetry" class="telemetry-collapse-btn" aria-label="Toggle Telemetry Details" title="Compact / Expand Telemetry" data-role="telemetry-toggle">
+            ${icon('chevronUp', 13)}
+          </button>
+        </div>
       </div>
 
       <div class="telemetry-hero-grid">
@@ -150,35 +158,72 @@ export function createFlightHud(callbacks) {
       </button>
     </div>
 
-    <div class="mobile-roll-controls" role="group" aria-label="Mobile roll controls">
-      <span class="mobile-roll-label">ROLL</span>
-      <button type="button" data-roll="1" aria-label="Roll left" title="Roll left (Q)">Q</button>
-      <button type="button" data-roll="-1" aria-label="Roll right" title="Roll right (E)">E</button>
+    <!-- Left-Hand Touch Virtual Joystick & EVA Sprint -->
+    <div class="mobile-stick-zone" data-role="stick-zone">
+      <button type="button" tabindex="-1" data-action="eva-run" class="mobile-pill-btn mobile-run-btn hidden" data-role="eva-run-btn" aria-pressed="false">
+        RUN
+      </button>
+      <div class="mobile-stick-base" data-role="stick-base" role="application" aria-label="Movement and Thrust Virtual Joystick">
+        <span class="mobile-stick-label" data-role="stick-label">MOVE</span>
+        <div class="mobile-stick-knob" data-role="stick-knob"></div>
+      </div>
     </div>
 
-    <div class="weapons-hud hidden" data-role="weapons-hud" role="group" aria-label="Combat Weapons">
-      <button type="button" tabindex="-1" data-fire="laser" class="weapon-trigger-btn is-laser" title="Fire Quad Laser Blasters (Hold J / Shift / Left Click)">
-        <span class="weapon-dot"></span>
-        <span class="weapon-name">LASER</span>
-        <kbd>J</kbd>
-      </button>
-      <button type="button" tabindex="-1" data-fire="plasma" class="weapon-trigger-btn is-plasma" title="Fire Heavy Plasma Cannons (Hold K / Right Click)">
-        <span class="weapon-dot"></span>
-        <span class="weapon-name">PLASMA</span>
-        <kbd>K</kbd>
-      </button>
-    </div>
+    <!-- Right-Hand Action Cluster (Desktop Weapons + Mobile Helm/EVA Touch Controls) -->
+    <div class="right-hud-controls" data-role="right-hud-controls">
+      <div class="mobile-helm-bar" role="group" aria-label="Mobile flight actions">
+        <button type="button" tabindex="-1" data-action="interact" class="mobile-pill-btn mobile-stand-btn" aria-label="Stand up from helm" title="Leave Helm (F)">
+          Cabin
+        </button>
+        <button type="button" tabindex="-1" data-action="hyper" class="mobile-pill-btn mobile-hyper-btn" data-role="mobile-hyper-btn" aria-label="Toggle Hyper Speed">
+          ${icon('zap', 13)}
+          <span>Hyper</span>
+        </button>
+        <div class="mobile-roll-controls" role="group" aria-label="Mobile roll controls">
+          <button type="button" tabindex="-1" data-roll="1" aria-label="Roll left" title="Roll left (Q)">Q</button>
+          <button type="button" tabindex="-1" data-roll="-1" aria-label="Roll right" title="Roll right (E)">E</button>
+        </div>
+      </div>
 
-    <div class="eva-weapon-hud hidden" data-role="eva-weapon-hud" role="group" aria-label="EVA Weapon Slot">
-      <button type="button" tabindex="-1" data-action="eva-weapon" class="weapon-trigger-btn is-plasma" title="Equip / Unarm Plasma Pistol (1)">
-        <span class="weapon-dot"></span>
-        <span class="weapon-name" data-role="eva-weapon-name">PLASMA PISTOL</span>
-        <kbd>1</kbd>
-      </button>
+      <div class="weapons-hud hidden" data-role="weapons-hud" role="group" aria-label="Combat Weapons">
+        <button type="button" tabindex="-1" data-fire="laser" class="weapon-trigger-btn is-laser" title="Fire Quad Laser Blasters (Hold J / Shift / Left Click)">
+          <span class="weapon-dot"></span>
+          <span class="weapon-name">LASER</span>
+          <kbd>J</kbd>
+        </button>
+        <button type="button" tabindex="-1" data-fire="plasma" class="weapon-trigger-btn is-plasma" title="Fire Heavy Plasma Cannons (Hold K / Right Click)">
+          <span class="weapon-dot"></span>
+          <span class="weapon-name">PLASMA</span>
+          <kbd>K</kbd>
+        </button>
+      </div>
+
+      <div class="mobile-eva-actions hidden" data-role="mobile-eva-actions" role="group" aria-label="EVA Touch Controls">
+        <div class="mobile-eva-row">
+          <button type="button" tabindex="-1" data-action="eva-jump" class="mobile-pill-btn mobile-jump-btn" aria-label="Jump">
+            JUMP
+          </button>
+          <button type="button" tabindex="-1" data-action="eva-aim" class="mobile-pill-btn mobile-aim-btn" data-role="eva-aim-btn" aria-pressed="false" aria-label="Aim Zoom">
+            AIM
+          </button>
+        </div>
+        <button type="button" tabindex="-1" data-eva-fire="true" class="mobile-fire-btn" data-role="eva-fire-btn" aria-label="Fire Plasma Pistol">
+          <span class="weapon-dot"></span>
+          <span>FIRE</span>
+        </button>
+      </div>
+
+      <div class="eva-weapon-hud hidden" data-role="eva-weapon-hud" role="group" aria-label="EVA Weapon Slot">
+        <button type="button" tabindex="-1" data-action="eva-weapon" class="weapon-trigger-btn is-plasma" title="Equip / Unarm Plasma Pistol (1)">
+          <span class="weapon-dot"></span>
+          <span class="weapon-name" data-role="eva-weapon-name">PLASMA PISTOL</span>
+          <kbd>1</kbd>
+        </button>
+      </div>
     </div>
 
     <div class="walk-dot" aria-hidden="true"></div>
-    <div class="interact-prompt hidden" data-role="interact-prompt" aria-live="polite"></div>
+    <button type="button" tabindex="-1" data-action="interact" class="interact-prompt hidden" data-role="interact-prompt" aria-live="polite"></button>
 
     <!-- Unified Collapsible Bottom Flight Dock -->
     <div class="flight-dock-wrap">
@@ -268,6 +313,15 @@ export function createFlightHud(callbacks) {
   const hullTempEl = root.querySelector('[data-role="hull-temp"]');
 
   const muteBtn = root.querySelector('[data-role="mute-btn"]');
+  const telemetryToggleBtn = root.querySelector('[data-role="telemetry-toggle"]');
+  const stickBaseEl = root.querySelector('[data-role="stick-base"]');
+  const stickKnobEl = root.querySelector('[data-role="stick-knob"]');
+  const stickLabelEl = root.querySelector('[data-role="stick-label"]');
+  const evaRunBtn = root.querySelector('[data-role="eva-run-btn"]');
+  const mobileHyperBtn = root.querySelector('[data-role="mobile-hyper-btn"]');
+  const mobileEvaActionsEl = root.querySelector('[data-role="mobile-eva-actions"]');
+  const evaAimBtn = root.querySelector('[data-role="eva-aim-btn"]');
+  const evaFireBtn = root.querySelector('[data-role="eva-fire-btn"]');
   const weaponsHudEl = root.querySelector('[data-role="weapons-hud"]');
   const evaWeaponHudEl = root.querySelector('[data-role="eva-weapon-hud"]');
   const evaWeaponBtn = root.querySelector('button[data-action="eva-weapon"]');
@@ -295,12 +349,74 @@ export function createFlightHud(callbacks) {
   let rollPointerId = null;
   let firePointerId = null;
   let firePointerKind = null;
+  let evaFirePointerId = null;
+  let stickPointerId = null;
+
+  function resetStick() {
+    stickPointerId = null;
+    stickBaseEl?.classList.remove('is-active');
+    if (stickKnobEl) stickKnobEl.style.transform = 'translate3d(0px, 0px, 0px)';
+    callbacks.onMoveInput?.(0, 0);
+  }
+
+  function updateStickFromEvent(e) {
+    if (!stickBaseEl || !stickKnobEl) return;
+    const rect = stickBaseEl.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = Math.max(20, rect.width * 0.38);
+    let dx = e.clientX - cx;
+    let dy = e.clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      const k = maxR / dist;
+      dx *= k;
+      dy *= k;
+    }
+    stickKnobEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px)`;
+    const nx = dx / maxR;
+    const ny = dy / maxR;
+    const mag = Math.hypot(nx, ny);
+    if (mag < 0.12) {
+      callbacks.onMoveInput?.(0, 0);
+      return;
+    }
+    const scaled = (mag - 0.12) / 0.88;
+    const fwd = (-ny / mag) * Math.min(1, scaled);
+    const right = (nx / mag) * Math.min(1, scaled);
+    callbacks.onMoveInput?.(fwd, right);
+  }
 
   throttleSlider.addEventListener('input', () => {
     callbacks.onThrottleChange(Number(throttleSlider.value) / 100);
   });
 
   root.addEventListener('pointerdown', (e) => {
+    if (stickBaseEl && e.target.closest('[data-role="stick-base"]') && stickPointerId === null) {
+      e.preventDefault();
+      stickPointerId = e.pointerId;
+      try {
+        stickBaseEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors
+      }
+      stickBaseEl.classList.add('is-active');
+      updateStickFromEvent(e);
+      return;
+    }
+    const evaFireBtnTarget = e.target.closest('button[data-eva-fire]');
+    if (evaFireBtnTarget && evaFirePointerId === null) {
+      e.preventDefault();
+      evaFirePointerId = e.pointerId;
+      try {
+        evaFireBtnTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors
+      }
+      evaFireBtnTarget.classList.add('is-firing');
+      callbacks.onEvaFireHold?.(true);
+      return;
+    }
     const fireBtn = e.target.closest('button[data-fire]');
     if (fireBtn && firePointerId === null) {
       e.preventDefault();
@@ -319,7 +435,22 @@ export function createFlightHud(callbacks) {
     callbacks.onRollChange(Number(rollBtn.dataset.roll));
   });
 
+  root.addEventListener('pointermove', (e) => {
+    if (e.pointerId === stickPointerId) {
+      e.preventDefault();
+      updateStickFromEvent(e);
+    }
+  });
+
   const stopMobileRoll = (e) => {
+    if (e.pointerId === stickPointerId) {
+      resetStick();
+    }
+    if (e.pointerId === evaFirePointerId) {
+      evaFirePointerId = null;
+      evaFireBtn?.classList.remove('is-firing');
+      callbacks.onEvaFireHold?.(false);
+    }
     if (e.pointerId === firePointerId) {
       firePointerId = null;
       const kind = firePointerKind;
@@ -361,8 +492,29 @@ export function createFlightHud(callbacks) {
     else if (action === 'hangar') callbacks.onOpenHangar();
     else if (action === 'mute') callbacks.onToggleMute();
     else if (action === 'pause') callbacks.onPause();
-    else if (action === 'toggle-dock') {
+    else if (action === 'toggle-telemetry') {
+      telemetryCollapsed = !telemetryCollapsed;
+      root.classList.toggle('telemetry-collapsed', telemetryCollapsed);
+      if (telemetryToggleBtn) {
+        telemetryToggleBtn.innerHTML = telemetryCollapsed ? icon('chevronDown', 13) : icon('chevronUp', 13);
+      }
+    } else if (action === 'interact') {
+      callbacks.onInteract?.();
+    } else if (action === 'eva-run') {
+      evaRunActive = !evaRunActive;
+      evaRunBtn?.classList.toggle('is-active', evaRunActive);
+      evaRunBtn?.setAttribute('aria-pressed', String(evaRunActive));
+      callbacks.onEvaRunToggle?.(evaRunActive);
+    } else if (action === 'eva-jump') {
+      callbacks.onEvaJump?.();
+    } else if (action === 'eva-aim') {
+      evaAimActive = !evaAimActive;
+      evaAimBtn?.classList.toggle('is-active', evaAimActive);
+      evaAimBtn?.setAttribute('aria-pressed', String(evaAimActive));
+      callbacks.onEvaAimZoom?.(evaAimActive);
+    } else if (action === 'toggle-dock') {
       dockCollapsed = !dockCollapsed;
+      if (!dockCollapsed) resetStick();
       root.classList.toggle('dock-collapsed', dockCollapsed);
       flightDockEl.classList.toggle('hidden', dockCollapsed);
       dockToggleBtn.setAttribute(
@@ -432,15 +584,39 @@ export function createFlightHud(callbacks) {
     root.classList.toggle('eva-unarmed', !!t.eva && !t.eva.armed);
     root.classList.toggle('eva-aim', !!t.eva?.armed && !!t.eva?.aimZoom);
     root.classList.toggle('eva-run', !!t.eva?.running);
-    const prompt = walking ? t.interior.prompt : null;
+    const prompt = walking
+      ? t.interior.prompt
+      : t.eva?.canBoard
+      ? { id: 'board', label: 'Board Ship', key: 'F' }
+      : null;
     promptEl.classList.toggle('hidden', !prompt);
+    promptEl.classList.toggle('is-passive', !!prompt && !prompt.key);
     if (prompt) {
-      const text = `${prompt.key ? `<kbd>${prompt.key}</kbd>` : ''}${prompt.label}`;
+      const text = `${prompt.key ? `<kbd class="key-badge">${prompt.key}</kbd><span class="tap-badge">TAP</span>` : ''}<span>${escHtml(prompt.label)}</span>`;
       if (promptEl.dataset.text !== text) {
         promptEl.dataset.text = text;
         promptEl.innerHTML = text;
       }
     }
+    if (stickLabelEl) {
+      stickLabelEl.textContent = atHelm ? 'THRUST' : 'MOVE';
+    }
+    if (!t.eva && (evaRunActive || evaAimActive)) {
+      evaRunActive = false;
+      evaAimActive = false;
+      evaRunBtn?.classList.remove('is-active');
+      evaRunBtn?.setAttribute('aria-pressed', 'false');
+      evaAimBtn?.classList.remove('is-active');
+      evaAimBtn?.setAttribute('aria-pressed', 'false');
+    } else if (t.eva && !t.eva.armed && evaAimActive) {
+      evaAimActive = false;
+      evaAimBtn?.classList.remove('is-active');
+      evaAimBtn?.setAttribute('aria-pressed', 'false');
+    }
+    evaRunBtn?.classList.toggle('hidden', !t.eva);
+    mobileEvaActionsEl?.classList.toggle('hidden', !t.eva);
+    evaAimBtn?.classList.toggle('hidden', !t.eva?.armed);
+    evaFireBtn?.classList.toggle('hidden', !t.eva?.armed);
     weaponsHudEl.classList.toggle('hidden', !atHelm || !!t.hyperSpeedActive);
     evaWeaponHudEl.classList.toggle('hidden', !t.eva);
     if (t.eva) {
@@ -548,6 +724,11 @@ export function createFlightHud(callbacks) {
     hyperBtn.classList.toggle('is-active', t.hyperSpeedActive);
     hyperBtn.classList.toggle('is-ready', !t.hyperSpeedActive && hyperAvailable);
     hyperLabelEl.textContent = t.hyperSpeedActive ? 'Hyper Active' : 'Hyper Speed';
+    if (mobileHyperBtn) {
+      mobileHyperBtn.disabled = !hyperAvailable;
+      mobileHyperBtn.classList.toggle('is-active', t.hyperSpeedActive);
+      mobileHyperBtn.classList.toggle('is-ready', !t.hyperSpeedActive && hyperAvailable);
+    }
 
     if (circBtn) circBtn.classList.toggle('is-active', t.autopilotMode === 'circularize');
     brakeBtn.classList.toggle('is-active', t.autopilotMode === 'brake');
@@ -582,6 +763,26 @@ export function createFlightHud(callbacks) {
 
   function setVisible(visible) {
     root.classList.toggle('hidden', !visible);
+    if (!visible) {
+      resetStick();
+      if (evaFirePointerId !== null) {
+        evaFirePointerId = null;
+        evaFireBtn?.classList.remove('is-firing');
+        callbacks.onEvaFireHold?.(false);
+      }
+      if (firePointerId !== null) {
+        const kind = firePointerKind;
+        firePointerId = null;
+        firePointerKind = null;
+        laserFireBtn?.classList.remove('is-firing');
+        plasmaFireBtn?.classList.remove('is-firing');
+        if (kind) callbacks.onWeaponHold?.(kind, false);
+      }
+      if (rollPointerId !== null) {
+        rollPointerId = null;
+        callbacks.onRollChange(0);
+      }
+    }
   }
 
   return { element: root, updateTelemetry, updateNavMarkers, updateMute, setVisible };

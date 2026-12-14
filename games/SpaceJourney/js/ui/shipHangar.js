@@ -50,7 +50,10 @@ export function createShipHangar(callbacks) {
   root.innerHTML = `
     <div class="hangar-caption">
       <div class="hangar-caption-title" data-role="caption-name"></div>
-      <div class="hangar-caption-sub">Drag viewport to inspect spacecraft · Scroll to zoom</div>
+      <div class="hangar-caption-sub">
+        <span class="desktop-only-hint">Drag viewport to inspect spacecraft · Scroll to zoom</span>
+        <span class="touch-only-hint">Drag to rotate · Pinch to zoom</span>
+      </div>
     </div>
 
     <aside aria-label="Ship Customization Hangar" class="hangar-drawer">
