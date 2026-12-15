@@ -34,6 +34,79 @@ function paintOilStroke(ctx, x, y, len, width, angle, color, alpha, rand, curve 
   }
   ctx.restore();
 }
+function paintCamilleFeatures(ctx, cx, cy, cheekRose, rand, wash) {
+  const eyeY = cy - 5;
+  for (const side of [-1, 1]) {
+    const x = cx + side * 28;
+    wash(x + side * 13, eyeY + 39, 43, cheekRose);
+    wash(x + side * 13, eyeY + 23, 22, "rgba(255,219,186,0.46)");
+    wash(x, eyeY - 6, 27, "rgba(99,48,45,0.36)");
+    ctx.save();
+    ctx.translate(x, eyeY);
+    ctx.scale(side, 1);
+    ctx.fillStyle = "#52332b";
+    ctx.beginPath();
+    ctx.moveTo(-16, -17);
+    ctx.bezierCurveTo(-9, -23, 7, -31, 21, -18);
+    ctx.bezierCurveTo(7, -26, -1, -20, -13, -14);
+    ctx.quadraticCurveTo(-17, -13, -16, -17);
+    ctx.fill();
+    ctx.scale(1.06, 1.33);
+    paintOilStroke(ctx, 0, -6, 27, 3, -0.09, "#985e54", 0.67, rand, -7);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-14, 2);
+    ctx.quadraticCurveTo(-1, -11, 15, -2);
+    ctx.quadraticCurveTo(1, 9, -14, 2);
+    ctx.fillStyle = "#f1d9c4";
+    ctx.fill();
+    ctx.clip();
+    for (const [radius, color] of [[6.6, "#342223"], [5.3, "#805337"], [3.8, "#211b20"]]) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#fff4df";
+    ctx.beginPath();
+    ctx.arc(side * 2, -1, 1.55, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = "#362022";
+    ctx.beginPath();
+    ctx.moveTo(-14, 2);
+    ctx.quadraticCurveTo(-3, -11, 11, -5);
+    ctx.quadraticCurveTo(15, -3, 19, -7);
+    ctx.quadraticCurveTo(17, -2, 13, -1);
+    ctx.quadraticCurveTo(-1, -8, -14, 2);
+    ctx.fill();
+    paintOilStroke(ctx, 7, 2, 14, 2, -0.31, "#733f37", 0.67, rand, 2);
+    ctx.restore();
+    paintOilStroke(ctx, cx + side * 6, cy + 33, 6, 3, side * 0.15, "#87473d", 0.83, rand, -1);
+  }
+  wash(cx + 1, cy + 24, 10, "rgba(255,221,188,0.42)");
+  wash(cx, cy + 36, 8, "rgba(166,82,67,0.32)");
+  wash(cx, cy + 78, 17, "rgba(130,63,54,0.28)");
+  ctx.save();
+  ctx.translate(cx, cy + 64);
+  ctx.scale(1.08, 1.15);
+  ctx.fillStyle = "#ac4c50";
+  ctx.beginPath();
+  ctx.moveTo(-19, -5);
+  ctx.bezierCurveTo(-10, -2, -7, -9, 0, -5);
+  ctx.bezierCurveTo(7, -9, 10, -2, 19, -5);
+  ctx.quadraticCurveTo(0, 6, -19, -5);
+  ctx.fill();
+  ctx.fillStyle = "#db796f";
+  ctx.beginPath();
+  ctx.moveTo(-18, -3);
+  ctx.quadraticCurveTo(0, 4, 18, -3);
+  ctx.bezierCurveTo(8, 12, -8, 12, -18, -3);
+  ctx.fill();
+  paintOilStroke(ctx, 0, -5, 38, 2.7, 0, "#732e36", 0.96, rand, 10);
+  paintOilStroke(ctx, 2, 5, 13, 3, 0, "#ffb9a4", 0.86, rand);
+  ctx.restore();
+}
 function createPainterlyTextures(maxAnisotropy) {
   const aniso = Math.min(8, maxAnisotropy);
   const cfgColor = (canvas, repeatX = 1, repeatY = 1, clamp = false) => {
@@ -317,11 +390,11 @@ function createPainterlyTextures(maxAnisotropy) {
     const ctx = c.getContext("2d");
     const rand = seededRandom(seed);
     const planes = ctx.createLinearGradient(168, 0, 344, 0);
-    planes.addColorStop(0, "#96634e");
+    planes.addColorStop(0, isChild ? "#96634e" : "#b77e67");
     planes.addColorStop(0.25, shadowSkin);
     planes.addColorStop(0.57, warmSkin);
     planes.addColorStop(0.83, "#f2c39c");
-    planes.addColorStop(1, "#995f4a");
+    planes.addColorStop(1, isChild ? "#995f4a" : "#b87e6a");
     ctx.fillStyle = planes;
     ctx.fillRect(0, 0, 512, 512);
     const skinTones = [warmSkin, shadowSkin, "#e4ba9b", "#c68f71", "#d8a68a"];
@@ -334,13 +407,30 @@ function createPainterlyTextures(maxAnisotropy) {
         6 + rand() * 11,
         (rand() - 0.5) * 1.4,
         skinTones[Math.floor(rand() * skinTones.length)],
-        0.14,
+        isChild ? 0.14 : 0.08,
         rand
       );
     }
     const cx = 256;
     const cy = 256;
     ctx.fillStyle = hairTone;
+    if (!isChild) {
+      // Keep the loose hair strokes behind the temples and away from the cheeks.
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(512, 0);
+      ctx.lineTo(512, 413);
+      ctx.bezierCurveTo(419, 413, 396, 368, 381, 294);
+      ctx.bezierCurveTo(372, 253, 350, 234, 328, 206);
+      ctx.quadraticCurveTo(303, 177, 244, 159);
+      ctx.quadraticCurveTo(186, 187, 173, 224);
+      ctx.quadraticCurveTo(141, 250, 131, 294);
+      ctx.bezierCurveTo(116, 368, 93, 413, 0, 413);
+      ctx.closePath();
+      ctx.clip();
+      ctx.fill();
+    }
     ctx.fillRect(0, 0, 512, 144);
     ctx.fillRect(0, 0, 148, 356);
     ctx.fillRect(364, 0, 148, 356);
@@ -362,12 +452,13 @@ function createPainterlyTextures(maxAnisotropy) {
       paintOilStroke(ctx, hx, hy, 26 + rand() * 44, 9 + rand() * 16, 0.25 + (rand() - 0.5) * 0.7, hCol, 0.78, rand);
     }
     if (!isChild) {
-      const parasShade = ctx.createLinearGradient(cx, 175, cx, 320);
-      parasShade.addColorStop(0, "rgba(62, 84, 72, 0.34)");
-      parasShade.addColorStop(0.55, "rgba(84, 98, 86, 0.16)");
+      ctx.restore();
+      const parasShade = ctx.createLinearGradient(cx, 145, cx, 320);
+      parasShade.addColorStop(0, "rgba(62, 84, 72, 0.22)");
+      parasShade.addColorStop(0.55, "rgba(84, 98, 86, 0.08)");
       parasShade.addColorStop(1, "rgba(130, 102, 86, 0.0)");
       ctx.fillStyle = parasShade;
-      ctx.fillRect(150, 175, 212, 160);
+      ctx.fillRect(0, 0, c.width, 320);
     }
     const drawSoftWash = (x, y, r, col) => {
       const g = ctx.createRadialGradient(x, y, 2, x, y, r);
@@ -378,8 +469,12 @@ function createPainterlyTextures(maxAnisotropy) {
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     };
-    const eyeSpan = isChild ? 27 : 26;
-    const eyeY = isChild ? cy - 2 : cy - 7;
+    if (!isChild) {
+      paintCamilleFeatures(ctx, cx, cy, cheekRose, rand, drawSoftWash);
+      return c;
+    }
+    const eyeSpan = 27;
+    const eyeY = cy - 2;
     for (const side of [-1, 1]) {
       const x = cx + side * eyeSpan;
       drawSoftWash(x + side * 13, eyeY + 40, 43, cheekRose);
@@ -395,7 +490,7 @@ function createPainterlyTextures(maxAnisotropy) {
     }
     paintOilStroke(ctx, cx - 6, cy + 17, 30, 8, 1.63, "#9a6050", 0.63, rand);
     paintOilStroke(ctx, cx + 2, cy + 18, 24, 7, 1.6, "#fbd7b5", 0.44, rand);
-    const mouthY = cy + (isChild ? 54 : 62);
+    const mouthY = cy + 54;
     paintOilStroke(ctx, cx, mouthY - 3, 31, 10, 0.02, "#ae574d", 0.96, rand);
     paintOilStroke(ctx, cx, mouthY + 5, 25, 10, 0.02, "#d97c69", 0.87, rand);
     paintOilStroke(ctx, cx, mouthY, 33, 5, 0, "#662f30", 0.95, rand, 6);
@@ -404,7 +499,7 @@ function createPainterlyTextures(maxAnisotropy) {
     return c;
   };
   const camillePortraitAlbedo = cfgColor(
-    buildPortraitCanvas(3311, "#d7a588", "#b8856b", "rgba(196, 108, 92, 0.38)", "#3c2e28", false),
+    buildPortraitCanvas(3311, "#e3af94", "#c28a76", "rgba(212, 94, 96, 0.34)", "#3c2e28", false),
     1,
     1,
     true

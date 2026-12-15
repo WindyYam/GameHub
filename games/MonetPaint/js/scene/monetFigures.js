@@ -12,7 +12,7 @@ function createDetailPainter(geometry) {
   };
 }
 function createSculptedHeadGeometry(isChild = false) {
-  const geo = new THREE.SphereGeometry(isChild ? 0.137 : 0.144, 72, 56);
+  const geo = isChild ? new THREE.SphereGeometry(0.137, 72, 56) : new THREE.SphereGeometry(1, 112, 96);
   geo.rotateY(-Math.PI * 0.5);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -23,15 +23,37 @@ function createSculptedHeadGeometry(isChild = false) {
     const nx = x / r;
     const ny = y / r;
     const nz = z / r;
-    x *= isChild ? 0.92 : 0.81;
-    y *= isChild ? 1.03 : 1.12;
-    z *= isChild ? 0.96 : 0.98;
+    if (!isChild) {
+      // Carry the chin forward as the jaw narrows, rather than tapering to the neck.
+      const jaw = Math.max(0, -ny);
+      x = nx * (0.109 - 0.018 * THREE.MathUtils.smoothstep(jaw, 0.12, 0.94));
+      const nape = THREE.MathUtils.smoothstep(-nz, 0, 0.78);
+      y = ny * 0.149 + 0.024 * jaw ** 3 + 0.046 * jaw * nape;
+      z = nz * 0.127 + 0.048 * jaw ** 3;
+      if (nz > 0) {
+        const front = THREE.MathUtils.smoothstep(nz, 0, 0.45);
+        const feature = (cx, cy, width, height) =>
+          Math.exp(-(((Math.abs(nx) - cx) / width) ** 2 + ((ny - cy) / height) ** 2));
+        const brow = 0.005 * feature(0.36, 0.19, 0.32, 0.095);
+        const eyes = -0.006 * feature(0.34, 0.035, 0.23, 0.11);
+        const cheek = 0.008 * feature(0.48, -0.16, 0.31, 0.22);
+        const nose = 0.011 * feature(0, -0.05, 0.102, 0.24) + 0.014 * feature(0, -0.176, 0.14, 0.093);
+        const lips = 0.011 * feature(0, -0.39, 0.28, 0.14);
+        const chin = 0.007 * feature(0, -0.76, 0.36, 0.19);
+        z += front * (brow + eyes + cheek + nose + lips + chin);
+      }
+      pos.setXYZ(i, x, y, z);
+      continue;
+    }
+    x *= 0.92;
+    y *= 1.03;
+    z *= 0.96;
     if (ny < 0) {
       const jawT = Math.min(1, -ny / 0.85);
-      const taper = 1 - jawT * (isChild ? 0.12 : 0.2);
+      const taper = 1 - jawT * 0.12;
       x *= taper;
       if (nz > 0.25 && ny < -0.45 && ny > -0.92) {
-        z += Math.exp(-Math.pow((ny + 0.72) / 0.21, 2)) * Math.exp(-nx * nx * 6) * (isChild ? 0.013 : 0.023);
+        z += Math.exp(-Math.pow((ny + 0.72) / 0.21, 2)) * Math.exp(-nx * nx * 6) * 0.013;
       }
     }
     if (nz < -0.15) {
@@ -41,15 +63,15 @@ function createSculptedHeadGeometry(isChild = false) {
       const leftEyeDist = Math.hypot(nx + 0.3, ny - 0.06);
       const rightEyeDist = Math.hypot(nx - 0.3, ny - 0.06);
       const socket = Math.exp(-leftEyeDist * leftEyeDist * 26) + Math.exp(-rightEyeDist * rightEyeDist * 26);
-      z -= socket * (isChild ? 4e-3 : 6e-3);
+      z -= socket * 4e-3;
       const brow = Math.exp(-Math.pow((ny - 0.22) / 0.09, 2)) * Math.exp(-nx * nx * 2.8);
       z += brow * 7e-3;
       const noseX = Math.exp(-nx * nx * 42);
-      const noseProfile = Math.exp(-Math.pow((ny + 0.08) / 0.18, 2)) * 0.016 + Math.exp(-Math.pow((ny + 0.19) / 0.075, 2)) * (isChild ? 8e-3 : 0.014);
+      const noseProfile = Math.exp(-Math.pow((ny + 0.08) / 0.18, 2)) * 0.016 + Math.exp(-Math.pow((ny + 0.19) / 0.075, 2)) * 8e-3;
       z += noseX * noseProfile;
       const cheekL = Math.exp(-Math.pow((nx + 0.42) / 0.22, 2) - Math.pow((ny + 0.14) / 0.18, 2));
       const cheekR = Math.exp(-Math.pow((nx - 0.42) / 0.22, 2) - Math.pow((ny + 0.14) / 0.18, 2));
-      z += (cheekL + cheekR) * (isChild ? 0.011 : 8e-3);
+      z += (cheekL + cheekR) * 0.011;
       const lips = Math.exp(-nx * nx * 16) * Math.exp(-Math.pow((ny + 0.38) / 0.08, 2));
       z += lips * 9e-3;
     }
@@ -86,10 +108,10 @@ function createVictorianSkirtGeometry(layer) {
       const v = flounce ? t * flounceTop : THREE.MathUtils.lerp(apron ? apronEdge : skirtStart, 1, t);
       const y = v * height;
       const waistToHem = Math.pow(1 - v, 0.84);
-      const baseR = THREE.MathUtils.lerp(0.172, 0.65, waistToHem);
-      const bustleSwelling = Math.exp(-Math.pow((v - 0.7) / 0.24, 2)) * rearDir * 0.215;
+      const baseR = THREE.MathUtils.lerp(0.172, 0.545, waistToHem);
+      const bustleSwelling = Math.exp(-Math.pow((v - 0.7) / 0.24, 2)) * rearDir * 0.135;
       const frontLeftDir = Math.max(0, -cosT * 0.82 + sinT * 0.56);
-      const trainSweep = Math.pow(1 - v, 1.45) * Math.pow(frontLeftDir, 1.15) * 0.32;
+      const trainSweep = Math.pow(1 - v, 1.45) * Math.pow(frontLeftDir, 1.15) * 0.255;
       const diagPhase = theta - waistToHem * 0.86 + 0.11 * Math.sin(3 * theta + v * 5);
       const pleat = Math.sin(diagPhase * 8 + 0.4 * Math.sin(theta * 5));
       const crease = Math.pow(0.5 - pleat * 0.5, 4);
@@ -111,7 +133,7 @@ function createVictorianSkirtGeometry(layer) {
       }
       const piping = t < 0.15 ? Math.sin(t * Math.PI * 40) * 6e-3 : 0;
       const r = baseR + overlay + bustleSwelling + trainSweep + primaryFolds + piping;
-      const shiftX = (1 - v) * -0.14 + bustleSwelling * 0.14;
+      const shiftX = (1 - v) * -0.09 + bustleSwelling * 0.14;
       const shiftZ = (1 - v) * 0.1 - bustleSwelling * 0.08;
       const scallop = flounce || apron ? Math.cos(38 * theta) * 8e-3 * (1 - t) ** 4 : 0;
       positions.push(cosT * r + shiftX, y + hemWave + scallop, sinT * r * 0.85 + shiftZ);
@@ -151,8 +173,8 @@ function createTailoredBodiceGeometry() {
     let rz;
     if (v < 0.22) {
       const t = v / 0.22;
-      rx = THREE.MathUtils.lerp(0.24, 0.155, t);
-      rz = THREE.MathUtils.lerp(0.22, 0.135, t);
+      rx = THREE.MathUtils.lerp(0.29, 0.155, t);
+      rz = THREE.MathUtils.lerp(0.285, 0.135, t);
     } else if (v < 0.68) {
       const t = (v - 0.22) / 0.46;
       rx = THREE.MathUtils.lerp(0.155, 0.215, Math.sin(t * Math.PI * 0.55));
@@ -614,6 +636,9 @@ function buildCamilleMonet(textures, shared) {
   }
   const upperBody = new THREE.Group();
   upperBody.position.set(0, 1.42, 0);
+  const torsoTurn = -0.89;
+  const backLean = -0.1;
+  upperBody.rotation.set(0, torsoTurn, backLean, "XZY");
   root.add(upperBody);
   const bodiceGeo = track(createTailoredBodiceGeometry());
   const bodiceMesh = new THREE.Mesh(bodiceGeo, bodiceMat);
@@ -628,53 +653,10 @@ function buildCamilleMonet(textures, shared) {
     const y = 0.17 + 0.069 * i;
     detail(upperBody, brassMat, 0, y, 0.215 - 1.72 * (y - 0.309) ** 2, 0.012, 0.012, 0.01);
   }
-  const grip = new THREE.Vector3(-0.213, 0.208, 0.34);
-  const rightArmCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.145, 0.454, 0),
-    new THREE.Vector3(0.211, 0.392, 0.049),
-    new THREE.Vector3(0.214, 0.241, 0.131),
-    new THREE.Vector3(0.169, 0.128, 0.212),
-    new THREE.Vector3(0.029, 0.137, 0.286),
-    new THREE.Vector3(-0.157, 0.164, 0.345)
-  ]);
-  const rightArmGeo = track(
-    createTaperedSleeveGeometry(rightArmCurve, (t) => {
-      return 0.084 - t * 0.041 + 0.012 * Math.sin(t * Math.PI * 2) ** 2;
-    })
-  );
-  const rightArmMesh = new THREE.Mesh(rightArmGeo, bodiceMat);
-  rightArmMesh.castShadow = true;
-  upperBody.add(rightArmMesh);
-  const leftArmCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.15, 0.45, 0),
-    new THREE.Vector3(-0.217, 0.345, 0.055),
-    new THREE.Vector3(-0.256, 0.125, 0.098),
-    new THREE.Vector3(-0.253, 0.17, 0.238),
-    new THREE.Vector3(-0.231, 0.243, 0.304)
-  ]);
-  const leftArmGeo = track(
-    createTaperedSleeveGeometry(
-      leftArmCurve,
-      (t) => THREE.MathUtils.lerp(0.078, 0.044, t)
-    )
-  );
-  const leftArmMesh = new THREE.Mesh(leftArmGeo, bodiceMat);
-  leftArmMesh.castShadow = true;
-  upperBody.add(leftArmMesh);
-  for (const side of [-1, 1]) {
-    detail(upperBody, bodiceMat, side * 0.167, 0.438, 0.012, 0.105, 0.098, 0.113);
-  }
-  for (const curve of [rightArmCurve, leftArmCurve]) {
-    const wrist = curve.getPointAt(0.977);
-    const cuff = detail(upperBody, laceMat, wrist.x, wrist.y, wrist.z, 0.055, 0.038, 0.055);
-    cuff.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.977));
-  }
-  const gloveMat = track(new THREE.MeshStandardMaterial({ color: "#ebcfac", roughness: 0.82 }));
-  detail(upperBody, gloveMat, -0.18, 0.168, 0.342, 0.066, 0.037, 0.043);
-  detail(upperBody, gloveMat, -0.23, 0.246, 0.325, 0.043, 0.043, 0.055);
-  const neckGeo = track(new THREE.CylinderGeometry(0.056, 0.068, 0.14, 16));
+  const neckGeo = track(new THREE.CylinderGeometry(0.049, 0.06, 0.14, 24));
   const neckMesh = new THREE.Mesh(neckGeo, skinHandMat);
-  neckMesh.position.set(0, 0.65, 0.02);
+  neckMesh.position.set(0, 0.65, 0.028);
+  neckMesh.rotation.x = 0.19;
   upperBody.add(neckMesh);
   const collarGeo = track(new THREE.TorusGeometry(0.078, 0.026, 10, 22));
   const collarMat = track(
@@ -699,36 +681,22 @@ function buildCamilleMonet(textures, shared) {
   detail(upperBody, brassMat, 0, 0.542, 0.139, 0.023, 0.026, 0.012);
   detail(upperBody, laceMat, 0, 0.542, 0.148, 0.015, 0.018, 9e-3);
   const headGroup = new THREE.Group();
-  headGroup.position.set(-0.018, 0.778, 0.046);
-  headGroup.rotation.set(0.28, 0.06, 0.065);
+  headGroup.position.set(-0.008, 0.759, 0.055);
+  headGroup.rotation.set(0.19, 0.84, 0.16, "YXZ");
   upperBody.add(headGroup);
   const headGeo = track(createSculptedHeadGeometry(false));
   const headMesh = new THREE.Mesh(headGeo, portraitMat);
   headMesh.castShadow = true;
   headGroup.add(headMesh);
-  const chignonGeo = track(new THREE.SphereGeometry(0.095, 16, 14));
-  chignonGeo.scale(1.15, 0.86, 1.05);
-  const chignonMesh = new THREE.Mesh(chignonGeo, hairMat);
-  chignonMesh.position.set(0.03, 0.02, -0.115);
-  headGroup.add(chignonMesh);
-  const chestnutMat = track(new THREE.MeshStandardMaterial({ color: "#664331", roughness: 0.9 }));
+  detail(headGroup, hairMat, 0, 0.029, -0.039, 0.116, 0.129, 0.114);
+  detail(headGroup, hairMat, 0, -0.009, -0.135, 0.087, 0.075, 0.069);
   for (const side of [-1, 1]) {
-    detail(headGroup, skinHandMat, side * 0.111, -0.014, 5e-3, 0.018, 0.036, 0.023);
-    detail(headGroup, laceMat, side * 0.119, -0.054, 0.012, 9e-3, 0.014, 9e-3);
-    for (let i = 0; i < 6; i++) {
-      const a = 0.32 + i * 0.32;
-      detail(
-        headGroup,
-        i === 2 ? chestnutMat : hairMat,
-        side * Math.sin(a) * 0.095,
-        0.112 - (i / 5) ** 1.6 * 0.108,
-        Math.cos(a) * 0.089,
-        0.032,
-        0.058,
-        0.054,
-        side * (1.36 - i * 0.19)
-      );
-    }
+    detail(headGroup, skinHandMat, side * 0.105, -0.014, 0, 0.015, 0.031, 0.018);
+    detail(headGroup, laceMat, side * 0.11, -0.048, 0.008, 0.008, 0.012, 0.008);
+    const sweep = detail(headGroup, hairMat, side * 0.05 - 0.009, 0.095, 0.066, side > 0 ? 0.088 : 0.073, 0.046, 0.051, -side * 0.34);
+    sweep.rotation.y = side * 0.48;
+    detail(headGroup, hairMat, side * 0.094, 0.049, 0.022, 0.03, 0.063, 0.056, side * 0.32);
+    detail(headGroup, hairMat, side * 0.098, 0.031, 0.057, 0.011, 0.042, 0.014, side * 0.26);
   }
   const bonnetGeo = track(createWovenStrawHatGeometry());
   bonnetGeo.scale(0.76, 0.57, 0.72);
@@ -746,7 +714,7 @@ function buildCamilleMonet(textures, shared) {
     )
   );
   const bonnetMesh = new THREE.Mesh(bonnetGeo, bonnetMat);
-  bonnetMesh.position.set(9e-3, 0.123, -6e-3);
+  bonnetMesh.position.set(9e-3, 0.113, -6e-3);
   bonnetMesh.rotation.set(-0.09, 0.1, -0.09);
   bonnetMesh.castShadow = true;
   headGroup.add(bonnetMesh);
@@ -792,37 +760,82 @@ function buildCamilleMonet(textures, shared) {
   veils.push(darkScarfTail);
   const parasolPivot = new THREE.Group();
   parasolPivot.name = "ParasolPivot";
-  parasolPivot.position.copy(grip);
-  const basePitch = -0.235;
-  const baseRoll = 0.35;
-  parasolPivot.rotation.set(basePitch, 0.38, baseRoll);
+  parasolPivot.position.set(0.084, 0.176, 0.375);
+  const basePitch = -0.3;
+  const baseRoll = 0.375;
+  const gripYaw = -root.rotation.y - torsoTurn;
+  parasolPivot.rotation.set(basePitch, gripYaw, baseRoll, "YXZ");
   upperBody.add(parasolPivot);
+  const gloveMat = track(new THREE.MeshStandardMaterial({ color: "#ebcfac", roughness: 0.82 }));
+  const hands = [];
+  const up = new THREE.Vector3(0, 1, 0);
   for (const side of [-1, 1]) {
+    // The near arm crosses the waist; the far hand steadies the shaft above it.
+    const near = side === 1;
+    const hold = new THREE.Vector3(0, -side * 0.074, 0);
+    const wrist = near ? new THREE.Vector3(0.072, -0.039, 0.018) : new THREE.Vector3(0.044, -0.03, -0.064);
+    wrist.add(hold).applyQuaternion(parasolPivot.quaternion).add(parasolPivot.position);
+    const shoulder = new THREE.Vector3(side * 0.17, 0.463, -0.02);
+    const curve = new THREE.CatmullRomCurve3(near ? [
+      shoulder,
+      new THREE.Vector3(0.222, 0.393, -0.016),
+      new THREE.Vector3(0.251, 0.234, 0.003),
+      new THREE.Vector3(0.253, 0.149, 0.041),
+      new THREE.Vector3(0.231, 0.111, 0.133),
+      wrist
+    ] : [
+      shoulder,
+      new THREE.Vector3(-0.205, 0.361, 0.009),
+      new THREE.Vector3(-0.206, 0.164, 0.061),
+      new THREE.Vector3(-0.159, 0.154, 0.16),
+      wrist
+    ]);
+    const sleeveGeo = track(createTaperedSleeveGeometry(curve, (t) => {
+      return 0.079 - 0.041 * t + 0.006 * Math.sin(t * Math.PI * 2) ** 2;
+    }));
+    const sleeve = new THREE.Mesh(sleeveGeo, bodiceMat);
+    sleeve.castShadow = true;
+    upperBody.add(sleeve);
+    detail(upperBody, bodiceMat, shoulder.x, shoulder.y, shoulder.z, 0.092, 0.087, 0.093);
+    const cuff = detail(upperBody, laceMat, wrist.x, wrist.y, wrist.z, 0.048, 0.027, 0.048);
+    cuff.quaternion.setFromUnitVectors(up, curve.getTangentAt(1));
+    const palm = detail(upperBody, gloveMat, 0, 0, 0, 0.033, 1, 0.033);
+    hands.push({ wrist, hold, palm });
     for (let i = 0; i < 4; i++) {
       detail(
         parasolPivot,
         gloveMat,
         0,
-        side * 0.044 + (i - 1.5) * 0.016,
-        0.014,
-        0.037 - i * 15e-4,
+        hold.y + (i - 1.5) * 0.016,
+        side * 0.014,
+        0.034 - i * 15e-4,
         0.01,
         0.017,
         0.08
       );
     }
-    detail(parasolPivot, gloveMat, side * 0.024, side * 0.037, 0.02, 0.014, 0.033, 0.015, -0.56);
+    detail(parasolPivot, gloveMat, 0.006, hold.y + 0.012, -side * 0.018, 0.015, 0.033, 0.015, -0.82);
   }
-  const shaftGeo = track(new THREE.CylinderGeometry(8e-3, 0.011, 1.48, 12));
+  const reach = new THREE.Vector3();
+  const alignHands = () => {
+    for (const { wrist, hold, palm } of hands) {
+      reach.copy(hold).applyQuaternion(parasolPivot.quaternion).add(parasolPivot.position).sub(wrist);
+      palm.position.copy(wrist).addScaledVector(reach, 0.5);
+      palm.scale.y = reach.length() * 0.5 + 0.018;
+      palm.quaternion.setFromUnitVectors(up, reach.normalize());
+    }
+  };
+  alignHands();
+  const shaftGeo = track(new THREE.CylinderGeometry(8e-3, 0.011, 1.4, 12));
   const shaftMesh = new THREE.Mesh(shaftGeo, woodShaftMat);
-  shaftMesh.position.y = 0.54;
+  shaftMesh.position.y = 0.58;
   shaftMesh.castShadow = true;
   parasolPivot.add(shaftMesh);
   const handleCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.18, 0),
-    new THREE.Vector3(0, -0.28, 0.015),
-    new THREE.Vector3(0.048, -0.32, 0.03),
-    new THREE.Vector3(0.088, -0.27, 0.025)
+    new THREE.Vector3(0, -0.115, 0),
+    new THREE.Vector3(0, -0.148, 0.008),
+    new THREE.Vector3(0.028, -0.17, 0.016),
+    new THREE.Vector3(0.054, -0.144, 0.014)
   ]);
   const handleGeo = track(new THREE.TubeGeometry(handleCurve, 14, 0.011, 10, false));
   parasolPivot.add(new THREE.Mesh(handleGeo, woodShaftMat));
@@ -837,7 +850,7 @@ function buildCamilleMonet(textures, shared) {
   const parasolCanopyGroup = new THREE.Group();
   parasolCanopyGroup.position.y = 0.99;
   parasolPivot.add(parasolCanopyGroup);
-  const canopyRadius = 0.788;
+  const canopyRadius = 0.68;
   const domeHeight = 0.28;
   const canopyGeo = track(createCatenaryParasolGeometry(canopyRadius, domeHeight, 10));
   const canopyOuter = new THREE.Mesh(canopyGeo, parasolOuterMat);
@@ -886,14 +899,15 @@ function buildCamilleMonet(textures, shared) {
     const trembleZ = Math.cos(t * 15.2) * 0.02 * flutterAmp;
     curPitch = THREE.MathUtils.damp(curPitch, basePitch + targetPitch, 9, clampedDt);
     curRoll = THREE.MathUtils.damp(curRoll, baseRoll + targetRoll, 9, clampedDt);
-    parasolPivot.rotation.set(curPitch + trembleX, 0.38, curRoll + trembleZ);
+    parasolPivot.rotation.set(curPitch + trembleX, gripYaw, curRoll + trembleZ);
+    alignHands();
     const breathe = 1 + Math.sin(t * 11.2) * 0.011 * flutterAmp;
     parasolCanopyGroup.scale.set(breathe, 1 + flutterAmp * 0.022, breathe);
     const leanTargetZ = THREE.MathUtils.clamp(-_sample.vx * 48e-4, -0.08, 0.08);
     const leanTargetX = THREE.MathUtils.clamp(_sample.vz * 44e-4, -0.07, 0.07);
     curBodySwayX = THREE.MathUtils.damp(curBodySwayX, leanTargetX, 4.5, clampedDt);
     curBodySwayZ = THREE.MathUtils.damp(curBodySwayZ, leanTargetZ, 4.5, clampedDt);
-    upperBody.rotation.set(curBodySwayX, Math.sin(t * 0.65) * 0.022, curBodySwayZ);
+    upperBody.rotation.set(curBodySwayX, torsoTurn + Math.sin(t * 0.65) * 0.022, backLean + curBodySwayZ);
     upperBody.getWorldQuaternion(_worldQuat);
     _invQuat.copy(_worldQuat).invert();
     _localWind.set(_sample.vx, _sample.vy, _sample.vz).applyQuaternion(_invQuat);
