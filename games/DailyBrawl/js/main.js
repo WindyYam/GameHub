@@ -5,20 +5,32 @@
   'use strict';
   const S = DB.state;
   const {
-    WAVES, CORRIDOR_WAVES, ELEVATOR_WAVES, LOBBY_WAVES, STREET_WAVES, TRAIN_WAVES, keys, analogStick, sfx,
+    WAVES, CORRIDOR_WAVES, ELEVATOR_WAVES, LOBBY_WAVES, STREET_WAVES, TRAIN_WAVES,
+    CITY_PLAZA_WAVES, TOWER_HALL_WAVES, GRAND_ELEVATOR_WAVES, OFFICE_ENTRANCE_WAVES, BOSS_ROOM_WAVES,
+    keys, analogStick, sfx,
     camera, dirLight, skyPlane, skylineGroup, entitiesGroup, comicTextGroup,
     ambientPapers, props, pickups, projectiles, vfxList,
     punchingBagPivot, punchingBagState, sleepingDogGroup, exitDoor,
-    divFrontWallData, elevatorDoorL, elevatorDoorR, corridorDoors, officeDoors,
+    divFrontWallData, elevatorDoorL, elevatorDoorR, corridorDoors, officeDoors, officeBossDoorL, officeBossDoorR,
     elevOutsideScrollGroup, elevLeftWallObj, elevRightWallObj, setElevatorDisplayFloor, ELEV_STORY_HEIGHT,
     lobbyElevDoorL, lobbyElevDoorR, lobbyRevolvingDoor,
     streetVendors, stationDoorL, stationDoorR, streetTrainGroup, trainSigGreen, trainSigAmber,
     trainCabGroup, trainOutsideScrollGroup, trainStrapPivots, trainGangwayDoors, TRAIN_TRACK_TILE,
-    resetInputs, clearWorld, enterElevatorScene, enterLobbyScene, enterStreetScene, enterTrainScene, enterOfficeScene, startNewGame,
-    triggerCorridorWave, triggerElevatorWave, triggerLobbyWave, triggerStreetWave, triggerTrainWave, triggerWave,
+    cityPigeons, towerEntryDoorL, towerEntryDoorR,
+    towerGlobe, towerGlobeRing, towerLiftDoorL, towerLiftDoorR,
+    grandElevScrollGroup, grandElevLeftWall, grandElevRightWall, grandElevChandelier, setGrandElevDisplay, GRAND_ELEV_TILE_H,
+    entranceFishGroup, entranceExitDoorL, entranceExitDoorR,
+    bossHeliGroup, bossHeliRotor, bossChandelier, setBossTickerText,
+    resetInputs, clearWorld, enterElevatorScene, enterLobbyScene, enterStreetScene, enterTrainScene,
+    enterCityPlazaScene, enterTowerHallScene, enterGrandElevatorScene, enterOfficeEntranceScene, enterOfficeScene, enterBossRoomScene,
+    startNewGame,
+    triggerCorridorWave, triggerElevatorWave, triggerLobbyWave, triggerStreetWave, triggerTrainWave,
+    triggerCityWave, triggerTowerWave, triggerGrandElevWave, triggerEntranceWave, triggerWave,
     updateStreetCars, updateTrafficCars, explodePoliceCar,
+    updateCityPlazaHazards, updateTowerHallHazards, updateGrandElevatorHazards, updateOfficeEntranceHazards, updateBossRoomHazards,
+    updateApartmentChaos, updateElevatorChaos, updateLobbyChaos, updateStreetChaos, updateTrainChaos, updateOfficeChaos,
     updateHUD, updateComboUI, checkPlayerAttacks, updateEnemyAI, updateApartmentIntro,
-    spawnPickup, spawnHitSpark, spawnFlyingPapers, spawnComicPopup, clearComicTexts,
+    spawnPickup, spawnHitSpark, spawnFlyingPapers, spawnMoneyRain, spawnComicPopup, clearComicTexts,
     buildFruitProjectileMesh, drawPortrait, drawMiniLifeIcon, renderFrame, togglePause,
   } = DB;
 
@@ -36,6 +48,11 @@ function gameLoop(now) {
       ap.mesh.position.y = ap.baseY + Math.cos(tt * 1.4) * 0.22;
       ap.mesh.rotation.set(Math.sin(tt) * 0.7, tt * 0.5, Math.cos(tt * 1.3) * 0.5);
     });
+    if (officeBossDoorL && officeBossDoorR) {
+      const openOff = S.officeExitOpened ? 1.28 : 0;
+      officeBossDoorL.position.z += (-0.2 - 0.68 - openOff - officeBossDoorL.position.z) * Math.min(1, rawDt * 6);
+      officeBossDoorR.position.z += (-0.2 + 0.68 + openOff - officeBossDoorR.position.z) * Math.min(1, rawDt * 6);
+    }
   } else {
     // Gentle breathing on sleeping corgi dog in apartment
     const breath = 1 + Math.sin(now * 0.0032) * 0.035;
@@ -259,6 +276,83 @@ function gameLoop(now) {
         gd.doorR.position.z += (targetR - gd.doorR.position.z) * Math.min(1, dt * 6.0);
       }
     }
+  } else if (S.currentScene === 'cityPlaza') {
+    if (cityPigeons) {
+      cityPigeons.forEach((pg) => {
+        pg.position.y = pg.userData.baseY + Math.abs(Math.sin(now * 0.007 + pg.userData.phase)) * 0.08;
+      });
+    }
+    if (towerEntryDoorL && towerEntryDoorR) {
+      const openOff = S.cityExitOpened ? 1.35 : 0;
+      towerEntryDoorL.position.x += (71.5 - 0.80 - openOff - towerEntryDoorL.position.x) * Math.min(1, dt * 6);
+      towerEntryDoorR.position.x += (71.5 + 0.80 + openOff - towerEntryDoorR.position.x) * Math.min(1, dt * 6);
+    }
+  } else if (S.currentScene === 'towerHall') {
+    if (towerGlobe) towerGlobe.rotation.y += dt * 0.65;
+    if (towerGlobeRing) towerGlobeRing.rotation.z += dt * 0.95;
+    if (towerLiftDoorL && towerLiftDoorR) {
+      const openOff = S.towerExitOpened ? 1.25 : 0;
+      towerLiftDoorL.position.z += (-0.4 - 0.68 - openOff - towerLiftDoorL.position.z) * Math.min(1, dt * 6);
+      towerLiftDoorR.position.z += (-0.4 + 0.68 + openOff - towerLiftDoorR.position.z) * Math.min(1, dt * 6);
+    }
+  } else if (S.currentScene === 'grandElevator') {
+    if (grandElevChandelier) {
+      const swingAmt = S.grandElevEvent === 'turbo' ? 0.14 : 0.04;
+      grandElevChandelier.rotation.z = Math.sin(now * 0.006) * swingAmt;
+    }
+    if (S.grandElevPhase === 'riding') {
+      S.grandElevScrollY = (S.grandElevScrollY + dt * (S.grandElevSpeed || 42)) % (GRAND_ELEV_TILE_H || 18.0);
+      if (grandElevScrollGroup) grandElevScrollGroup.position.y = -S.grandElevScrollY;
+      S.grandElevRideTimer -= dt;
+      const targetFl = GRAND_ELEVATOR_WAVES[S.grandElevWave] ? GRAND_ELEVATOR_WAVES[S.grandElevWave].floor : 88;
+      S.grandElevDisplayFloor = Math.min(targetFl, Math.round(S.grandElevDisplayFloor + dt * 28));
+      if (setGrandElevDisplay) setGrandElevDisplay(`${S.grandElevDisplayFloor}F`, 'ASCENDING FAST!', '#4ade80');
+      if (S.grandElevRideTimer <= 0) {
+        S.grandElevPhase = 'fighting';
+        sfx.elevatorDing();
+        triggerGrandElevWave(S.grandElevWave);
+      }
+    } else if (S.grandElevPhase === 'fighting') {
+      S.grandElevScrollY = (S.grandElevScrollY + dt * (S.grandElevSpeed || 42)) % (GRAND_ELEV_TILE_H || 18.0);
+      if (grandElevScrollGroup) grandElevScrollGroup.position.y = -S.grandElevScrollY;
+    } else if (S.grandElevPhase === 'closing') {
+      S.grandElevRideTimer -= dt;
+      if (S.grandElevRideTimer <= 0) {
+        S.grandElevPhase = 'riding';
+        S.grandElevRideTimer = 1.45;
+      }
+    }
+    const targetOpen = (S.grandElevPhase === 'fighting' || S.grandElevPhase === 'arrived') ? 1 : 0;
+    S.grandElevDoorProgress += (targetOpen - S.grandElevDoorProgress) * Math.min(1, dt * 5.8);
+    if (grandElevLeftWall) {
+      const lOpen = S.grandElevPhase === 'arrived' ? 0 : S.grandElevDoorProgress;
+      grandElevLeftWall.doorA.position.z = grandElevLeftWall.zDoorMid - grandElevLeftWall.leafW * 0.5 - lOpen * 1.28;
+      grandElevLeftWall.doorB.position.z = grandElevLeftWall.zDoorMid + grandElevLeftWall.leafW * 0.5 + lOpen * 1.28;
+    }
+    if (grandElevRightWall) {
+      const rOpen = S.grandElevDoorProgress;
+      grandElevRightWall.doorA.position.z = grandElevRightWall.zDoorMid - grandElevRightWall.leafW * 0.5 - rOpen * 1.28;
+      grandElevRightWall.doorB.position.z = grandElevRightWall.zDoorMid + grandElevRightWall.leafW * 0.5 + rOpen * 1.28;
+    }
+  } else if (S.currentScene === 'officeEntrance') {
+    if (entranceFishGroup) {
+      entranceFishGroup.children.forEach((fg) => {
+        fg.position.x = fg.userData.baseX + Math.sin(now * 0.0022 + fg.userData.phase) * 0.35;
+        fg.position.y = fg.userData.baseY + Math.cos(now * 0.003 + fg.userData.phase) * 0.12;
+      });
+    }
+    if (entranceExitDoorL && entranceExitDoorR) {
+      const openOff = S.entranceExitOpened ? 1.28 : 0;
+      entranceExitDoorL.position.z += (-0.4 - 0.68 - openOff - entranceExitDoorL.position.z) * Math.min(1, dt * 6);
+      entranceExitDoorR.position.z += (-0.4 + 0.68 + openOff - entranceExitDoorR.position.z) * Math.min(1, dt * 6);
+    }
+  } else if (S.currentScene === 'bossRoom') {
+    if (bossHeliRotor) bossHeliRotor.rotation.y += dt * 18.0;
+    if (bossHeliGroup) {
+      bossHeliGroup.position.x = 14.0 + Math.sin(now * 0.0012) * 3.5;
+      bossHeliGroup.position.y = 4.2 + Math.cos(now * 0.0025) * 0.25;
+    }
+    if (bossChandelier) bossChandelier.rotation.z = Math.sin(now * 0.004) * 0.03;
   }
 
   if (S.introPhase !== 'none') {
@@ -316,7 +410,57 @@ function gameLoop(now) {
     S.player.update(dt);
     S.trainExitTimer -= dt;
     if (S.trainExitTimer <= 0) {
+      enterCityPlazaScene();
+    }
+  } else if (S.cityExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = (71.5 - S.player.x) * 3.8;
+    S.player.vz = (-1.6 - S.player.z) * 3.8;
+    S.player.update(dt);
+    S.cityExitTimer -= dt;
+    if (S.cityExitTimer <= 0) {
+      enterTowerHallScene();
+    }
+  } else if (S.towerExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = Math.max(0, (59.2 - S.player.x) * 4.0);
+    S.player.vz = (-0.4 - S.player.z) * 4.0;
+    S.player.update(dt);
+    S.towerExitTimer -= dt;
+    if (S.towerExitTimer <= 0) {
+      enterGrandElevatorScene();
+    }
+  } else if (S.grandElevExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = Math.max(0, (16.6 - S.player.x) * 4.2);
+    S.player.vz = (-1.65 - S.player.z) * 4.0;
+    S.player.update(dt);
+    S.grandElevExitTimer -= dt;
+    if (S.grandElevExitTimer <= 0) {
+      enterOfficeEntranceScene();
+    }
+  } else if (S.entranceExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = Math.max(0, (56.6 - S.player.x) * 4.2);
+    S.player.vz = (-0.4 - S.player.z) * 4.0;
+    S.player.update(dt);
+    S.entranceExitTimer -= dt;
+    if (S.entranceExitTimer <= 0) {
       enterOfficeScene();
+    }
+  } else if (S.officeExitEntering) {
+    S.player.isRunning = false;
+    S.player.facing = 1;
+    S.player.vx = Math.max(0, (56.8 - S.player.x) * 4.2);
+    S.player.vz = (-0.2 - S.player.z) * 4.0;
+    S.player.update(dt);
+    S.officeExitTimer -= dt;
+    if (S.officeExitTimer <= 0) {
+      enterBossRoomScene();
     }
   } else {
     if (S.player.sp < S.player.maxSp) {
@@ -368,7 +512,7 @@ function gameLoop(now) {
         for (let gi = 0; gi < S.enemies.length; gi++) {
           const ge = S.enemies[gi];
           if (ge.state === 'dead' || ge.state === 'knockdown' || ge.state === 'grabbed' || ge.state === 'entering' ||
-              ge.archetype === 'boss' || ge.archetype === 'trainBoss' ||
+              ge.archetype === 'boss' || ge.archetype === 'trainBoss' || ge.archetype === 'towerBoss' || ge.archetype === 'ceoBoss' ||
               ge.wallPhase !== 'none' || !ge.isGrounded() || ge.invulnTimer > 0) continue;
           const dx = ge.x - S.player.x;
           const dz = Math.abs(ge.z - S.player.z);
@@ -465,8 +609,8 @@ function gameLoop(now) {
     if (e.state === 'dead' && e.deadRemoveTimer > 1.15) {
       entitiesGroup.remove(e.rig.root);
       S.enemies.splice(i, 1);
-      S.score += e.archetype === 'boss' ? 2500 : 500;
-      if (Math.random() < 0.3 && e.archetype !== 'boss') {
+      S.score += (e.archetype === 'boss' || e.archetype === 'trainBoss' || e.archetype === 'towerBoss' || e.archetype === 'ceoBoss') ? 2500 : 500;
+      if (Math.random() < 0.3 && e.archetype !== 'boss' && e.archetype !== 'ceoBoss') {
         const dropType = S.currentScene === 'apartment'
           ? (Math.random() < 0.65 ? 'food' : 'newspaper')
           : (S.currentScene === 'elevator'
@@ -480,13 +624,19 @@ function gameLoop(now) {
                   : (e.archetype === 'workerDrill' ? 'drill'
                     : (e.archetype === 'oldman' ? 'cane'
                       : (e.archetype === 'umbrellaWoman' ? 'umbrella' : 'hotdog')))))
-              : (S.currentScene === 'lobby'
-                ? (Math.random() < 0.65 ? 'food' : 'mop')
-                : (S.currentScene === 'street'
-                  ? (e.archetype === 'hotdogger' ? 'spatula'
-                    : (e.archetype === 'skewer' ? 'skewer'
-                      : (e.archetype === 'police' ? 'policerod' : 'hotdog')))
-                  : (Math.random() < 0.5 ? 'food' : 'stapler')))));
+              : (S.currentScene === 'cityPlaza'
+                ? (e.archetype === 'scooterBro' ? 'giantMug' : (e.archetype === 'barista' ? 'tray' : 'hotdog'))
+                : (S.currentScene === 'towerHall' || S.currentScene === 'grandElevator'
+                  ? (e.archetype === 'receptionist' ? 'clipboard' : (e.archetype === 'intern' ? 'keyboard' : 'food'))
+                  : (S.currentScene === 'officeEntrance' || S.currentScene === 'bossRoom'
+                    ? (e.archetype === 'intern' ? 'keyboard' : 'food')
+                    : (S.currentScene === 'lobby'
+                      ? (Math.random() < 0.65 ? 'food' : 'mop')
+                      : (S.currentScene === 'street'
+                        ? (e.archetype === 'hotdogger' ? 'spatula'
+                          : (e.archetype === 'skewer' ? 'skewer'
+                            : (e.archetype === 'police' ? 'policerod' : 'hotdog')))
+                        : (Math.random() < 0.5 ? 'food' : 'stapler'))))))));
         spawnPickup(dropType, e.x, e.z, null, true);
       }
       updateHUD();
@@ -494,6 +644,7 @@ function gameLoop(now) {
   }
 
   if (S.currentScene === 'apartment') {
+    updateApartmentChaos(dt, now);
     if (exitDoor.destroyed && S.introPhase === 'none' && !S.corridorEntered && S.player.x >= 20.15) {
       S.corridorEntered = true;
       S.camLockMaxX = CORRIDOR_WAVES[0].lockX;
@@ -538,6 +689,7 @@ function gameLoop(now) {
       }
     }
   } else if (S.currentScene === 'elevator') {
+    updateElevatorChaos(dt);
     if (S.elevPhase === 'fighting' && S.enemies.length === 0) {
       S.elevWave++;
       if (S.elevWave < ELEVATOR_WAVES.length) {
@@ -568,6 +720,7 @@ function gameLoop(now) {
       document.getElementById('go-indicator').classList.remove('active');
     }
   } else if (S.currentScene === 'lobby') {
+    updateLobbyChaos(dt);
     if (!S.lobbyWaveActive && S.lobbyWave < LOBBY_WAVES.length && S.player.x >= LOBBY_WAVES[S.lobbyWave].triggerX) {
       triggerLobbyWave(S.lobbyWave);
     } else if (S.lobbyWaveActive && S.enemies.length === 0) {
@@ -603,6 +756,7 @@ function gameLoop(now) {
   } else if (S.currentScene === 'street') {
     updateStreetCars(dt);
     updateTrafficCars(dt);
+    updateStreetChaos(dt, now);
     const carDriving = S.streetCars && S.streetCars.some((c) => c.phase === 'driving');
     if (!S.streetWaveActive && S.streetWave < STREET_WAVES.length && S.player.x >= STREET_WAVES[S.streetWave].triggerX) {
       triggerStreetWave(S.streetWave);
@@ -637,6 +791,7 @@ function gameLoop(now) {
       document.getElementById('go-indicator').classList.remove('active');
     }
   } else if (S.currentScene === 'train') {
+    updateTrainChaos(dt);
     if (!S.trainWaveActive && S.trainWave < TRAIN_WAVES.length && S.player.x >= TRAIN_WAVES[S.trainWave].triggerX) {
       triggerTrainWave(S.trainWave);
     } else if (S.trainWaveActive && S.enemies.length === 0) {
@@ -658,7 +813,7 @@ function gameLoop(now) {
         resetInputs();
         S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
         sfx.victory();
-        document.getElementById('objective-text').textContent = 'ARRIVING AT HQ!';
+        document.getElementById('objective-text').textContent = 'ARRIVING AT CITY PLAZA!';
         document.getElementById('go-indicator').classList.add('active');
         spawnComicPopup('DRIVER KO!', 106.0, 2.8, 0.2, 'smash');
         updateHUD();
@@ -670,24 +825,189 @@ function gameLoop(now) {
         updateHUD();
       }
     }
-  } else if (!S.waveActive && S.currentWave < WAVES.length && S.player.x >= WAVES[S.currentWave].triggerX) {
-    triggerWave(S.currentWave);
-  } else if (S.waveActive && S.enemies.length === 0) {
-    S.waveActive = false;
-    S.currentWave++;
-    if (S.currentWave >= WAVES.length) {
-      S.gameState = 'victory';
+  } else if (S.currentScene === 'cityPlaza') {
+    updateCityPlazaHazards(dt, now);
+    if (!S.cityWaveActive && S.cityWave < CITY_PLAZA_WAVES.length && S.player.x >= CITY_PLAZA_WAVES[S.cityWave].triggerX) {
+      triggerCityWave(S.cityWave);
+    } else if (S.cityWaveActive && S.enemies.length === 0) {
+      S.cityWaveActive = false;
+      S.cityWave++;
+      if (S.cityWave >= CITY_PLAZA_WAVES.length) {
+        S.cityExitOpened = true;
+        S.camLockMaxX = 72.5;
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'ENTER APEX TOWER!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('APEX TOWER!', 71.5, 2.7, -1.2, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = CITY_PLAZA_WAVES[S.cityWave].lockX;
+        document.getElementById('objective-text').textContent = 'GO RIGHT!';
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+        updateHUD();
+      }
+    }
+    if (S.cityExitOpened && !S.cityExitEntering && S.player.x >= 69.8 && S.player.x <= 73.2 && S.player.z <= -0.6) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.cityExitEntering = true;
+      S.cityExitTimer = 0.85;
       resetInputs();
-      sfx.victory();
-      document.getElementById('vic-score').textContent = String(S.score).padStart(7, '0');
-      document.getElementById('vic-combo').textContent = `${S.maxCombo} HITS`;
-      document.getElementById('screen-victory').classList.remove('hidden');
-    } else {
-      S.camLockMaxX = WAVES[S.currentWave].lockX;
-      document.getElementById('go-indicator').classList.add('active');
+      S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
       sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
+  } else if (S.currentScene === 'towerHall') {
+    updateTowerHallHazards(dt, now);
+    if (!S.towerWaveActive && S.towerWave < TOWER_HALL_WAVES.length && S.player.x >= TOWER_HALL_WAVES[S.towerWave].triggerX) {
+      triggerTowerWave(S.towerWave);
+    } else if (S.towerWaveActive && S.enemies.length === 0) {
+      S.towerWaveActive = false;
+      S.towerWave++;
+      if (S.towerWave >= TOWER_HALL_WAVES.length) {
+        S.towerExitOpened = true;
+        S.camLockMaxX = 56.5;
+        sfx.elevatorDing();
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'BOARD SKY LIFT!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('SKY LIFT!', 58.2, 2.7, -0.4, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = TOWER_HALL_WAVES[S.towerWave].lockX;
+        document.getElementById('objective-text').textContent = 'GO RIGHT!';
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+        updateHUD();
+      }
+    }
+    if (S.towerExitOpened && !S.towerExitEntering && S.player.x >= 57.2 && Math.abs(S.player.z + 0.4) < 1.35) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.towerExitEntering = true;
+      S.towerExitTimer = 0.85;
+      resetInputs();
+      S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
+      sfx.elevatorDing();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
+  } else if (S.currentScene === 'grandElevator') {
+    updateGrandElevatorHazards(dt, now);
+    if (S.grandElevPhase === 'fighting' && S.enemies.length === 0) {
+      S.grandElevWave++;
+      if (S.grandElevWave < GRAND_ELEVATOR_WAVES.length) {
+        S.grandElevPhase = 'closing';
+        S.grandElevRideTimer = 0.65;
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'BLASTING HIGHER...';
+      } else {
+        S.grandElevPhase = 'arrived';
+        S.grandElevExitOpened = true;
+        if (setGrandElevDisplay) setGrandElevDisplay('88F', 'ARRIVED!', '#4ade80');
+        sfx.elevatorDing();
+        document.getElementById('hud-stage').textContent = 'SKY LIFT: 88F ARRIVED';
+        document.getElementById('objective-text').textContent = 'EXIT TO FLOOR 88!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('88F ARRIVED!', 9.0, 2.75, -1.8, 'smash');
+        updateHUD();
+      }
+    }
+    if (S.grandElevExitOpened && !S.grandElevExitEntering && S.player.x >= 14.35 && S.player.z <= -0.55) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.grandElevExitEntering = true;
+      S.grandElevExitTimer = 0.72;
+      resetInputs();
+      S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
+      sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
+  } else if (S.currentScene === 'officeEntrance') {
+    updateOfficeEntranceHazards(dt, now);
+    if (!S.entranceWaveActive && S.entranceWave < OFFICE_ENTRANCE_WAVES.length && S.player.x >= OFFICE_ENTRANCE_WAVES[S.entranceWave].triggerX) {
+      triggerEntranceWave(S.entranceWave);
+    } else if (S.entranceWaveActive && S.enemies.length === 0) {
+      S.entranceWaveActive = false;
+      S.entranceWave++;
+      if (S.entranceWave >= OFFICE_ENTRANCE_WAVES.length) {
+        S.entranceExitOpened = true;
+        S.camLockMaxX = 53.0;
+        sfx.goChime();
+        document.getElementById('objective-text').textContent = 'ENTER CUBICLES!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('CUBICLES!', 55.8, 2.6, -0.4, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = OFFICE_ENTRANCE_WAVES[S.entranceWave].lockX;
+        document.getElementById('objective-text').textContent = 'GO RIGHT!';
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+        updateHUD();
+      }
+    }
+    if (S.entranceExitOpened && !S.entranceExitEntering && S.player.x >= 54.6 && Math.abs(S.player.z + 0.4) < 1.35) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.entranceExitEntering = true;
+      S.entranceExitTimer = 0.80;
+      resetInputs();
+      S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
+      sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
+    }
+  } else if (S.currentScene === 'bossRoom') {
+    updateBossRoomHazards(dt, now);
+    if (S.bossWaveActive && S.enemies.length === 0 && S.bossVictoryTimer <= 0) {
+      S.bossWaveActive = false;
+      S.bossVictoryTimer = 1.85;
+      spawnMoneyRain(12.5, 0.8, 0.2, 28);
+      if (setBossTickerText) setBossTickerText('NEW CEO: JACK!! $$$', '#fde047');
+      spawnComicPopup('PROMOTED!!', 12.5, 2.8, 0.2, 'smash');
+      sfx.cashRegister();
+      sfx.victory();
+      document.getElementById('objective-text').textContent = 'YOU ARE THE CEO!';
+    }
+    if (S.bossVictoryTimer > 0) {
+      S.bossVictoryTimer -= dt;
+      if (S.bossVictoryTimer <= 0) {
+        S.gameState = 'victory';
+        resetInputs();
+        document.getElementById('vic-score').textContent = String(S.score).padStart(7, '0');
+        document.getElementById('vic-combo').textContent = `${S.maxCombo} HITS`;
+        document.getElementById('screen-victory').classList.remove('hidden');
+      }
+    }
+  } else if (S.currentScene === 'office') {
+    updateOfficeChaos(dt);
+    if (!S.waveActive && S.currentWave < WAVES.length && S.player.x >= WAVES[S.currentWave].triggerX) {
+      triggerWave(S.currentWave);
+    } else if (S.waveActive && S.enemies.length === 0) {
+      S.waveActive = false;
+      S.currentWave++;
+      if (S.currentWave >= WAVES.length) {
+        S.officeExitOpened = true;
+        S.camLockMaxX = 53.5;
+        sfx.goChime();
+        document.getElementById('objective-hud').style.opacity = '1';
+        document.getElementById('objective-text').textContent = 'ENTER CEO SUITE!';
+        document.getElementById('go-indicator').classList.add('active');
+        spawnComicPopup('CEO SUITE!', 56.0, 2.7, -0.2, 'smash');
+        updateHUD();
+      } else {
+        S.camLockMaxX = WAVES[S.currentWave].lockX;
+        document.getElementById('go-indicator').classList.add('active');
+        sfx.goChime();
+      }
+    }
+    if (S.officeExitOpened && !S.officeExitEntering && S.player.x >= 55.2 && Math.abs(S.player.z + 0.2) < 1.5) {
+      if (S.player.state === 'grab') S.player.releaseGrab();
+      S.officeExitEntering = true;
+      S.officeExitTimer = 0.85;
+      resetInputs();
+      S.player.state = 'idle'; S.player.vx = 0; S.player.vz = 0;
+      sfx.goChime();
+      document.getElementById('go-indicator').classList.remove('active');
     }
   }
+
+  if (DB.updateStageSpectacles) DB.updateStageSpectacles(dt, now);
 
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const pr = projectiles[i];
@@ -857,7 +1177,10 @@ function gameLoop(now) {
     if (v.life <= 0) { entitiesGroup.remove(v.mesh); vfxList.splice(i, 1); }
   }
 
-  const minCamX = S.currentScene === 'apartment' ? 4.6 : (S.currentScene === 'lobby' ? 5.0 : (S.currentScene === 'elevator' ? 9.0 : 4.8));
+  const minCamX = S.currentScene === 'apartment' ? 4.6
+    : ((S.currentScene === 'lobby' || S.currentScene === 'towerHall') ? 5.0
+      : ((S.currentScene === 'elevator' || S.currentScene === 'grandElevator') ? 9.0
+        : (S.currentScene === 'bossRoom' ? 7.0 : 4.8)));
   const targetCamX = Math.max(minCamX, Math.min(S.camLockMaxX, S.player.x + 1.35));
   S.camX += (targetCamX - S.camX) * Math.min(1, dt * 6.5);
 
@@ -880,10 +1203,30 @@ function gameLoop(now) {
 
 // Expose lightweight inspection helper for automated visual verification
 window.__dailyBrawl = {
-  getState: () => ({ gameState: S.gameState, currentScene: S.currentScene, introPhase: S.introPhase, elevPhase: S.elevPhase, elevFloor: S.elevFloor, elevWave: S.elevWave, elevExitOpened: S.elevExitOpened, trainWave: S.trainWave, exitDoor: { hp: exitDoor.hp, destroyed: exitDoor.destroyed, x: exitDoor.x }, player: S.player, enemies: S.enemies, props, pickups }),
+  getState: () => ({
+    gameState: S.gameState, currentScene: S.currentScene, introPhase: S.introPhase,
+    elevPhase: S.elevPhase, elevFloor: S.elevFloor, elevWave: S.elevWave, elevExitOpened: S.elevExitOpened,
+    trainWave: S.trainWave,
+    cityWave: S.cityWave, cityExitOpened: S.cityExitOpened,
+    towerWave: S.towerWave, towerExitOpened: S.towerExitOpened,
+    grandElevPhase: S.grandElevPhase, grandElevFloor: S.grandElevFloor, grandElevWave: S.grandElevWave, grandElevEvent: S.grandElevEvent, grandElevGravityMult: S.grandElevGravityMult, grandElevExitOpened: S.grandElevExitOpened,
+    entranceWave: S.entranceWave, entranceExitOpened: S.entranceExitOpened,
+    officeExitOpened: S.officeExitOpened,
+    bossPhase2: S.bossPhase2, bossLaserState: S.bossLaserState, bossVictoryTimer: S.bossVictoryTimer,
+    exitDoor: { hp: exitDoor.hp, destroyed: exitDoor.destroyed, x: exitDoor.x },
+    spectacles: S.spectacles,
+    player: S.player, enemies: S.enemies, props, pickups
+  }),
   enterElevatorScene,
   enterLobbyScene,
+  enterStreetScene,
   enterTrainScene,
+  enterCityPlazaScene,
+  enterTowerHallScene,
+  enterGrandElevatorScene,
+  enterOfficeEntranceScene,
+  enterOfficeScene,
+  enterBossRoomScene,
   triggerShowcaseKick: () => {
     if (!S.player) startNewGame();
     if (S.currentScene !== 'office') enterOfficeScene();
@@ -1017,6 +1360,7 @@ window.__dailyBrawl = {
 };
 
 window.onload = function () {
+  if (DB.initStageSpectacles) DB.initStageSpectacles();
   drawPortrait('portrait-player', 'jack');
   drawMiniLifeIcon();
   const params = new URLSearchParams(window.location.search);

@@ -42,7 +42,12 @@ class ArcadeAudio {
 
   // Which track plays for the current stage
   currentTrack() {
+    if (S.currentScene === 'bossRoom') return 'boss';
     if (S.currentScene === 'office') return (S.currentWave >= 3 && S.waveActive) ? 'boss' : 'office';
+    if (S.currentScene === 'officeEntrance') return 'office';
+    if (S.currentScene === 'grandElevator') return 'skyLift';
+    if (S.currentScene === 'towerHall') return (S.towerWave >= 2 && S.towerWaveActive) ? 'boss' : 'lobby';
+    if (S.currentScene === 'cityPlaza') return 'street';
     if (S.currentScene === 'train') return (S.trainWave >= 6 && S.trainWaveActive) ? 'boss' : 'street';
     if (S.currentScene === 'street') return 'street';
     if (S.currentScene === 'lobby') return 'lobby';
@@ -152,6 +157,21 @@ class ArcadeAudio {
            24, N, 26, N, 27, N, 29, N, 31, N, N, N, 34, N, N, N]
         ],
         leadType: 'square', leadVol: 0.04, padType: 'sawtooth', padVol: 0.022, chompType: 'sawtooth'
+      },
+      // Sky-Lift: high-energy 136 BPM rising synth arpeggio
+      skyLift: {
+        bpm: 136, swing: 0, root: 57,
+        chords: [[0, 4, 7, 11], [2, 5, 9, 12], [4, 7, 11, 14], [7, 11, 14, 17]],
+        chordRoots: [0, 2, 4, 7],
+        bass: [0, 12, 0, 12, 7, 12, 0, 12, 0, 12, 7, 12, 10, 12, 7, 5],
+        kick: '1..01..01..01.1.', snare: '....1.......1...', hat: '1111111111111111', openhat: '..1...1...1...1.',
+        lead: [
+          [12, 16, 19, 24, 19, 16, 12, 16, 14, 17, 21, 26, 21, 17, 14, 17,
+           16, 19, 23, 28, 23, 19, 16, 19, 19, 23, 26, 31, 26, 23, 19, 23,
+           24, 28, 31, 36, 31, 28, 24, 28, 26, 29, 33, 38, 33, 29, 26, 29,
+           28, 31, 35, 40, 35, 31, 28, 31, 36, N, 36, N, 31, N, 24, N]
+        ],
+        leadType: 'triangle', leadVol: 0.055, padType: 'sine', padVol: 0.028, chompType: 'sawtooth'
       },
       // Boss: fast, dark, relentless arpeggios + heavy kick
       boss: {
@@ -296,6 +316,49 @@ class ArcadeAudio {
     this.playNoise(0.32, 900, 0.35, 'bandpass');
     this.playTone(140, 28, 0.45, 'sawtooth', 0.32, 0);
     this.playTone(95, 24, 0.52, 'sine', 0.34, 0.02);
+  }
+  geyser() {
+    this.playNoise(0.42, 1100, 0.32, 'bandpass');
+    this.playTone(180, 620, 0.28, 'sine', 0.16, 0);
+    this.playTone(320, 880, 0.22, 'triangle', 0.12, 0.08);
+  }
+  laserZap() {
+    this.playNoise(0.16, 2400, 0.22, 'highpass');
+    this.playTone(1400, 180, 0.20, 'sawtooth', 0.18, 0);
+    this.playTone(880, 120, 0.18, 'square', 0.12, 0.04);
+  }
+  bellDing() {
+    this.playTone(1568, 1560, 0.36, 'triangle', 0.18, 0);
+    this.playTone(2349, 2340, 0.28, 'sine', 0.14, 0);
+  }
+  vendingPop() {
+    this.playNoise(0.08, 950, 0.22, 'bandpass');
+    this.playTone(260, 110, 0.08, 'square', 0.15, 0);
+    this.playTone(620, 1180, 0.14, 'triangle', 0.14, 0.07);
+  }
+  chairSpin() {
+    this.playNoise(0.22, 1500, 0.18, 'bandpass');
+    this.playTone(240, 420, 0.11, 'triangle', 0.12, 0);
+    this.playTone(420, 220, 0.12, 'triangle', 0.10, 0.10);
+  }
+  zeroG() {
+    this.playTone(220, 960, 0.35, 'sine', 0.16, 0);
+    this.playTone(330, 1320, 0.35, 'triangle', 0.12, 0.06);
+  }
+  cashRegister() {
+    this.playTone(988, 988, 0.08, 'square', 0.14, 0);
+    this.playTone(1318, 1318, 0.28, 'triangle', 0.18, 0.08);
+    this.playTone(2093, 2093, 0.36, 'sine', 0.15, 0.12);
+  }
+  boing() {
+    this.playTone(150, 560, 0.14, 'sine', 0.18, 0);
+    this.playTone(560, 290, 0.14, 'triangle', 0.14, 0.12);
+    this.playTone(290, 440, 0.14, 'sine', 0.10, 0.22);
+  }
+  partyHorn() {
+    this.playTone(392, 523, 0.12, 'sawtooth', 0.13, 0);
+    this.playTone(523, 659, 0.14, 'square', 0.14, 0.09);
+    this.playTone(784, 784, 0.24, 'sawtooth', 0.14, 0.18);
   }
   victory()   { [523, 659, 784, 1046, 784, 1046].forEach((n, i) => this.playTone(n, n * 1.01, i === 5 ? 0.38 : 0.11, 'square', 0.15, i * 0.13)); }
 }

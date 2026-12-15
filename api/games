@@ -61,42 +61,46 @@
   },
   {
     "id": 15,
-    "path": "games/NeonAscent/index.html"
+    "path": "games/MonetPaint/index.html"
   },
   {
     "id": 16,
-    "path": "games/NiteMartReserve/index.html"
+    "path": "games/NeonAscent/index.html"
   },
   {
     "id": 17,
-    "path": "games/Qingxi/index.html"
+    "path": "games/NiteMartReserve/index.html"
   },
   {
     "id": 18,
-    "path": "games/SpaceJourney/index.html"
+    "path": "games/Qingxi/index.html"
   },
   {
     "id": 19,
-    "path": "games/StarBattle/index.html"
+    "path": "games/SpaceJourney/index.html"
   },
   {
     "id": 20,
-    "path": "games/StarOutpost/index.html"
+    "path": "games/StarBattle/index.html"
   },
   {
     "id": 21,
-    "path": "games/TankClash/index.html"
+    "path": "games/StarOutpost/index.html"
   },
   {
     "id": 22,
-    "path": "games/USSFord/index.html"
+    "path": "games/TankClash/index.html"
   },
   {
     "id": 23,
-    "path": "games/UmibeStation/index.html"
+    "path": "games/USSFord/index.html"
   },
   {
     "id": 24,
+    "path": "games/UmibeStation/index.html"
+  },
+  {
+    "id": 25,
     "path": "games/WCFinal2026/index.html"
   }
 ]

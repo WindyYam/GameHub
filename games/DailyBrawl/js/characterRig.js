@@ -373,15 +373,21 @@ class SculptedFighterRig {
       oldman:       { skin: 0xf0c29e, skinShad: 0xc8906c, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2c221c, hair: 0xe2e8f0, rim: 0xc8d8e8 },
       umbrellaWoman:{ skin: 0xf4c4a2, skinShad: 0xcc8e6c, shirt: 0xffffff, pants: 0xffffff, shoe: 0x3b1828, hair: 0x7a2e20, rim: 0xff70a6 },
       businessman:  { skin: 0xf1be98, skinShad: 0xc78862, shirt: 0xffffff, pants: 0xffffff, shoe: 0x161920, hair: 0x221b18, rim: 0xd0e2f5 },
-      trainBoss:    { skin: 0xe2a37a, skinShad: 0xb4724e, shirt: 0xffffff, pants: 0xffffff, shoe: 0x1a1512, hair: 0x1e3a5f, rim: 0xffb347 }
+      trainBoss:    { skin: 0xe2a37a, skinShad: 0xb4724e, shirt: 0xffffff, pants: 0xffffff, shoe: 0x1a1512, hair: 0x1e3a5f, rim: 0xffb347 },
+      scooterBro:   { skin: 0xf0be96, skinShad: 0xc88a64, shirt: 0xffffff, pants: 0xffffff, shoe: 0xff4081, hair: 0xff4081, rim: 0x00e5ff },
+      barista:      { skin: 0xecc09d, skinShad: 0xc68d68, shirt: 0xffffff, pants: 0xffffff, shoe: 0x242832, hair: 0xd97706, rim: 0x6ee7b7 },
+      receptionist: { skin: 0xf4c8aa, skinShad: 0xce9474, shirt: 0xffffff, pants: 0xffffff, shoe: 0x880e4f, hair: 0x4a1c1a, rim: 0xff80ab },
+      intern:       { skin: 0xf5ccb0, skinShad: 0xce9678, shirt: 0xffffff, pants: 0xffffff, shoe: 0x2a2f3a, hair: 0x6c4228, rim: 0xb3e5fc },
+      towerBoss:    { skin: 0xeab48c, skinShad: 0xbf8058, shirt: 0xffffff, pants: 0xffffff, shoe: 0x1c1214, hair: 0x991b2e, rim: 0xffd54f },
+      ceoBoss:      { skin: 0xf1bd94, skinShad: 0xc68760, shirt: 0xffffff, pants: 0xffffff, shoe: 0x181a24, hair: 0xe2e8f0, rim: 0xffe066 }
     }[archetype];
 
-    const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'trainBoss' ? 1.38 : (archetype === 'heavy' || archetype === 'brute')
+    const bulk = archetype === 'fatty' ? 1.52 : (archetype === 'trainBoss' ? 1.38 : (archetype === 'ceoBoss' ? 1.34 : (archetype === 'towerBoss' ? 1.32 : ((archetype === 'heavy' || archetype === 'brute')
       ? 1.26
-      : (archetype === 'boss' ? 1.22 : (archetype === 'granny' || archetype === 'umbrellaWoman' ? 0.94 : (archetype === 'oldman' ? 0.98 : (archetype === 'tactical' || archetype === 'workerLadder' || archetype === 'workerDrill' ? 1.09 : 1.04)))));
-    const jawBulk = archetype === 'fatty' ? 1.30 : (archetype === 'trainBoss' ? 1.26 : (archetype === 'heavy' || archetype === 'brute')
+      : (archetype === 'boss' ? 1.22 : (archetype === 'granny' || archetype === 'umbrellaWoman' || archetype === 'receptionist' ? 0.94 : (archetype === 'oldman' || archetype === 'intern' ? 0.98 : (archetype === 'tactical' || archetype === 'workerLadder' || archetype === 'workerDrill' ? 1.09 : 1.04))))))));
+    const jawBulk = archetype === 'fatty' ? 1.30 : (archetype === 'trainBoss' || archetype === 'ceoBoss' ? 1.26 : (archetype === 'towerBoss' ? 1.22 : ((archetype === 'heavy' || archetype === 'brute')
       ? 1.18
-      : (archetype === 'boss' ? 1.14 : (archetype === 'granny' || archetype === 'umbrellaWoman' ? 0.94 : (archetype === 'oldman' ? 0.98 : 1.02))));
+      : (archetype === 'boss' ? 1.14 : (archetype === 'granny' || archetype === 'umbrellaWoman' || archetype === 'receptionist' ? 0.94 : (archetype === 'oldman' || archetype === 'intern' ? 0.98 : 1.02))))));
 
     // Ground contact shadow
     this.shadow = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
@@ -567,6 +573,28 @@ class SculptedFighterRig {
           this.torso.add(pad);
         });
       }
+    } else if (archetype === 'towerBoss') {
+      // Gold concierge epaulettes + chest sash medallion
+      [-1, 1].forEach((side) => {
+        const ep = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.16), mMetal);
+        ep.position.set(side * 0.26 * bulk, 0.555, 0);
+        ep.rotation.z = -side * 0.25;
+        addHullOutline(ep, true);
+        this.torso.add(ep);
+      });
+    } else if (archetype === 'ceoBoss') {
+      // Executive gold shoulder trim + crisp crimson lapel tie
+      [-1, 1].forEach((side) => {
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.06, 0.19), mMetal);
+        pad.position.set(side * 0.275 * bulk, 0.555, 0);
+        pad.rotation.z = -side * 0.22;
+        addHullOutline(pad, true);
+        this.torso.add(pad);
+      });
+      const ceoTie = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.34, 0.02), createStylizedMat(0xdc2626, { shadowTint: 0x7f1d1d }));
+      ceoTie.position.set(0, 0.37, 0.155 * bulk);
+      addHullOutline(ceoTie, true);
+      this.torso.add(ceoTie);
     }
 
     // ---- STRONG MUSCULAR NECK & CHISELED COMIC-BOOK HEAD (grounded heroic posture, zero toy-head!) ----
@@ -823,6 +851,64 @@ class SculptedFighterRig {
       const wingBadge = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.032, 0.018), mMetal);
       wingBadge.position.set(0, 0.320, 0.148 * jawBulk); addHullOutline(wingBadge, true);
       this.head.add(beardCore, beardChin, stache, capBand, capCrown, visor, wingBadge);
+    } else if (archetype === 'scooterBro') {
+      // Backwards neon snapback cap!
+      const capDome = new THREE.Mesh(new THREE.SphereGeometry(0.132 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair);
+      capDome.position.set(0, 0.228, -0.008); addHullOutline(capDome, true);
+      const backVisor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.120 * jawBulk, 0.138 * jawBulk, 0.020, 14, 1, false, Math.PI * 0.64, Math.PI * 0.72),
+        createStylizedMat(0x00e5ff, { shadowTint: 0x008ba3 })
+      );
+      backVisor.position.set(0, 0.236, -0.078); backVisor.rotation.x = -0.18;
+      addHullOutline(backVisor, true);
+      this.head.add(capDome, backVisor);
+    } else if (archetype === 'barista') {
+      // Cozy knit coffee beanie + side ponytail
+      const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.138 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), mHair);
+      beanie.position.set(0, 0.226, -0.014); beanie.rotation.x = -0.18; addHullOutline(beanie, true);
+      const cuff = makeLathePart([[0.132 * jawBulk, 0], [0.138 * jawBulk, 0.045]], 16, createStylizedMat(0xb45309), true);
+      cuff.position.set(0, 0.222, -0.014);
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), mHair);
+      puff.position.set(0, 0.365, -0.045); addHullOutline(puff, true);
+      this.head.add(beanie, cuff, puff);
+    } else if (archetype === 'receptionist') {
+      // Towering auburn beehive bun + glam cat-eye glasses
+      const hairMat = createStylizedMat(0x4a1c1a, { shadowTint: 0x240b0a });
+      const baseH = new THREE.Mesh(new THREE.SphereGeometry(0.138 * jawBulk, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+      baseH.position.set(0, 0.214, -0.015); addHullOutline(baseH, true);
+      const hive = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 12), hairMat);
+      hive.scale.set(0.95, 1.35, 0.98);
+      hive.position.set(0, 0.345, -0.035); addHullOutline(hive, true);
+      this.head.add(baseH, hive);
+    } else if (archetype === 'intern') {
+      // Frazzled spiky hair + white athletic sweatband
+      const band = makeLathePart([[0.130 * jawBulk, 0], [0.132 * jawBulk, 0.042]], 16, mWhite, true);
+      band.position.set(0, 0.224, -0.004);
+      const lockGeo = makeHairLockGeo(0.046, 0.085, 0.022);
+      [[-0.07, 0.295, 0.03, 0.4, 0.2, 0.45], [0, 0.315, 0.01, 0.25, 0, -0.1], [0.07, 0.295, 0.03, 0.4, -0.2, -0.45], [0, 0.28, -0.08, -0.5, 0, 0]].forEach(([px, py, pz, rx, ry, rz]) => {
+        const sp = new THREE.Mesh(lockGeo, mHair);
+        sp.position.set(px, py, pz); sp.rotation.set(rx, ry, rz);
+        addHullOutline(sp, true); this.head.add(sp);
+      });
+      this.head.add(band);
+    } else if (archetype === 'towerBoss') {
+      // Crimson-and-gold pillbox concierge cap + giant 3D handlebar mustache!
+      const pill = new THREE.Mesh(new THREE.CylinderGeometry(0.125 * jawBulk, 0.130 * jawBulk, 0.095, 16), mHair);
+      pill.position.set(0, 0.295, -0.008); addHullOutline(pill, true);
+      const goldBand = new THREE.Mesh(new THREE.CylinderGeometry(0.132 * jawBulk, 0.133 * jawBulk, 0.028, 16), mMetal);
+      goldBand.position.set(0, 0.262, -0.008); addHullOutline(goldBand, true);
+      const stache = new THREE.Mesh(new THREE.BoxGeometry(0.165 * jawBulk, 0.032, 0.044), createStylizedMat(0x362119));
+      stache.position.set(0, 0.096, 0.126 * jawBulk); addHullOutline(stache, true);
+      this.head.add(pill, goldBand, stache);
+    } else if (archetype === 'ceoBoss') {
+      // Sculpted gleaming silver billionaire pompadour!
+      const pompMat = createStylizedMat(0xe2e8f0, { shadowTint: 0x7c8ca0, specStrength: 0.65 });
+      const backH = new THREE.Mesh(new THREE.SphereGeometry(0.136 * jawBulk, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), pompMat);
+      backH.position.set(0, 0.214, -0.022); backH.rotation.x = -0.22; addHullOutline(backH, true);
+      const wave = new THREE.Mesh(new THREE.SphereGeometry(0.115 * jawBulk, 14, 10), pompMat);
+      wave.scale.set(0.96, 0.65, 1.32);
+      wave.position.set(0, 0.295, 0.038); wave.rotation.x = -0.18; addHullOutline(wave, true);
+      this.head.add(backH, wave);
     } else {
       // Bold Classic Peaked Security Police Cap (broad crown, glossy dark visor, gold emblem!)
       const capBand = makeLathePart([[0.118 * jawBulk, 0.0], [0.122 * jawBulk, 0.038]], 18, mDark, true, [1.02, 1.0, 1.08]);
@@ -877,7 +963,7 @@ class SculptedFighterRig {
     }
 
     // ---- TAILORED TROUSER LEGS (angular cloth drape + flared hem cuff + sculpted shoes/boots!) ----
-    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police' || archetype === 'workerLadder' || archetype === 'workerDrill' || archetype === 'trainBoss';
+    const wearsBoots = archetype === 'guard' || archetype === 'tactical' || archetype === 'heavy' || archetype === 'boss' || archetype === 'police' || archetype === 'workerLadder' || archetype === 'workerDrill' || archetype === 'trainBoss' || archetype === 'towerBoss';
     this.legL = this.buildSculptedLeg(-0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.legR = this.buildSculptedLeg(0.114 * bulk, mPants, mShoe, archetype === 'tactical', mDark, bulk, wearsBoots);
     this.pelvis.add(this.legL.hip, this.legR.hip);
@@ -900,7 +986,7 @@ class SculptedFighterRig {
   // ---- Secondary motion / idle life / squash & stretch state ----
   _initLife() {
     const h = hashStr(this.archetype);
-    const slow = (this.archetype === 'fatty' || this.archetype === 'trainBoss' || this.archetype === 'heavy' || this.archetype === 'brute' || this.archetype === 'boss') ? 0.86
+    const slow = (this.archetype === 'fatty' || this.archetype === 'trainBoss' || this.archetype === 'ceoBoss' || this.archetype === 'towerBoss' || this.archetype === 'heavy' || this.archetype === 'brute' || this.archetype === 'boss') ? 0.86
       : ((this.archetype === 'granny' || this.archetype === 'oldman') ? 0.92 : 1.0);
     this._lifePhase = ((h & 1023) / 1023) * TAU;
     this._lifePhase2 = (((h >>> 10) & 1023) / 1023) * TAU;

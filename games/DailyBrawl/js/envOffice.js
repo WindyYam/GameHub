@@ -699,6 +699,7 @@ const copierPanelTex = makeCanvasTex(256, 128, (ctx, w, h) => {
   ctx.fillStyle = '#ef5350'; ctx.fillRect(208, 84, 32, 22); ctx.strokeRect(208, 84, 32, 22);
 });
 
+const officeCopiers = [];
 function buildPhotocopier(x) {
   const g = new THREE.Group();
   const sideMat = createStylizedMat(0xdce3eb, { shadowTint: 0x5d6e82, envAO: 0.78 });
@@ -730,6 +731,7 @@ function buildPhotocopier(x) {
   g.add(body, base, deck, feeder, panel, outTray, pStack, bag, bagFold);
   g.position.x = x;
   officeEnvGroup.add(g);
+  officeCopiers.push({ x, z: -2.95, group: g, shakeTimer: 0 });
 }
 
 // Lush Potted Broadleaf Office Plant with Crisp Painted Leaf Veins & Textured Pot!
@@ -972,6 +974,25 @@ for (let x = 0.5; x <= 56; x += 11.2) {
   buildForegroundDesk(x + 9.2, true);
 }
 
+// Golden Executive Double Doors at right end of Office ("CEO PENTHOUSE ->")
+const bossPortalMat = createStylizedMat(0x1e293b, { shadowTint: 0x0f172a });
+const bossGoldMat = createStylizedMat(0xfbbf24, { shadowTint: 0x92400e, specStrength: 0.90 });
+const bossSignTex = makeCanvasTex(256, 64, (ctx, w, h) => {
+  ctx.fillStyle = '#18181b'; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 4; ctx.strokeRect(3, 3, w - 6, h - 6);
+  ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 24px "Chakra Petch", sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('CEO PENTHOUSE →', w * 0.5, 42);
+});
+const bossPortalWall = makeEnvBox(2.2, 5.8, 4.2, 0x1e293b);
+bossPortalWall.position.set(57.8, 2.9, -0.2);
+const bossPortalSign = makeEnvBox(0.24, 0.72, 2.8, 0xffffff, { map: bossSignTex });
+bossPortalSign.position.set(56.6, 4.4, -0.2);
+const officeBossDoorL = makeEnvBox(0.16, 3.8, 1.35, 0xfbbf24, { specStrength: 0.9 });
+officeBossDoorL.position.set(56.6, 1.9, -0.2 - 0.68);
+const officeBossDoorR = makeEnvBox(0.16, 3.8, 1.35, 0xfbbf24, { specStrength: 0.9 });
+officeBossDoorR.position.set(56.6, 1.9, -0.2 + 0.68);
+officeEnvGroup.add(bossPortalWall, bossPortalSign, officeBossDoorL, officeBossDoorR);
+
   Object.assign(DB, {
     skyPlane,
     skylineGroup,
@@ -982,5 +1003,8 @@ for (let x = 0.5; x <= 56; x += 11.2) {
     buildPlant,
     officeDoors,
     officeWindows,
+    officeCopiers,
+    officeBossDoorL,
+    officeBossDoorR,
   });
 })(window.DailyBrawl);

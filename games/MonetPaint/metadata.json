@@ -1,0 +1,6 @@
+{
+  "name": "Promenade à Argenteuil",
+  "description": "An interactive 3D Impressionist wind simulation and parasol balance demo game inspired by Claude Monet's Woman with a Parasol.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

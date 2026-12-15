@@ -56,6 +56,78 @@
     trainExitOpened: false,
     trainExitEntering: false,
     trainExitTimer: 0,
+    cityWave: 0,
+    cityWaveActive: false,
+    cityExitOpened: false,
+    cityExitEntering: false,
+    cityExitTimer: 0,
+    cityVehicles: [],
+    cityVehicleTimer: 2.0,
+    cityScooters: [],
+    cityScooterTimer: 3.5,
+    cityWreckAngle: 0,
+    towerWave: 0,
+    towerWaveActive: false,
+    towerExitOpened: false,
+    towerExitEntering: false,
+    towerExitTimer: 0,
+    towerBuffer: null,
+    towerGateCooldown: 0,
+    grandElevWave: 0,
+    grandElevPhase: 'idle',
+    grandElevRideTimer: 0,
+    grandElevFloor: 1,
+    grandElevDisplayFloor: 1,
+    grandElevDoorProgress: 0,
+    grandElevScrollY: 0,
+    grandElevSpeed: 42,
+    grandElevExitOpened: false,
+    grandElevExitEntering: false,
+    grandElevExitTimer: 0,
+    grandElevEventTimer: 6.5,
+    grandElevEvent: 'none',
+    grandElevEventDur: 0,
+    grandElevGravityMult: 1.0,
+    entranceWave: 0,
+    entranceWaveActive: false,
+    entranceExitOpened: false,
+    entranceExitEntering: false,
+    entranceExitTimer: 0,
+    entranceChairs: [],
+    entranceLaserPhase: 0,
+    entranceVendingCooldown: 0,
+    officeExitOpened: false,
+    officeExitEntering: false,
+    officeExitTimer: 0,
+    aptCorgiActive: false,
+    aptCorgi: null,
+    aptCorgiTimer: 2.5,
+    aptNeighborThrowTimer: 4.5,
+    aptBagBonusDropped: false,
+    elevSlipTimer: 5.5,
+    elevIntercomCooldown: 0,
+    lobbyCart: null,
+    lobbyCartTimer: 4.5,
+    lobbySoapZones: [],
+    streetSeagulls: [],
+    streetSeagullTimer: 4.5,
+    streetSteamTimer: 4.0,
+    trainEventTimer: 6.0,
+    trainTunnelTimer: 0,
+    trainTrolley: null,
+    officeChairs: [],
+    officeCopierCooldown: 0,
+    officeDropTimer: 5.5,
+    bossWaveActive: false,
+    bossPhase2: false,
+    bossLaserState: 'idle',
+    bossLaserTimer: 4.5,
+    bossLaserX: 14,
+    bossLaserZ: 0.2,
+    bossDroneTimer: 7.0,
+    bossDrone: null,
+    bossChairs: [],
+    bossVictoryTimer: 0,
     player: null,
     enemies: [],
     currentWave: 0,
@@ -74,6 +146,7 @@
     runPointerId: null,
     comboTextMesh: null,
     comboTextValue: 0,
+    spectacles: {},
   };
 
   DB.ALARM_DURATION = 1.45;
@@ -443,6 +516,21 @@
   const trainEnvGroup = new THREE.Group();
   trainEnvGroup.visible = false;
   envGroup.add(trainEnvGroup);
+  const cityPlazaEnvGroup = new THREE.Group();
+  cityPlazaEnvGroup.visible = false;
+  envGroup.add(cityPlazaEnvGroup);
+  const towerHallEnvGroup = new THREE.Group();
+  towerHallEnvGroup.visible = false;
+  envGroup.add(towerHallEnvGroup);
+  const grandElevatorEnvGroup = new THREE.Group();
+  grandElevatorEnvGroup.visible = false;
+  envGroup.add(grandElevatorEnvGroup);
+  const officeEntranceEnvGroup = new THREE.Group();
+  officeEntranceEnvGroup.visible = false;
+  envGroup.add(officeEntranceEnvGroup);
+  const bossRoomEnvGroup = new THREE.Group();
+  bossRoomEnvGroup.visible = false;
+  envGroup.add(bossRoomEnvGroup);
 
   Object.assign(DB, {
     LANE_MIN_Z,
@@ -464,6 +552,11 @@
     lobbyEnvGroup,
     streetEnvGroup,
     trainEnvGroup,
+    cityPlazaEnvGroup,
+    towerHallEnvGroup,
+    grandElevatorEnvGroup,
+    officeEntranceEnvGroup,
+    bossRoomEnvGroup,
     entitiesGroup,
     tryLockNativeLandscape,
     createStylizedMat,

@@ -39,7 +39,13 @@ class Fighter {
       oldman:        { hp: 64,  speed: 2.55, scale: 1.00, name: 'GRANDPA GUS',  weapon: 'cane' },
       umbrellaWoman: { hp: 62,  speed: 3.10, scale: 0.98, name: 'MRS. VERA',    weapon: 'umbrella' },
       businessman:   { hp: 72,  speed: 2.90, scale: 1.04, name: 'MR. STERLING', weapon: 'briefcase' },
-      trainBoss:     { hp: 300, speed: 3.15, scale: 1.30, name: 'DRIVER BRIGGS',weapon: null }
+      trainBoss:     { hp: 300, speed: 3.15, scale: 1.30, name: 'DRIVER BRIGGS',weapon: null },
+      scooterBro:    { hp: 70,  speed: 3.25, scale: 1.04, name: 'TECH BRO TYLER', weapon: 'giantMug' },
+      barista:       { hp: 66,  speed: 3.05, scale: 1.02, name: 'BARISTA BIANCA', weapon: 'tray' },
+      receptionist:  { hp: 68,  speed: 2.95, scale: 1.00, name: 'KAREN FROM HR',  weapon: 'clipboard' },
+      intern:        { hp: 52,  speed: 3.55, scale: 0.98, name: 'PANICKED PETE',  weapon: 'keyboard' },
+      towerBoss:     { hp: 260, speed: 3.05, scale: 1.26, name: 'CONCIERGE MAXIMUS', weapon: 'bell' },
+      ceoBoss:       { hp: 380, speed: 3.25, scale: 1.34, name: 'CEO VICTOR VANCE', weapon: 'golfclub' }
     }[archetype];
 
     this.maxHp = stats.hp; this.hp = stats.hp;
@@ -332,9 +338,9 @@ class Fighter {
       spawnSmearArc(this.x, this.attackStep === 4 ? 1.48 : 1.32, this.z, this.facing, (this.isWeaponSwing || this.attackStep >= 3) ? 0xffb74d : 0xfff59d);
     } else {
       const ENEMY_DUR = {
-        delivery: 0.28, tactical: 0.32, umbrellaWoman: 0.32, police: 0.33, workerDrill: 0.33,
-        guard: 0.34, hotdogger: 0.34, skewer: 0.34, businessman: 0.34, oldman: 0.35, workerLadder: 0.38,
-        janitor: 0.36, pajama: 0.38, boss: 0.42, granny: 0.42, brute: 0.44, trainBoss: 0.44, fatty: 0.46, heavy: 0.50
+        delivery: 0.28, intern: 0.28, tactical: 0.32, umbrellaWoman: 0.32, scooterBro: 0.32, police: 0.33, workerDrill: 0.33,
+        guard: 0.34, hotdogger: 0.34, skewer: 0.34, businessman: 0.34, barista: 0.34, receptionist: 0.35, oldman: 0.35, workerLadder: 0.38,
+        janitor: 0.36, pajama: 0.38, boss: 0.42, towerBoss: 0.42, ceoBoss: 0.40, granny: 0.42, brute: 0.44, trainBoss: 0.44, fatty: 0.46, heavy: 0.50
       };
       this.runAtk = null;
       this.isWeaponSwing = false;
@@ -366,7 +372,13 @@ class Fighter {
       oldman:        { id: 'cane_swipe',        dur: 0.66, vx: 6.4 },
       umbrellaWoman: { id: 'umbrella_joust',    dur: 0.64, vx: 8.2 },
       businessman:   { id: 'briefcase_bash',    dur: 0.66, vx: 7.4 },
-      trainBoss:     { id: 'boss_shoulder_ram', dur: 0.96, vx: 13.4 }
+      trainBoss:     { id: 'boss_shoulder_ram', dur: 0.96, vx: 13.4 },
+      scooterBro:    { id: 'mug_dash',          dur: 0.64, vx: 9.0 },
+      barista:       { id: 'tray_spin',         dur: 0.68, vx: 7.2 },
+      receptionist:  { id: 'clipboard_slap',    dur: 0.64, vx: 7.4 },
+      intern:        { id: 'intern_stampede',   dur: 0.68, vx: 9.8 },
+      towerBoss:     { id: 'bell_slam',         dur: 1.5,  vx: 6.8, vy: 8.2 },
+      ceoBoss:       { id: 'chair_tornado',     dur: 1.25, vx: 9.2 }
     };
     const m = TABLE[this.archetype] || TABLE.guard;
     this.state = 'attack';
@@ -432,9 +444,90 @@ class Fighter {
     spawnComicPopup('WRENCH OUT!', this.x, 2.70, this.z, '');
   }
 
+  startBellSlam() {
+    this.state = 'attack';
+    this.runAtk = 'bell_slam';
+    this.attackStep = 1;
+    this.attackHitDone = false;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 1.45;
+    this.stateTimer = 1.45;
+    this.landed = false;
+    this.y = Math.max(this.y, 0.05);
+    this.vy = 8.8;
+    this.vx = this.facing * 5.8;
+    this.vz = 0;
+    this.isRunning = false;
+    spawnDustRing(this.x, this.z);
+    spawnComicPopup('ROOM SERVICE!', this.x, 2.75, this.z, 'smash');
+    sfx.bellDing();
+  }
+
+  startLuggageHurl() {
+    this.state = 'attack';
+    this.runAtk = 'luggage_hurl';
+    this.throwFired = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 0.56;
+    this.stateTimer = 0.56;
+    this.vx = 0; this.vz = 0;
+    this.isRunning = false;
+    spawnComicPopup('CHECK-OUT!', this.x, 2.75, this.z, '');
+  }
+
+  startGolfDrive() {
+    this.state = 'attack';
+    this.runAtk = 'golf_drive';
+    this.throwFired = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 0.58;
+    this.stateTimer = 0.58;
+    this.vx = 0; this.vz = 0;
+    this.isRunning = false;
+    spawnComicPopup('FORE!!', this.x, 2.85, this.z, 'smash');
+  }
+
+  startPinkSlipBarrage() {
+    this.state = 'attack';
+    this.runAtk = 'pink_slip_barrage';
+    this.throwFired = false;
+    this.attackStep = 1;
+    this.attackHitDone = true;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 0.62;
+    this.stateTimer = 0.62;
+    this.vx = 0; this.vz = 0;
+    this.isRunning = false;
+    spawnComicPopup('PINK SLIPS!', this.x, 2.85, this.z, 'smash');
+  }
+
+  startChairTornado() {
+    this.state = 'attack';
+    this.runAtk = 'chair_tornado';
+    this.attackStep = 1;
+    this.attackHitDone = false;
+    this.isRunKick = false; this.isJumpKick = false; this.isWeaponSwing = false;
+    this.attackDuration = 1.25;
+    this.stateTimer = 1.25;
+    this.vx = this.facing * 9.0;
+    this.vz = 0;
+    this.isRunning = false;
+    spawnDustRing(this.x, this.z);
+    spawnComicPopup('SYNERGY SPIN!', this.x, 2.85, this.z, 'smash');
+    sfx.chairSpin();
+  }
+
   holdThrowProp() {
     const mount = this.rig.weaponMount;
-    const mesh = this.archetype === 'oldman' ? DB.buildDentureMesh() : DB.buildHighHeelMesh();
+    const mesh = this.archetype === 'oldman'
+      ? DB.buildDentureMesh()
+      : (this.archetype === 'barista' || this.archetype === 'scooterBro'
+        ? DB.buildLatteMesh()
+        : (this.archetype === 'receptionist' ? DB.buildMemoMesh() : DB.buildHighHeelMesh()));
     mesh.rotation.set(-2.25, Math.PI * 0.5, 0);
     mesh.position.set(0, -0.05, 0.05);
     this._hiddenWeaponKids = mount.children.slice();
@@ -466,7 +559,7 @@ class Fighter {
     this.vx = 0; this.vz = 0;
     this.isRunning = false;
     this.holdThrowProp();
-    spawnComicPopup(this.archetype === 'oldman' ? 'CATCH!' : 'TAKE THIS!', this.x, 2.70, this.z, '');
+    spawnComicPopup(this.archetype === 'oldman' ? 'CATCH!' : (this.archetype === 'barista' ? 'HOT LATTE!' : (this.archetype === 'receptionist' ? 'DENIED!' : 'TAKE THIS!')), this.x, 2.70, this.z, '');
   }
 
   startJump() {
@@ -787,7 +880,7 @@ class Fighter {
 
   takeDamage(dmg, knockDir, isHeavy = false, attacker = null, knockScale = 1.0, launchAsProjectile = false) {
     if (this.invulnTimer > 0 || this.state === 'dead' || this.state === 'entering') return;
-    const isBoss = this.archetype === 'boss' || this.archetype === 'trainBoss';
+    const isBoss = this.archetype === 'boss' || this.archetype === 'trainBoss' || this.archetype === 'towerBoss' || this.archetype === 'ceoBoss';
     const hitWasHeavy = isHeavy;
     const bossAttackLocked = !this.isPlayer && isBoss && this.state === 'attack' &&
       attacker && attacker.isPlayer && this.hp > dmg;
@@ -1248,8 +1341,9 @@ class Fighter {
       }
     } else {
       if (!this.isGrounded() || this.vy > 0) {
+        const gravMult = S.currentScene === 'grandElevator' ? (S.grandElevGravityMult || 1.0) : 1.0;
         this.y += this.vy * dt;
-        this.vy -= 26 * dt;
+        this.vy -= 26 * gravMult * dt;
         if (this.y <= 0) {
           this.y = 0;
           if ((this.state === 'knockdown' || this.state === 'dead') && Math.abs(this.vy) > 2.2) {
@@ -1370,8 +1464,19 @@ class Fighter {
     }
 
     const prevX = this.x;
-    this.x += this.vx * dt;
-    this.z += this.vz * dt;
+    let stepVx = this.vx;
+    let stepVz = this.vz;
+    if (S.currentScene === 'towerHall' && this.isGrounded() && this.state !== 'entering' && this.state !== 'dead') {
+      for (const wz of (DB.towerWetZones || [])) {
+        if (this.x >= wz.minX && this.x <= wz.maxX && this.z >= wz.minZ && this.z <= wz.maxZ) {
+          stepVx *= 1.38;
+          stepVz *= 1.38;
+          break;
+        }
+      }
+    }
+    this.x += stepVx * dt;
+    this.z += stepVz * dt;
 
     const topWallZ = S.currentScene === 'street' ? -5.12 : -3.92;
     const isAirLaunched = !this.isPlayer && (this.state === 'knockdown' || this.state === 'dead') && this.wallPhase === 'none';
@@ -1452,6 +1557,49 @@ class Fighter {
       } else {
         maxX = Math.min(maxX, 17.0);
       }
+    } else if (this.isPlayer && S.currentScene === 'grandElevator') {
+      const elevLeftWallX = 3.15 - 0.08 * (this.z + 4.28);
+      const elevRightWallX = 14.85 + 0.08 * (this.z + 4.28);
+      minX = Math.max(minX, elevLeftWallX + 0.55);
+      if (!S.grandElevExitOpened) {
+        maxX = Math.min(maxX, elevRightWallX - 0.55);
+      } else if (!S.grandElevExitEntering) {
+        const inExitDoor = this.z <= -0.55;
+        maxX = Math.min(maxX, inExitDoor ? 16.0 : (elevRightWallX - 0.55));
+      } else {
+        maxX = Math.min(maxX, 17.0);
+      }
+    } else if (this.isPlayer && S.currentScene === 'cityPlaza') {
+      minX = Math.max(minX, 0.5);
+      if (!S.cityExitOpened) {
+        maxX = Math.min(maxX, 72.0);
+      } else if (!S.cityExitEntering) {
+        const inDoor = this.x >= 69.2 && this.x <= 73.8 && this.z <= -0.6;
+        maxX = Math.min(maxX, inDoor ? 74.5 : 73.2);
+      }
+    } else if (this.isPlayer && S.currentScene === 'towerHall') {
+      minX = Math.max(minX, 0.5);
+      if (!S.towerExitOpened) {
+        maxX = Math.min(maxX, 58.0);
+      } else if (!S.towerExitEntering) {
+        const inLift = Math.abs(this.z + 0.4) < 1.35;
+        maxX = Math.min(maxX, inLift ? 60.2 : 58.2);
+      }
+    } else if (this.isPlayer && S.currentScene === 'officeEntrance') {
+      minX = Math.max(minX, 0.5);
+      if (!S.entranceExitOpened) {
+        maxX = Math.min(maxX, 55.5);
+      } else if (!S.entranceExitEntering) {
+        const inExit = Math.abs(this.z + 0.4) < 1.35;
+        maxX = Math.min(maxX, inExit ? 57.4 : 55.6);
+      }
+    } else if (this.isPlayer && S.currentScene === 'office') {
+      if (S.officeExitOpened) {
+        maxX = Math.min(maxX, 57.6);
+      }
+    } else if (this.isPlayer && S.currentScene === 'bossRoom') {
+      minX = Math.max(minX, -1.6);
+      maxX = Math.min(maxX, 25.4);
     } else if (this.isPlayer && S.currentScene === 'train') {
       minX = Math.max(minX, 0.75);
       maxX = Math.min(maxX, 109.2);
@@ -1506,6 +1654,16 @@ class Fighter {
           if (canStickSide && this.vx > 1.2) this.enterWallStick('right');
         }
       } else if (S.currentScene === 'elevator') {
+        const elevLeftWallX = 3.15 - 0.08 * (this.z + 4.28);
+        const elevRightWallX = 14.85 + 0.08 * (this.z + 4.28);
+        if (this.x <= elevLeftWallX + 0.48) {
+          this.x = elevLeftWallX + 0.48;
+          if (canStickSide && this.vx < -1.2) this.enterWallStick('left');
+        } else if (this.x >= elevRightWallX - 0.48) {
+          this.x = elevRightWallX - 0.48;
+          if (canStickSide && this.vx > 1.2) this.enterWallStick('right');
+        }
+      } else if (S.currentScene === 'grandElevator') {
         const elevLeftWallX = 3.15 - 0.08 * (this.z + 4.28);
         const elevRightWallX = 14.85 + 0.08 * (this.z + 4.28);
         if (this.x <= elevLeftWallX + 0.48) {
@@ -1786,7 +1944,10 @@ class Fighter {
         }, 0.72, mirror);
         break;
       }
-      case 'boss_throw': {
+      case 'boss_throw':
+      case 'luggage_hurl':
+      case 'golf_drive':
+      case 'pink_slip_barrage': {
         const rel = Math.min(1, p / 0.46);
         R.setExpression('fight');
         R.applyPose({
@@ -1795,6 +1956,43 @@ class Fighter {
           armLX: -0.85, armLZ: -0.45, foreLX: -1.15,
           legLX: -0.45, kneeLX: 0.55, legRX: 0.45, kneeRX: 0.36
         }, 0.72, mirror);
+        break;
+      }
+      case 'bell_slam': {
+        if (!this.isGrounded() && !this.landed) {
+          R.applyPose({
+            pelvisY: 1.1, torsoX: -0.15, headX: -0.1, headY: cam * 0.5,
+            armLX: -2.7, armLZ: -0.25, foreLX: -0.3, armRX: -2.7, armRZ: 0.25, foreRX: -0.3,
+            legLX: -0.9, kneeLX: 1.3, legRX: -0.4, kneeRX: 1.0
+          }, 0.5, mirror);
+        } else {
+          R.applyPose({
+            pelvisY: 0.78, torsoX: 0.7, headX: -0.2, headY: cam * 0.5,
+            armLX: -0.2, armLZ: -0.3, foreLX: -0.2, armRX: -0.2, armRZ: 0.3, foreRX: -0.2,
+            legLX: -0.5, legLZ: -0.3, kneeLX: 0.9, legRX: 0.5, legRZ: 0.3, kneeRX: 0.8
+          }, 0.6, mirror);
+        }
+        break;
+      }
+      case 'chair_tornado':
+      case 'tray_spin': {
+        R.setExpression('fight');
+        R.applyPose(Object.assign({
+          pelvisY: 0.98, torsoX: 0.16, torsoY: p * 18, headX: -0.05, headY: cam * 0.3,
+          armLX: -1.5, armLZ: -1.35, foreLX: -0.2, armRX: -1.5, armRZ: 1.35, foreRX: -0.2
+        }, runLegs), 0.82, mirror);
+        break;
+      }
+      case 'mug_dash':
+      case 'clipboard_slap':
+      case 'intern_stampede': {
+        const osc = Math.sin(p * Math.PI * 3.0);
+        R.setExpression('fight');
+        R.applyPose(Object.assign({
+          pelvisY: 0.96 + Math.abs(s) * 0.05, torsoX: 0.42, torsoY: osc * 0.55, headX: -0.16, headY: cam * 0.55,
+          armRX: -1.65 + osc * 0.5, armRZ: 0.28, foreRX: -0.35,
+          armLX: -1.25 - osc * 0.4, armLZ: -0.35, foreLX: -0.85
+        }, runLegs), 0.72, mirror);
         break;
       }
       case 'sit_smash': {
@@ -2029,6 +2227,30 @@ class Fighter {
           armLX: p < 0.42 ? -2.65 : -0.58, armLZ: -0.16, foreLX: p < 0.42 ? -0.58 : -0.14,
           legLX: -0.56, kneeLX: 0.74, legRX: 0.48, kneeRX: 0.42
         }, 0.66, mirror);
+        break;
+      case 'scooterBro':
+      case 'barista':
+      case 'receptionist':
+      case 'intern':
+        R.applyPose({
+          pelvisY: 0.98,
+          torsoX: -0.08 + sw * 0.44, torsoY: 0.48 - sw * 0.96,
+          headX: -0.06, headY: cam * 0.55,
+          armRX: -0.82 - sw * 1.12, armRZ: 0.28 - sw * 0.25, foreRX: -0.35 + sw * 0.24,
+          armLX: -0.78, armLZ: -0.36, foreLX: -1.25,
+          legLX: -0.42, kneeLX: 0.50, legRX: 0.42, kneeRX: 0.34
+        }, 0.72, mirror);
+        break;
+      case 'towerBoss':
+      case 'ceoBoss':
+        R.applyPose({
+          pelvisY: p < 0.40 ? 1.04 : 0.90,
+          torsoX: p < 0.40 ? -0.26 : 0.56, torsoY: 0.36 - sw * 0.86,
+          headX: -0.08, headY: cam * 0.50,
+          armRX: p < 0.40 ? -2.60 : -0.58, armRZ: 0.22, foreRX: p < 0.40 ? -0.55 : -0.12,
+          armLX: -0.85, armLZ: -0.38, foreLX: -1.15,
+          legLX: -0.50, kneeLX: 0.64, legRX: 0.46, kneeRX: 0.38
+        }, 0.68, mirror);
         break;
       case 'fatty': // Two-handed sumo palm thrust + belly shove
       default:

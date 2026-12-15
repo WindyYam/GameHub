@@ -328,6 +328,52 @@ function buildWeaponMesh(type) {
     const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.055), createStylizedMat(0xd92626));
     grip.position.y = -0.02; addHullOutline(grip, true);
     g.add(shaft, jaw, grip);
+  } else if (type === 'giantMug') {
+    const mugMat = createStylizedMat(0xff6f00, { shadowTint: 0x993d00, specStrength: 0.45 });
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.34, 12), mugMat);
+    cup.position.y = 0.22; addHullOutline(cup, true);
+    const foam = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), createStylizedMat(0xfff8eb));
+    foam.scale.set(1, 0.45, 1); foam.position.y = 0.39; addHullOutline(foam, true);
+    const hnd = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.024, 8, 12, Math.PI), mugMat);
+    hnd.position.set(0.14, 0.22, 0); hnd.rotation.z = -Math.PI / 2;
+    g.add(cup, foam, hnd);
+  } else if (type === 'tray') {
+    const trayMat = createStylizedMat(0xcbd5e1, { shadowTint: 0x64748b, specStrength: 0.75 });
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.28, 0.035, 16), trayMat);
+    plate.position.set(0, 0.34, 0); plate.rotation.x = Math.PI * 0.45; addHullOutline(plate, true);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.14, 10), createStylizedMat(0x147a4b));
+    cup.position.set(0, 0.36, 0.08);
+    g.add(plate, cup);
+  } else if (type === 'clipboard') {
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.032), createStylizedMat(0x9c6234, { shadowTint: 0x523014 }));
+    board.position.y = 0.26; addHullOutline(board, true);
+    const paper = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.36, 0.038), createStylizedMat(0xfefcf6));
+    paper.position.y = 0.25;
+    const clip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 0.05), createStylizedMat(0xcbd5e1, { specStrength: 0.85 }));
+    clip.position.y = 0.45;
+    g.add(board, paper, clip);
+  } else if (type === 'keyboard') {
+    const kb = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.045), createStylizedMat(0xe2e8f0, { shadowTint: 0x64748b }));
+    kb.position.y = 0.32; addHullOutline(kb, true);
+    const keysMesh = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.12, 0.052), createStylizedMat(0x283240));
+    keysMesh.position.y = 0.32;
+    g.add(kb, keysMesh);
+  } else if (type === 'golfclub') {
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.014, 0.98, 8), createStylizedMat(0xe2e8f0, { specStrength: 0.85 }));
+    shaft.position.y = 0.32; addHullOutline(shaft, true);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.022, 0.24, 8), createStylizedMat(0x1e2430));
+    grip.position.y = -0.08;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, 0.10), createStylizedMat(0xffd54f, { shadowTint: 0x9c6e0e, specStrength: 0.9 }));
+    head.position.set(0.06, 0.82, 0); addHullOutline(head, true);
+    g.add(shaft, grip, head);
+  } else if (type === 'bell') {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.20, 0.06, 14), createStylizedMat(0x1f242c));
+    base.position.y = 0.22; addHullOutline(base, true);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), createStylizedMat(0xffd54f, { shadowTint: 0x9c6e0e, specStrength: 0.9 }));
+    dome.position.y = 0.25; addHullOutline(dome, true);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), createStylizedMat(0xfff59d));
+    knob.position.y = 0.42;
+    g.add(base, dome, knob);
   } else {
     const isShock = type === 'shockbaton';
     const shaftMat = isShock
@@ -634,7 +680,8 @@ const taxiSideTex = makeCanvasTex(256, 96, (ctx, w, h) => {
 
 function buildTrafficCarMesh(variant = 'taxi') {
   const g = new THREE.Group();
-  const isVan = variant === 'van';
+  const isIceCream = variant === 'icecream';
+  const isVan = variant === 'van' || isIceCream;
   const isTaxi = variant === 'taxi';
 
   const shadow = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
@@ -642,9 +689,9 @@ function buildTrafficCarMesh(variant = 'taxi') {
   shadow.scale.set(1.45, isVan ? 2.55 : 2.40, 1);
   g.add(shadow);
 
-  const bodyCol = isTaxi ? 0xfbc02d : (isVan ? 0x2b8cbe : 0xd8342c);
-  const bodyShadow = isTaxi ? 0xa67810 : (isVan ? 0x165272 : 0x7c1614);
-  const roofCol = isTaxi ? 0xfdd835 : (isVan ? 0xf4f7fc : 0xc62828);
+  const bodyCol = isIceCream ? 0xf9a8d4 : (isTaxi ? 0xfbc02d : (isVan ? 0x2b8cbe : 0xd8342c));
+  const bodyShadow = isIceCream ? 0xbe185d : (isTaxi ? 0xa67810 : (isVan ? 0x165272 : 0x7c1614));
+  const roofCol = isIceCream ? 0xa7f3d0 : (isTaxi ? 0xfdd835 : (isVan ? 0xf4f7fc : 0xc62828));
 
   const mBody   = createStylizedMat(bodyCol, { shadowTint: bodyShadow, specStrength: 0.38 });
   const mRoof   = createStylizedMat(roofCol, { shadowTint: bodyShadow, specStrength: 0.34 });
@@ -744,6 +791,13 @@ function buildTrafficCarMesh(variant = 'taxi') {
     g.add(wg);
   });
   g.userData.wheels = wheels;
+  if (isIceCream) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.72, 10), createStylizedMat(0xd97706));
+    cone.rotation.x = Math.PI; cone.position.set(0, 1.98, 0); addHullOutline(cone, true);
+    const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 10), createStylizedMat(0xf472b6));
+    scoop.position.set(0, 2.38, 0); addHullOutline(scoop, true);
+    g.add(cone, scoop);
+  }
   return g;
 }
 
@@ -948,6 +1002,33 @@ function spawnProp(type, x, z) {
     const wrench = makeEnvBox(0.32, 0.04, 0.06, 0xd4dde8); wrench.position.set(-0.08, 0.41, 0.03); wrench.rotation.y = 0.28;
     const driver = makeEnvBox(0.05, 0.05, 0.24, 0xff9800); driver.position.set(0.18, 0.41, 0.02); driver.rotation.y = -0.35;
     g.add(base, redLid, handle, tray, wrench, driver);
+  } else if (type === 'trophycase') {
+    const ped = makeEnvBox(0.76, 0.92, 0.62, 0x3b2416, { shadowTint: 0x1e1008 }); ped.position.y = 0.46;
+    const goldCup = makeLathePart([[0.09, 0], [0.05, 0.12], [0.16, 0.34], [0.18, 0.38]], 12, createStylizedMat(0xffd54f, { specStrength: 0.9 }), true);
+    goldCup.position.y = 0.94;
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.56, 0.56), new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.32 }));
+    glass.position.y = 1.20; addComicEdges(glass, 20);
+    g.add(ped, goldCup, glass);
+  } else if (type === 'coffeecart') {
+    const cart = makeEnvBox(0.84, 0.72, 0.56, 0x6d4526, { shadowTint: 0x3d220e }); cart.position.y = 0.42;
+    const urn = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.44, 12), createStylizedMat(0xcbd5e1, { specStrength: 0.85 }));
+    urn.position.set(-0.14, 1.00, 0); addHullOutline(urn, true);
+    const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.18, 10), createStylizedMat(0x147a4b));
+    mug.position.set(0.20, 0.87, 0.05); addHullOutline(mug, true);
+    g.add(cart, urn, mug);
+  } else if (type === 'piggybank') {
+    const ped = makeEnvBox(0.68, 0.62, 0.58, 0x263242); ped.position.y = 0.31;
+    const pigMat = createStylizedMat(0xffd54f, { shadowTint: 0xa67610, specStrength: 0.88 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), pigMat);
+    body.scale.set(1.25, 0.95, 0.95); body.position.y = 0.92; addHullOutline(body, true);
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.10, 10), pigMat);
+    snout.rotation.z = Math.PI / 2; snout.position.set(0.33, 0.90, 0);
+    g.add(ped, body, snout);
+  } else if (type === 'luggage') {
+    const c1 = makeEnvBox(0.78, 0.52, 0.44, 0x991b2e, { shadowTint: 0x4c0c16 }); c1.position.y = 0.26;
+    const c2 = makeEnvBox(0.56, 0.38, 0.36, 0x1e3a5f, { shadowTint: 0x0f1e34 }); c2.position.set(0.04, 0.71, 0); c2.rotation.y = 0.14;
+    const strap = makeEnvBox(0.80, 0.06, 0.46, 0xd4a644); strap.position.y = 0.26;
+    g.add(c1, c2, strap);
   } else {
     // Ultra-Detailed Metal Filing Cabinet with brushed steel drawers, labels, dark cavity & spilling folders!
     const cab = makeEnvBox(0.80, 1.34, 0.72, 0x8998a8, { shadowTint: 0x4b5c6e, specStrength: 0.28, envAO: 0.82 });
@@ -982,12 +1063,15 @@ function spawnProp(type, x, z) {
   entitiesGroup.add(g);
   const boxRoll = Math.random();
   const boxDrop = boxRoll < 0.14 ? 'pistol' : (boxRoll < 0.24 ? 'smg' : (Math.random() < 0.5 ? 'hotdog' : 'food'));
-  const dropPool = type === 'cooler' ? 'food'
+  const dropPool = type === 'cooler' || type === 'coffeecart' ? 'food'
+    : (type === 'piggybank' ? (Math.random() < 0.5 ? 'hotdog' : 'golfclub')
+    : (type === 'trophycase' ? (Math.random() < 0.5 ? 'golfclub' : 'food')
+    : (type === 'luggage' ? (Math.random() < 0.5 ? 'hotdog' : 'briefcase')
     : (type === 'crate' || type === 'marketbox' || type === 'parcel' ? boxDrop
     : (type === 'plant' ? (Math.random() < 0.5 ? 'hotdog' : 'food')
     : (type === 'trashbin' ? (Math.random() < 0.5 ? 'hotdog' : 'policerod')
     : (type === 'mopbucket' ? 'mop'
-    : (type === 'bin' ? 'plunger' : 'stapler')))));
+    : (type === 'bin' ? 'plunger' : 'stapler'))))))));
   props.push({ type, x, z, hp: 35, group: g, shakeTimer: 0, drop: dropPool });
 }
 
@@ -1205,6 +1289,55 @@ function spawnExplosion(x, y, z) {
   S.shakeTime = 0.38;
   S.shakeMag = 0.34;
   spawnComicPopup('KABOOM!', x, y + 2.0, z, 'smash');
+}
+
+function spawnWaterSplash(x, y, z) {
+  const cols = [0xe0f7ff, 0x64d8ff, 0x29b6f6, 0xffffff];
+  for (let i = 0; i < 12; i++) {
+    const drop = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11 + Math.random() * 0.09, 8, 6),
+      new THREE.MeshBasicMaterial({ color: cols[i % cols.length], transparent: true, opacity: 0.9 })
+    );
+    drop.position.set(x + (Math.random() - 0.5) * 0.4, y + 0.2, z + (Math.random() - 0.5) * 0.4);
+    entitiesGroup.add(drop);
+    vfxList.push({
+      type: 'fireball', mesh: drop,
+      vx: (Math.random() - 0.5) * 3.8, vy: 3.5 + Math.random() * 4.5, vz: (Math.random() - 0.5) * 2.8,
+      life: 0.52, maxLife: 0.52
+    });
+  }
+}
+
+function spawnMoneyRain(x, y, z, count = 18) {
+  const billMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide });
+  for (let i = 0; i < count; i++) {
+    const bill = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.16), billMat);
+    bill.position.set(x + (Math.random() - 0.5) * 8.0, y + 2.5 + Math.random() * 2.2, z + (Math.random() - 0.5) * 4.0);
+    entitiesGroup.add(bill);
+    vfxList.push({
+      type: 'paper', mesh: bill,
+      vx: (Math.random() - 0.5) * 3.5, vy: 1.5 + Math.random() * 2.5, vz: (Math.random() - 0.5) * 2.2,
+      rot: (Math.random() - 0.5) * 10, life: 2.2, maxLife: 2.2
+    });
+  }
+}
+
+function spawnElectricZap(x, y, z) {
+  spawnHitSpark(x, y, z, 1.35);
+  for (let i = 0; i < 6; i++) {
+    const bolt = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.36, 0.08),
+      new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x00e5ff : 0xfff59d })
+    );
+    bolt.position.set(x + (Math.random() - 0.5) * 0.6, y + Math.random() * 0.7, z + (Math.random() - 0.5) * 0.5);
+    bolt.rotation.set(Math.random() * 2, Math.random() * 2, Math.random() * 2);
+    entitiesGroup.add(bolt);
+    vfxList.push({
+      type: 'shard', mesh: bolt,
+      vx: (Math.random() - 0.5) * 4.5, vy: 1.5 + Math.random() * 3.2,
+      life: 0.28, maxLife: 0.28
+    });
+  }
 }
 
 // Crisp Canvas2D Comic Sound Text Plane (drawn in Pass 2 BEHIND all characters so it NEVER blocks gameplay!)
@@ -1430,10 +1563,281 @@ function buildBulletMesh() {
   return g;
 }
 
+function buildLatteMesh() {
+  const g = new THREE.Group();
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.085, 0.26, 10), createStylizedMat(0xf8fafc, { shadowTint: 0x94a3b8 }));
+  addHullOutline(cup, true);
+  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, 0.11, 10), createStylizedMat(0x147a4b));
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.04, 10), createStylizedMat(0x202630));
+  lid.position.y = 0.14;
+  g.add(cup, sleeve, lid);
+  return g;
+}
+
+function buildMemoMesh() {
+  const g = new THREE.Group();
+  const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.025, 0.42), createStylizedMat(0xfffef8));
+  addHullOutline(sheet, true);
+  const stamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.032, 0.10), createStylizedMat(0xe5242e));
+  g.add(sheet, stamp);
+  return g;
+}
+
+function buildSuitcaseMesh() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.38, 0.18), createStylizedMat(0x991b2e, { shadowTint: 0x4c0c16 }));
+  addHullOutline(body, true);
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.07, 0.20), createStylizedMat(0xffd54f));
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.06), createStylizedMat(0x1f242c));
+  handle.position.y = 0.22;
+  g.add(body, trim, handle);
+  return g;
+}
+
+function buildGolfBallMesh() {
+  const g = new THREE.Group();
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), createStylizedMat(0xfffde7, { rimColor: 0xffd54f, rimStrength: 0.7, specStrength: 0.9 }));
+  addHullOutline(ball, true);
+  const trail = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.36, 8), new THREE.MeshBasicMaterial({ color: 0xffeb3b, transparent: true, opacity: 0.75 }));
+  trail.rotation.z = Math.PI / 2;
+  g.add(ball, trail);
+  return g;
+}
+
+function buildPinkSlipMesh() {
+  const g = new THREE.Group();
+  const slip = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.025, 0.24), createStylizedMat(0xff80ab, { shadowTint: 0xc2185b, rimColor: 0xffffff, rimStrength: 0.45 }));
+  addHullOutline(slip, true);
+  g.add(slip);
+  return g;
+}
+
+function buildSodaCanMesh() {
+  const g = new THREE.Group();
+  const can = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.24, 10), createStylizedMat(0xef4444, { shadowTint: 0x991b1b, specStrength: 0.8 }));
+  addHullOutline(can, true);
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.03, 10), createStylizedMat(0xe2e8f0));
+  top.position.y = 0.12;
+  g.add(can, top);
+  return g;
+}
+
+function buildCoffeeBombMesh() {
+  const g = new THREE.Group();
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.34, 12), createStylizedMat(0x283240, { rimColor: 0xff5252, rimStrength: 0.7 }));
+  addHullOutline(cup, true);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.12, 12), createStylizedMat(0xff5252));
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 12), createStylizedMat(0xf8fafc));
+  lid.position.y = 0.18;
+  g.add(cup, band, lid);
+  return g;
+}
+
+function buildCityBusMesh() {
+  const g = new THREE.Group();
+  const mRed = createStylizedMat(0xdc2626, { shadowTint: 0x7f1d1d, specStrength: 0.35 });
+  const mYellow = createStylizedMat(0xfacc15, { shadowTint: 0xa16207 });
+  const mGlass = createStylizedMat(0x64b5f6, { shadowTint: 0x1e40af, specStrength: 0.85 });
+  const mDark = createStylizedMat(0x1e293b, { shadowTint: 0x0f172a });
+  const mRim = createStylizedMat(0xd1d5db, { specStrength: 0.8 });
+  const mTire = createStylizedMat(0x161a22);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.15, 2.25, 4.65), mRed);
+  body.position.set(0, 1.48, 0); body.castShadow = true; addComicEdges(body, 20);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.19, 0.24, 4.68), mYellow);
+  stripe.position.set(0, 1.35, 0);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.16, 4.45), createStylizedMat(0xf8fafc));
+  roof.position.set(0, 2.66, 0); addComicEdges(roof, 20);
+  const wind = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.78, 0.08), mGlass);
+  wind.position.set(0, 1.88, 2.33);
+  const sideWin = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.62, 3.6), mGlass);
+  sideWin.position.set(0, 1.92, -0.1);
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.22, 0.24, 0.22), mDark);
+  bumper.position.set(0, 0.44, 2.36);
+  const wheels = [];
+  [[-1.02, 1.35], [1.02, 1.35], [-1.02, -1.35], [1.02, -1.35]].forEach(([wx, wz]) => {
+    const w = makeCarWheel(mTire, mRim, mDark, false);
+    w.position.set(wx, 0.42, wz);
+    g.add(w);
+    wheels.push(w);
+  });
+  g.add(body, stripe, roof, wind, sideWin, bumper);
+  g.userData.wheels = wheels;
+  if (isIceCream) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.72, 10), createStylizedMat(0xd97706));
+    cone.rotation.x = Math.PI; cone.position.set(0, 1.98, 0); addHullOutline(cone, true);
+    const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 10), createStylizedMat(0xf472b6));
+    scoop.position.set(0, 2.38, 0); addHullOutline(scoop, true);
+    g.add(cone, scoop);
+  }
+  return g;
+}
+
+function buildRunawayScooterMesh() {
+  const g = new THREE.Group();
+  const mFrame = createStylizedMat(0x00e5ff, { shadowTint: 0x007c91, specStrength: 0.65 });
+  const mDeck = createStylizedMat(0x1f2937);
+  const mBox = createStylizedMat(0xff4081, { shadowTint: 0x9c1646 });
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.26), mDeck);
+  deck.position.y = 0.20; addComicEdges(deck, 20);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.92, 8), mFrame);
+  stem.position.set(0.36, 0.66, 0); stem.rotation.z = 0.14;
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.46), mDeck);
+  bar.position.set(0.30, 1.12, 0);
+  const deliv = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.38), mBox);
+  deliv.position.set(-0.22, 0.44, 0); addComicEdges(deliv, 20);
+  const w1 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), mDeck);
+  w1.rotation.x = Math.PI / 2; w1.position.set(-0.36, 0.14, 0);
+  const w2 = w1.clone(); w2.position.set(0.38, 0.14, 0);
+  g.add(deck, stem, bar, deliv, w1, w2);
+  return g;
+}
+
+function buildFloorBufferMesh() {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.60, 0.20, 18), createStylizedMat(0xfacc15, { shadowTint: 0xa16207, specStrength: 0.5 }));
+  base.position.y = 0.12; addHullOutline(base, true);
+  const brush = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.06, 18), createStylizedMat(0xe2e8f0));
+  brush.position.y = 0.04;
+  const dome = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.30, 0.32, 14), createStylizedMat(0x283240, { specStrength: 0.7 }));
+  dome.position.y = 0.36; addHullOutline(dome, true);
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshBasicMaterial({ color: 0x22c55e }));
+  beacon.position.y = 0.56;
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.85, 8), createStylizedMat(0x94a3b8));
+  handle.position.set(-0.26, 0.68, 0); handle.rotation.z = 0.35;
+  g.add(brush, base, dome, beacon, handle);
+  g.userData.beacon = beacon;
+  return g;
+}
+
+function buildSwivelChairMesh() {
+  const g = new THREE.Group();
+  const mDark = createStylizedMat(0x1e293b);
+  const mSeat = createStylizedMat(0x2563eb, { shadowTint: 0x1e3a8a, specStrength: 0.35 });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.08, 5), mDark);
+  base.position.y = 0.08;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 8), createStylizedMat(0xcbd5e1));
+  stem.position.y = 0.28;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 0.54), mSeat);
+  seat.position.y = 0.50; addComicEdges(seat, 20);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.62, 0.10), mSeat);
+  back.position.set(0, 0.84, -0.22); addComicEdges(back, 20);
+  g.add(base, stem, seat, back);
+  return g;
+}
+
+function buildMailCartMesh() {
+  const g = new THREE.Group();
+  const frameMat = createStylizedMat(0xdc2626, { shadowTint: 0x7f1d1d });
+  const boxMat = createStylizedMat(0xd4a874, { shadowTint: 0x8e683c });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.14, 0.72), frameMat);
+  base.position.y = 0.20; addComicEdges(base, 20);
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.25, 0.68), frameMat);
+  rail.position.set(-0.46, 0.76, 0); addComicEdges(rail, 20);
+  const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.44, 0.54), boxMat);
+  p1.position.set(0.05, 0.48, 0); addComicEdges(p1, 20);
+  const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.36, 0.48), createStylizedMat(0xfef3c7));
+  p2.position.set(0.02, 0.88, 0); p2.rotation.y = 0.22; addComicEdges(p2, 20);
+  const p3 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.30, 0.38), boxMat);
+  p3.position.set(-0.04, 1.21, 0); p3.rotation.y = -0.18; addComicEdges(p3, 20);
+  g.add(base, rail, p1, p2, p3);
+  return g;
+}
+
+function buildSeagullMesh() {
+  const g = new THREE.Group();
+  const whiteMat = createStylizedMat(0xf8fafc, { shadowTint: 0xcbd5e1 });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), whiteMat);
+  body.scale.set(1.4, 0.85, 0.85); addHullOutline(body, true);
+  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.24, 6), createStylizedMat(0xfacc15));
+  beak.rotation.z = -Math.PI / 2; beak.position.set(0.36, 0.04, 0);
+  const wingL = new THREE.Group();
+  const wMeshL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.56), whiteMat);
+  wMeshL.position.set(0, 0, -0.28); addComicEdges(wMeshL, 20);
+  wingL.add(wMeshL); wingL.position.set(0, 0.08, -0.14);
+  const wingR = new THREE.Group();
+  const wMeshR = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.56), whiteMat);
+  wMeshR.position.set(0, 0, 0.28); addComicEdges(wMeshR, 20);
+  wingR.add(wMeshR); wingR.position.set(0, 0.08, 0.14);
+  g.add(body, beak, wingL, wingR);
+  g.userData.wingL = wingL;
+  g.userData.wingR = wingR;
+  return g;
+}
+
+function buildSnackTrolleyMesh() {
+  const g = new THREE.Group();
+  const chromeMat = createStylizedMat(0xcbd5e1, { shadowTint: 0x64748b, specStrength: 0.85 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.92, 0.68), chromeMat);
+  body.position.y = 0.54; addComicEdges(body, 20);
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.34, 10), createStylizedMat(0x1e293b));
+  pot.position.set(-0.22, 1.16, 0); addHullOutline(pot, true);
+  const snack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.40), createStylizedMat(0xef4444));
+  snack.position.set(0.22, 1.10, 0); addComicEdges(snack, 20);
+  g.add(body, pot, snack);
+  return g;
+}
+
+function buildFryingPanMesh() {
+  const g = new THREE.Group();
+  const ironMat = createStylizedMat(0x1f2937, { shadowTint: 0x090d16, specStrength: 0.6 });
+  const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.07, 14), ironMat);
+  addHullOutline(pan, true);
+  const hnd = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.05, 0.06), ironMat);
+  hnd.position.set(0.36, 0.02, 0);
+  g.add(pan, hnd);
+  return g;
+}
+
+function buildPaperReamMesh() {
+  const g = new THREE.Group();
+  const ream = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.32), createStylizedMat(0xf8fafc));
+  addComicEdges(ream, 20);
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.15, 0.34), createStylizedMat(0x38bdf8));
+  g.add(ream, band);
+  return g;
+}
+
+function buildSoapPuddleMesh() {
+  const g = new THREE.Group();
+  const suds = new THREE.Mesh(
+    new THREE.CircleGeometry(1.45, 20),
+    new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.56, depthWrite: false })
+  );
+  suds.rotation.x = -Math.PI / 2;
+  suds.scale.set(1.25, 0.85, 1);
+  suds.position.y = 0.014;
+  const foam = new THREE.Mesh(
+    new THREE.RingGeometry(1.15, 1.48, 20),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false })
+  );
+  foam.rotation.x = -Math.PI / 2;
+  foam.scale.set(1.25, 0.85, 1);
+  foam.position.y = 0.016;
+  g.add(suds, foam);
+  return g;
+}
+
   Object.assign(DB, {
     buildBulletMesh,
     buildDentureMesh,
     buildHighHeelMesh,
+    buildLatteMesh,
+    buildMemoMesh,
+    buildSuitcaseMesh,
+    buildGolfBallMesh,
+    buildPinkSlipMesh,
+    buildSodaCanMesh,
+    buildCoffeeBombMesh,
+    buildCityBusMesh,
+    buildRunawayScooterMesh,
+    buildFloorBufferMesh,
+    buildSwivelChairMesh,
+    buildMailCartMesh,
+    buildSeagullMesh,
+    buildSnackTrolleyMesh,
+    buildFryingPanMesh,
+    buildPaperReamMesh,
+    buildSoapPuddleMesh,
     buildStaplerMesh,
     buildWeaponMesh,
     buildTrainProjectileMesh,
@@ -1452,6 +1856,9 @@ function buildBulletMesh() {
     spawnGlassShards,
     spawnCeilingDust,
     spawnExplosion,
+    spawnWaterSplash,
+    spawnMoneyRain,
+    spawnElectricZap,
     makeComicTextTex,
     clearComicTexts,
     spawnComicPopup,
