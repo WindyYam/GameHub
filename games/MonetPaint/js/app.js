@@ -413,17 +413,28 @@ function wireControls() {
 hydrateIcons();
 wireControls();
 
-controller = new MonetSceneController(
-  el.mount,
-  INITIAL_SETTINGS,
-  (nextTelemetry) => {
-    state.telemetry = nextTelemetry;
-    renderTelemetry();
-  },
-  (lost) => {
-    state.contextLost = lost;
-    renderTelemetry();
-  }
-);
+try {
+  controller = new MonetSceneController(
+    el.mount,
+    INITIAL_SETTINGS,
+    (nextTelemetry) => {
+      state.telemetry = nextTelemetry;
+      renderTelemetry();
+    },
+    (lost) => {
+      state.contextLost = lost;
+      renderTelemetry();
+    }
+  );
+} catch (err) {
+  // Three.js r187 requires WebGL 2; older devices/browsers fail here.
+  console.error('Promenade: scene failed to start', err);
+  el.mount.replaceChildren();
+  const msg = document.createElement('p');
+  msg.className = 'm-auto max-w-sm p-6 text-center text-sm text-[#1c2833]';
+  msg.textContent =
+    'This painting needs WebGL 2, which this browser or device does not support. Try a newer browser.';
+  el.mount.appendChild(msg);
+}
 
 render();

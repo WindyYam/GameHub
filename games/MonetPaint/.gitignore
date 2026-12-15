@@ -1,5 +1,7 @@
 node_modules/
 build/
+# Vendored Three.js build is required at runtime — keep it tracked
+!vendor/three/build/
 dist/
 coverage/
 .DS_Store
