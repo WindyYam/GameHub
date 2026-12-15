@@ -21,9 +21,287 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <!-- Tailwind utility classes, generated in the browser (no build step) -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+    <link rel="stylesheet" href="css/style.css" />
+    <!-- Three.js is vendored under vendor/three so the game runs from any static server -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three/build/three.module.js",
+          "three/addons/": "./vendor/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="js/app.js"></script>
   </head>
   <body class="overflow-hidden bg-[#6c9fc6] text-[#1c2833] antialiased selection:bg-[#2f6e4a] selection:text-[#f7f2e4]">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="app" class="relative h-screen w-screen overflow-hidden select-none bg-[#6c9fc6]">
+      <!-- WebGL canvas container -->
+      <div id="canvas-mount" class="h-full w-full cursor-default" aria-label="Interactive 3D Impressionist Hillside Scene"></div>
+
+      <!-- WebGL context lost fallback -->
+      <div id="context-lost" class="absolute inset-0 z-30 hidden items-center justify-center bg-[#f4efe2]/95 p-6 text-center">
+        <div class="max-w-sm border border-[#1c2833]/15 bg-[#faf7ef] p-6">
+          <h2 class="font-display text-2xl font-semibold text-[#1c2833]">Canvas Context Restoring</h2>
+          <p class="mt-2 text-sm text-[#435464]">
+            WebGL rendering paused briefly. Your hillside scene will resume automatically.
+          </p>
+        </div>
+      </div>
+
+      <!-- Title & telemetry readout -->
+      <header id="header" class="pointer-events-none absolute top-5 left-5 z-10 max-w-md">
+        <div class="pointer-events-auto inline-block rounded-lg border border-[#1c2833]/14 bg-[#f7f3e8]/90 px-4 py-3 shadow-sm">
+          <h1 class="font-display text-2xl leading-tight font-semibold tracking-tight text-[#1a2733]">
+            Promenade à Argenteuil
+          </h1>
+
+          <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#3b4d5d]">
+            <span id="tel-wind" class="font-mono-tabular font-medium text-[#1e4d35]">7.4 m/s</span>
+            <span aria-hidden="true">·</span>
+            <span id="tel-beaufort">Gentle Breeze</span>
+            <span aria-hidden="true">·</span>
+            <span id="tel-direction" class="font-mono-tabular">14° E</span>
+          </div>
+
+          <!-- Play mode score & parasol stability -->
+          <div id="play-hud" class="mt-2.5 hidden border-t border-[#1c2833]/12 pt-2.5">
+            <div class="flex items-center justify-between gap-5 text-xs text-[#2d3e4d]">
+              <div class="flex items-center gap-2">
+                <span>Score <strong id="tel-score" class="font-mono-tabular font-semibold text-[#1a2733]">0</strong></span>
+                <span aria-hidden="true">·</span>
+                <span>Best <strong id="tel-best" class="font-mono-tabular font-semibold text-[#1a2733]">0</strong></span>
+                <span id="tel-streak-wrap" class="hidden items-center gap-2">
+                  <span aria-hidden="true">·</span>
+                  <span id="tel-streak" class="font-medium text-[#2b6a43]">Streak ×0</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="mt-2 flex items-center gap-2.5">
+              <span class="text-[11px] font-medium text-[#415363] whitespace-nowrap">Parasol Balance</span>
+              <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1c2833]/14">
+                <div id="tel-stability" class="h-full transition-all duration-150 bg-[#2b6a43]" style="width: 100%"></div>
+              </div>
+              <span id="tel-aero" class="font-mono-tabular text-[11px] font-medium text-[#243442] whitespace-nowrap">Balanced</span>
+            </div>
+
+            <p id="tel-squall" class="mt-1.5 hidden text-[11px] font-medium text-[#8f4c1c]">
+              Hilltop gust building — tilt parasol into the wind
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <!-- Reference painting card -->
+      <aside id="reference" class="absolute top-5 right-5 z-20 hidden w-52 overflow-hidden rounded-lg border border-[#1c2833]/18 bg-[#f7f3e8]/95 p-2.5 shadow-md">
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-xs font-medium text-[#243442]">Reference Painting</span>
+          <button
+            id="reference-close"
+            type="button"
+            class="rounded p-1 text-[#415363] transition-colors hover:bg-[#1c2833]/10 hover:text-[#1a2733] focus-visible:outline-2 focus-visible:outline-[#2b5d3f]"
+            aria-label="Close reference painting"
+          >
+            <i data-icon="x" class="inline-block h-3.5 w-3.5"></i>
+          </button>
+        </div>
+        <img
+          id="reference-img"
+          src="assets/aistudio/images_-_2026-12-15T132324.719_10ca82de.jpeg"
+          alt="Impressionist reference painting of woman with green parasol on a breezy hillside"
+          referrerpolicy="no-referrer"
+          class="aspect-[3/4] w-full rounded object-cover"
+        />
+        <div id="reference-fallback" class="hidden aspect-[3/4] w-full flex-col items-center justify-center rounded bg-[#dce7ee] p-3 text-center text-xs text-[#3b4d5d]">
+          <i data-icon="image" class="mb-1.5 inline-block h-5 w-5 opacity-60"></i>
+          <span>Reference preview unavailable</span>
+        </div>
+      </aside>
+
+      <!-- Play mode round-finished dialog -->
+      <div id="game-over" class="absolute inset-0 z-20 hidden items-center justify-center bg-[#182530]/35 p-4">
+        <div class="w-full max-w-sm rounded-xl border border-[#1c2833]/18 bg-[#f8f4ea] p-6 text-center shadow-lg">
+          <h2 class="font-display text-3xl font-semibold text-[#1a2733]">The Gust Swept Past</h2>
+          <p class="mt-1.5 text-sm text-[#435566]">
+            Camille steadied her parasol as the Argenteuil breeze carried the wildflowers onward.
+          </p>
+          <div class="mt-4 flex items-center justify-center gap-6 border-y border-[#1c2833]/12 py-3 text-sm">
+            <div>
+              <div class="text-xs text-[#546778]">Final Score</div>
+              <div id="over-score" class="font-mono-tabular text-xl font-semibold text-[#1a2733]">0</div>
+            </div>
+            <div class="h-7 w-px bg-[#1c2833]/12"></div>
+            <div>
+              <div class="text-xs text-[#546778]">Best Score</div>
+              <div id="over-best" class="font-mono-tabular text-xl font-semibold text-[#2b6a43]">0</div>
+            </div>
+          </div>
+          <div class="mt-5 flex items-center justify-center gap-3">
+            <button
+              id="btn-play-again"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-[#2b5d3f] px-4 py-2 text-sm font-medium text-[#f8f4ea] transition-colors hover:bg-[#234d34] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2b5d3f] whitespace-nowrap"
+            >
+              <i data-icon="rotate" class="inline-block h-4 w-4"></i>
+              Play Again
+            </button>
+            <button
+              id="btn-over-sandbox"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-[#1c2833]/20 bg-transparent px-4 py-2 text-sm font-medium text-[#243442] transition-colors hover:bg-[#1c2833]/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2b5d3f] whitespace-nowrap"
+            >
+              Sandbox
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible bottom control dock -->
+      <div
+        id="dock"
+        class="pointer-events-none fixed bottom-0 left-1/2 z-20 flex w-[min(940px,95vw)] flex-col items-center transition-transform duration-200 ease-out"
+        style="transform: translate(-50%, calc(100% - 30px))"
+      >
+        <button
+          id="dock-toggle"
+          type="button"
+          class="pointer-events-auto inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 border-[#1c2833]/16 bg-[#f7f3e8]/95 px-3.5 py-1.5 text-xs font-medium text-[#2c3e4d] shadow-xs transition-colors hover:bg-[#efe9da] hover:text-[#16222c] focus-visible:outline-2 focus-visible:outline-[#2b5d3f] whitespace-nowrap"
+          aria-expanded="false"
+        >
+          <span id="dock-icon" class="inline-flex"></span>
+          <span id="dock-toggle-label">Show Controls</span>
+        </button>
+
+        <section
+          id="dock-panel"
+          aria-label="Wind and painting controls"
+          inert
+          class="pointer-events-auto max-h-[65vh] w-full overflow-y-auto rounded-xl border border-[#1c2833]/16 bg-[#f7f3e8]/95 px-4 py-3 shadow-md"
+        >
+          <!-- Row 1 -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-1 rounded-lg bg-[#1c2833]/8 p-1">
+              <button id="btn-mode-sandbox" type="button" class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0">
+                <i data-icon="sliders" class="inline-block h-3.5 w-3.5"></i>
+                Sandbox
+              </button>
+              <button id="btn-mode-play" type="button" class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0">
+                <i data-icon="play" class="inline-block h-3.5 w-3.5"></i>
+                Play Game
+              </button>
+            </div>
+
+            <!-- Sandbox tools + camera presets -->
+            <div id="sandbox-tools" class="flex flex-wrap items-center gap-2">
+              <div class="flex items-center gap-1 rounded-lg bg-[#1c2833]/8 p-1">
+                <button id="btn-tool-orbit" type="button" class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0">
+                  <i data-icon="move3d" class="inline-block h-3.5 w-3.5"></i>
+                  Orbit
+                </button>
+                <button id="btn-tool-tour" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap">
+                  <i data-icon="rotate" class="inline-block h-3.5 w-3.5"></i>
+                  <span id="btn-tour-label">360° Tour</span>
+                </button>
+                <button id="btn-tool-wind" type="button" class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0">
+                  <i data-icon="wind" class="inline-block h-3.5 w-3.5"></i>
+                  Wind Brush
+                </button>
+              </div>
+              <div id="camera-presets" class="flex items-center gap-1 rounded-lg bg-[#1c2833]/8 p-1"></div>
+            </div>
+
+            <!-- Play hint -->
+            <p id="play-hint" class="hidden text-xs text-[#3b4d5d]">
+              Move pointer or <strong class="font-semibold text-[#1a2733]">WASD</strong> to angle parasol · Scoop sunlit petals · Feather into heavy gusts
+            </p>
+
+            <!-- Utility actions -->
+            <div class="flex items-center gap-1.5">
+              <button
+                id="btn-gust"
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-[#2b5d3f]/30 bg-[#e6efe5] px-3 py-1.5 text-xs font-medium text-[#1e4d35] transition-colors hover:bg-[#d8e7d6] focus-visible:outline-2 focus-visible:outline-[#2b5d3f] whitespace-nowrap shrink-0"
+                title="Trigger a hillside gust front (Space)"
+              >
+                <i data-icon="wind" class="inline-block h-3.5 w-3.5"></i>
+                Gust
+              </button>
+
+              <button
+                id="btn-restart"
+                type="button"
+                class="hidden items-center gap-1.5 rounded-lg border border-[#1c2833]/16 bg-[#faf7ef] px-2.5 py-1.5 text-xs font-medium text-[#2c3e4d] transition-colors hover:bg-[#ece6d7] whitespace-nowrap shrink-0"
+                title="Restart round"
+              >
+                <i data-icon="rotate" class="inline-block h-3.5 w-3.5"></i>
+                Restart
+              </button>
+
+              <button
+                id="btn-sound"
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                aria-pressed="false"
+                title="Toggle procedural hillside wind soundscape"
+              >
+                <span id="sound-icon" class="inline-flex"></span>
+                Sound
+              </button>
+
+              <button
+                id="btn-reference"
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                aria-pressed="false"
+                title="Compare against reference painting"
+              >
+                <i data-icon="image" class="inline-block h-3.5 w-3.5"></i>
+                Reference
+              </button>
+            </div>
+          </div>
+
+          <!-- Row 2: sliders -->
+          <div class="mt-3 grid grid-cols-2 gap-x-5 gap-y-2.5 border-t border-[#1c2833]/10 pt-2.5 sm:grid-cols-4">
+            <label class="flex flex-col gap-1">
+              <div class="flex items-center justify-between text-[11px] font-medium text-[#3b4d5d]">
+                <span>Wind Speed</span>
+                <span id="val-wind" class="font-mono-tabular text-[#1a2733]">7.4 m/s</span>
+              </div>
+              <input id="sl-wind" type="range" min="0" max="20" step="0.2" class="atelier-slider w-full" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex items-center justify-between text-[11px] font-medium text-[#3b4d5d]">
+                <span class="inline-flex items-center gap-1">
+                  <i data-icon="compass" class="inline-block h-3 w-3 opacity-75"></i>
+                  Direction
+                </span>
+                <span id="val-dir" class="font-mono-tabular text-[#1a2733]">14°</span>
+              </div>
+              <input id="sl-dir" type="range" min="0" max="359" step="1" class="atelier-slider w-full" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex items-center justify-between text-[11px] font-medium text-[#3b4d5d]">
+                <span>Brushwork</span>
+                <span id="val-brush" class="font-mono-tabular text-[#1a2733]">78%</span>
+              </div>
+              <input id="sl-brush" type="range" min="0" max="1" step="0.02" class="atelier-slider w-full" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex items-center justify-between text-[11px] font-medium text-[#3b4d5d]">
+                <span>Sunlight Warmth</span>
+                <span id="val-sun" class="font-mono-tabular text-[#1a2733]">56%</span>
+              </div>
+              <input id="sl-sun" type="range" min="0" max="1" step="0.02" class="atelier-slider w-full" />
+            </label>
+          </div>
+        </section>
+      </div>
+    </div>
   </body>
 </html>

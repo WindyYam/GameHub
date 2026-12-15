@@ -1,19 +1,5 @@
-import * as THREE from 'three';
-
-export interface SharedPainterlyUniforms {
-  uSunDirection: { value: THREE.Vector3 };
-  uTime: { value: number };
-  uWindDir: { value: THREE.Vector2 };
-  uWindSpeed: { value: number };
-  uWindTravel: { value: THREE.Vector2 };
-  uWindPhase: { value: number };
-  uGustIntensity: { value: number };
-  uSunWarmth: { value: number };
-  uBrushIntensity: { value: number };
-  uPulsePos: { value: THREE.Vector4 };
-}
-
-export function createSharedPainterlyUniforms(): SharedPainterlyUniforms {
+import * as THREE from "three";
+function createSharedPainterlyUniforms() {
   return {
     uSunDirection: { value: new THREE.Vector3(0.29, 0.303, -1).normalize() },
     uTime: { value: 0 },
@@ -24,19 +10,10 @@ export function createSharedPainterlyUniforms(): SharedPainterlyUniforms {
     uGustIntensity: { value: 0.35 },
     uSunWarmth: { value: 0.56 },
     uBrushIntensity: { value: 0.78 },
-    uPulsePos: { value: new THREE.Vector4(0, 0, 5, 0) },
+    uPulsePos: { value: new THREE.Vector4(0, 0, 5, 0) }
   };
 }
-
-/**
- * High-fidelity Impressionist Oil-Painted Sky Dome Shader.
- * Samples the procedural sweeping brushstroke sky oil painting and animates
- * wind-drifted cumulus curl layers with warm sunlit horizon luminescence.
- */
-export function createImpressionistSkyMaterial(
-  shared: SharedPainterlyUniforms,
-  skyOilTexture: THREE.Texture
-): THREE.ShaderMaterial {
+function createImpressionistSkyMaterial(shared, skyOilTexture) {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -47,17 +24,22 @@ export function createImpressionistSkyMaterial(
       uSunDirection: shared.uSunDirection,
       uWindTravel: shared.uWindTravel,
       uSunWarmth: shared.uSunWarmth,
-      uBrushIntensity: shared.uBrushIntensity,
+      uBrushIntensity: shared.uBrushIntensity
     },
-    vertexShader: /* glsl */ `
+    vertexShader: (
+      /* glsl */
+      `
       varying vec3 vWorldDir;
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldDir = worldPos.xyz - cameraPosition;
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
-    `,
-    fragmentShader: /* glsl */ `
+    `
+    ),
+    fragmentShader: (
+      /* glsl */
+      `
       uniform sampler2D uSkyMap;
       uniform vec3 uSunDirection;
       #include <fog_pars_fragment>
@@ -120,41 +102,19 @@ export function createImpressionistSkyMaterial(
           gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, smoothstep(-0.01, 0.105, elev));
         #endif
       }
-    `,
+    `
+    )
   });
 }
-
-export interface ImpressionistMaterialOptions {
-  windCloth?: boolean;
-  clothPinY?: number;
-  clothAmplitude?: number;
-  translucency?: number;
-  translucencyColor?: THREE.Color;
-  shadowChroma?: number;
-  rimLight?: number;
-  cacheKey: string;
-}
-
-/**
- * Enhances MeshStandardMaterial with Monet Impressionist chromatic shadows,
- * sunlit rim lighting, directional impasto brushwork contrast, backlit translucency,
- * and realistic GPU wind drapery ripples.
- */
-export function applyImpressionistShading(
-  material: THREE.MeshStandardMaterial,
-  shared: SharedPainterlyUniforms,
-  options: ImpressionistMaterialOptions
-): THREE.MeshStandardMaterial {
+function applyImpressionistShading(material, shared, options) {
   const windCloth = options.windCloth ?? false;
   const clothPinY = options.clothPinY ?? 1.4;
   const clothAmplitude = options.clothAmplitude ?? 0.16;
-  const translucency = options.translucency ?? 0.0;
-  const translucencyColor = options.translucencyColor ?? new THREE.Color('#8ac44b');
+  const translucency = options.translucency ?? 0;
+  const translucencyColor = options.translucencyColor ?? new THREE.Color("#8ac44b");
   const shadowChroma = options.shadowChroma ?? 0.55;
   const rimLight = options.rimLight ?? 0.22;
-
   material.customProgramCacheKey = () => `impressionist_v2_${options.cacheKey}`;
-
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.uTime;
     shader.uniforms.uWindPhase = shared.uWindPhase;
@@ -170,9 +130,8 @@ export function applyImpressionistShading(
     shader.uniforms.uTransColor = { value: translucencyColor };
     shader.uniforms.uShadowChroma = { value: shadowChroma };
     shader.uniforms.uRimLight = { value: rimLight };
-
-    shader.vertexShader =
-      /* glsl */ `
+    shader.vertexShader = /* glsl */
+    `
       uniform float uTime;
       uniform float uWindPhase;
       uniform vec2 uWindDir;
@@ -183,9 +142,9 @@ export function applyImpressionistShading(
       varying vec3 vImpWorldPos;
       varying vec3 vImpWorldNormal;
     ` + shader.vertexShader;
-
-    const clothChunk = windCloth
-      ? /* glsl */ `
+    const clothChunk = windCloth ? (
+      /* glsl */
+      `
         #include <begin_vertex>
         {
           float distFromPin = clamp((uClothPinY - position.y) / max(uClothPinY, 0.25), 0.0, 1.3);
@@ -201,20 +160,19 @@ export function applyImpressionistShading(
           transformed.y += abs(ripple) * uClothAmp * 0.12 * flex * speedNorm;
         }
       `
-      : `#include <begin_vertex>`;
-
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', clothChunk);
+    ) : `#include <begin_vertex>`;
+    shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", clothChunk);
     shader.vertexShader = shader.vertexShader.replace(
-      '#include <worldpos_vertex>',
-      /* glsl */ `
+      "#include <worldpos_vertex>",
+      /* glsl */
+      `
         #include <worldpos_vertex>
         vImpWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         vImpWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
       `
     );
-
-    shader.fragmentShader =
-      /* glsl */ `
+    shader.fragmentShader = /* glsl */
+    `
       uniform float uBrushIntensity;
       uniform float uSunWarmth;
       uniform vec3 uSunDirection;
@@ -240,10 +198,10 @@ export function applyImpressionistShading(
         );
       }
     ` + shader.fragmentShader;
-
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <tonemapping_fragment>',
-      /* glsl */ `
+      "#include <tonemapping_fragment>",
+      /* glsl */
+      `
         {
           vec2 brushCoord = vec2(vImpWorldPos.x * 6.5 + vImpWorldPos.z * 3.8, vImpWorldPos.y * 9.5 - vImpWorldPos.x * 2.6);
           float dabA = impNoise(brushCoord);
@@ -282,24 +240,15 @@ export function applyImpressionistShading(
       `
     );
   };
-
   return material;
 }
-
-// Paint light across the meadow in world space, not on the flat faces of the cards.
-export function createPainterlyFoliageMaterial(
-  shared: SharedPainterlyUniforms,
-  atlasTexture: THREE.Texture,
-  isFlower = false
-): THREE.MeshLambertMaterial {
+function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false) {
   const mat = new THREE.MeshLambertMaterial({
     map: atlasTexture,
     alphaTest: isFlower ? 0.19 : 0.28,
-    side: THREE.DoubleSide,
+    side: THREE.DoubleSide
   });
-
-  mat.customProgramCacheKey = () => (isFlower ? 'monet_flower_atlas_v2' : 'monet_grass_atlas_v2');
-
+  mat.customProgramCacheKey = () => isFlower ? "monet_flower_atlas_v2" : "monet_grass_atlas_v2";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.uTime;
     shader.uniforms.uWindPhase = shared.uWindPhase;
@@ -309,9 +258,8 @@ export function createPainterlyFoliageMaterial(
     shader.uniforms.uSunWarmth = shared.uSunWarmth;
     shader.uniforms.uSunDirection = shared.uSunDirection;
     shader.uniforms.uPulsePos = shared.uPulsePos;
-
-    shader.vertexShader =
-      /* glsl */ `
+    shader.vertexShader = /* glsl */
+    `
       uniform float uTime;
       uniform float uWindPhase;
       uniform vec2 uWindDir;
@@ -322,10 +270,10 @@ export function createPainterlyFoliageMaterial(
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
     ` + shader.vertexShader;
-
     shader.vertexShader = shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      /* glsl */ `
+      "#include <begin_vertex>",
+      /* glsl */
+      `
         #include <begin_vertex>
         vBladeTip = clamp(uv.y, 0.0, 1.0);
 
@@ -363,39 +311,38 @@ export function createPainterlyFoliageMaterial(
         transformed.y *= arc;
       `
     );
-
     shader.vertexShader = shader.vertexShader.replace(
-      '#include <worldpos_vertex>',
-      /* glsl */ `
+      "#include <worldpos_vertex>",
+      /* glsl */
+      `
         #include <worldpos_vertex>
         vGrassWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
       `
     );
-
-    shader.fragmentShader =
-      /* glsl */ `
+    shader.fragmentShader = /* glsl */
+    `
       uniform float uSunWarmth;
       uniform vec3 uSunDirection;
       varying float vBladeTip;
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
     ` + shader.fragmentShader;
-
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <shadowmap_pars_fragment>',
+      "#include <shadowmap_pars_fragment>",
       `#include <shadowmap_pars_fragment>
        #include <shadowmask_pars_fragment>`
     );
     if (isFlower) {
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <color_fragment>',
+        "#include <color_fragment>",
         `float petal = smoothstep(0.24, 0.68, diffuseColor.r);
          diffuseColor.rgb *= mix(vec3(1.0), vColor.rgb * 1.25, petal);`
       );
     }
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
+      "#include <opaque_fragment>",
+      /* glsl */
+      `
         {
           vec2 p = vGrassWorld.xz;
           float patchLight = 0.5 + 0.24 * sin(p.x * 3.7 + p.y * 2.5) + 0.26 * sin(p.y * 6.5 - p.x * 2.3);
@@ -412,30 +359,28 @@ export function createPainterlyFoliageMaterial(
       `
     );
   };
-
   return mat;
 }
-
-/**
- * Refined Impressionist Oil-Painting Canvas Post-Processing Pass (Hardware GPUs).
- * Softly merges sub-pixel CG edges into cohesive painterly brushstrokes with subtle
- * woven linen texture while preserving crisp portrait & parasol readability.
- */
-export const ImpressionistCanvasShader = {
+const ImpressionistCanvasShader = {
   uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
+    tDiffuse: { value: null },
     uResolution: { value: new THREE.Vector2(1440, 900) },
     uBrushIntensity: { value: 0.78 },
-    uSunWarmth: { value: 0.56 },
+    uSunWarmth: { value: 0.56 }
   },
-  vertexShader: /* glsl */ `
+  vertexShader: (
+    /* glsl */
+    `
     varying vec2 vUv;
     void main() {
       vUv = uv;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }
-  `,
-  fragmentShader: /* glsl */ `
+  `
+  ),
+  fragmentShader: (
+    /* glsl */
+    `
     uniform sampler2D tDiffuse;
     uniform vec2 uResolution;
     uniform float uBrushIntensity;
@@ -527,5 +472,13 @@ export const ImpressionistCanvasShader = {
       #include <colorspace_fragment>
       gl_FragColor.rgb += ((weave - 0.25) * 0.026 + grain) * uBrushIntensity;
     }
-  `,
+  `
+  )
+};
+export {
+  ImpressionistCanvasShader,
+  applyImpressionistShading,
+  createImpressionistSkyMaterial,
+  createPainterlyFoliageMaterial,
+  createSharedPainterlyUniforms
 };

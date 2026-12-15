@@ -1,34 +1,45 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Promenade à Argenteuil
 
-# Run and deploy your AI Studio app
+An interactive 3D Impressionist wind simulation and parasol balance game, inspired by
+Claude Monet's *Woman with a Parasol*.
 
-This contains everything you need to run your app locally.
+This is a plain HTML + JavaScript game: there is no build step, no bundler and no
+framework. Three.js is vendored under `vendor/three`.
 
-View your app in AI Studio: https://ai.studio/apps/8d7d6707-7269-4505-9eb4-d312edbee262
+## Run
 
-## Run Locally
+The page loads ES modules, so it must be served over HTTP (opening `index.html`
+directly from disk with `file://` is blocked by browsers). Any static server works, for
+example from the repository root:
 
-**Prerequisites:**  Node.js
+    python -m http.server 8000
 
+then open `http://localhost:8000/games/MonetPaint/index.html`.
 
-1. Install dependencies with the bundled Bun lockfile (`bun install`) or use
-   `npm install --legacy-peer-deps` for the current Vite/esbuild peer versions.
-2. Run the app:
-   `npm run dev`
+The repository's `serve.py` (HTTPS on port 8443) also works.
 
-The scene is rendered locally with WebGL 2. The sky, meadow, clothing and portraits
-are generated in the browser; the scene does not need an API key.
+## Layout
+
+- `index.html` — page markup, import map and script/style tags
+- `js/app.js` — UI controls and readouts
+- `js/scene/`, `js/engine/` — scene, terrain, figures, shaders, wind and audio
+- `css/style.css` — slider and base styles
+- `vendor/three/` — Three.js 0.187.0 (module build and the addons used by the scene)
+- `assets/aistudio/` — reference painting
+
+Tailwind utility classes and Google Fonts are loaded from a CDN, so the page needs an
+internet connection for styling and fonts.
+
+## Controls
 
 Press **H** or select **Show Controls** to open the dock. Choose **Monet** for the
 low-angle composition, **Meadow** for the flowers, **Parasol** for the portrait or
-**Vista** for the rolling countryside. Drag to orbit freely, or choose **360° Tour**
-to glide around the hill and see the distant villages. **Stop Tour** keeps the
-current angle. Select **Monet** to return to the original framing.
+**Vista** for the rolling countryside. Drag to orbit freely, or choose **360° Tour** to
+glide around the hill and see the distant villages. **Stop Tour** keeps the current
+angle. Select **Monet** to return to the original framing.
 
 Use **Wind Brush** to paint a gust, or press **Space** for a gust across the hillside.
-The skirt, flowers and grass move with the wind. The sun casts live shadows from
-the figures and parasol; distant trees and buildings have baked shadows.
-In **Play Game**, steer
-the parasol with the pointer, WASD or the arrow keys.
+The skirt, flowers and grass move with the wind. The sun casts live shadows from the
+figures and parasol; distant trees and buildings have baked shadows.
+
+In **Play Game**, steer the parasol with the pointer, WASD or the arrow keys.
