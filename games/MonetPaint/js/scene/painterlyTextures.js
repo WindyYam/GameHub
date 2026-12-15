@@ -206,6 +206,93 @@ function createPainterlyTextures(maxAnisotropy) {
   }
   const skyOilPainting = cfgColor(skyCanvas, 1, 1);
   skyOilPainting.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 100% Mathematically Seamless 512x512 RGB Impressionist Cloud Brushwork Atlas (CanvasTexture)
+  // R: Bold chunky Monet cumulus oil-paint dabs
+  // G: Fine directional bristle ridges & impasto relief
+  // B: Cross-angled palette-knife cloud puffs & feathered wisp dabs
+  const cbSize = 512;
+  const makeSeamlessChannel = (seed, baseVal, drawFn) => {
+    const c = document.createElement("canvas");
+    c.width = cbSize;
+    c.height = cbSize;
+    const ctx = c.getContext("2d");
+    const v = Math.round(baseVal * 255);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(0, 0, cbSize, cbSize);
+    const r = seededRandom(seed);
+    const wrapStroke = (x, y, len, w, ang, lum, alpha, curve = 0) => {
+      const g = Math.round(THREE.MathUtils.clamp(lum, 0, 1) * 255);
+      const col = `rgb(${g},${g},${g})`;
+      const wx = THREE.MathUtils.euclideanModulo(x, cbSize);
+      const wy = THREE.MathUtils.euclideanModulo(y, cbSize);
+      // Fixed per-stroke sub-seed ensures wrapped copies are 100% pixel-identical across all 4 borders!
+      const subSeed = Math.floor(r() * 1e7) + 17;
+      const reach = len * 0.65 + w + Math.abs(curve) + 18;
+      for (let ox = -1; ox <= 1; ox++) {
+        const px = wx + ox * cbSize;
+        if (px + reach < 0 || px - reach > cbSize) continue;
+        for (let oy = -1; oy <= 1; oy++) {
+          const py = wy + oy * cbSize;
+          if (py + reach < 0 || py - reach > cbSize) continue;
+          paintOilStroke(ctx, px, py, len, w, ang, col, alpha, seededRandom(subSeed), curve);
+        }
+      }
+    };
+    drawFn(ctx, r, wrapStroke);
+    return ctx.getImageData(0, 0, cbSize, cbSize).data;
+  };
+
+  const TWO_PI = Math.PI * 2;
+  const cbR = makeSeamlessChannel(41801, 0.44, (_ctx, r, wrapStroke) => {
+    for (let i = 0; i < 960; i++) {
+      const x = r() * cbSize;
+      const y = r() * cbSize;
+      const len = 26 + r() * 58;
+      const w = len * (0.34 + r() * 0.34);
+      const ang = -0.14 + Math.sin((x / cbSize) * TWO_PI + (y / cbSize) * TWO_PI) * 0.26 + (r() - 0.5) * 0.48;
+      const lum = r() < 0.56 ? 0.66 + r() * 0.34 : 0.06 + r() * 0.32;
+      wrapStroke(x, y, len, w, ang, lum, 0.34 + r() * 0.38, (r() - 0.5) * len * 0.32);
+    }
+  });
+  const cbG = makeSeamlessChannel(41809, 0.50, (_ctx, r, wrapStroke) => {
+    for (let i = 0; i < 1650; i++) {
+      const x = r() * cbSize;
+      const y = r() * cbSize;
+      const len = 18 + r() * 44;
+      const w = 3.0 + r() * 7.5;
+      const ang = -0.12 + Math.cos((y / cbSize) * TWO_PI * 2) * 0.16 + (r() - 0.5) * 0.44;
+      const lum = r() < 0.52 ? 0.74 + r() * 0.26 : 0.04 + r() * 0.26;
+      wrapStroke(x, y, len, w, ang, lum, 0.36 + r() * 0.40, (r() - 0.5) * len * 0.24);
+    }
+  });
+  const cbB = makeSeamlessChannel(41817, 0.46, (_ctx, r, wrapStroke) => {
+    for (let i = 0; i < 780; i++) {
+      const x = r() * cbSize;
+      const y = r() * cbSize;
+      const len = 30 + r() * 64;
+      const w = len * (0.28 + r() * 0.30);
+      const ang = 0.32 + Math.sin((x / cbSize) * TWO_PI) * 0.22 + (r() - 0.5) * 0.52;
+      const lum = r() < 0.55 ? 0.68 + r() * 0.32 : 0.08 + r() * 0.30;
+      wrapStroke(x, y, len, w, ang, lum, 0.30 + r() * 0.36, (r() - 0.5) * len * 0.28);
+    }
+  });
+
+  const cloudBrushCanvas = document.createElement("canvas");
+  cloudBrushCanvas.width = cbSize;
+  cloudBrushCanvas.height = cbSize;
+  const cbCtx = cloudBrushCanvas.getContext("2d");
+  const cbImg = cbCtx.createImageData(cbSize, cbSize);
+  const dst = cbImg.data;
+  for (let i = 0; i < cbSize * cbSize; i++) {
+    const p = i * 4;
+    dst[p] = cbR[p];
+    dst[p + 1] = cbG[p];
+    dst[p + 2] = cbB[p];
+    dst[p + 3] = 255;
+  }
+  cbCtx.putImageData(cbImg, 0, 0);
+  const cloudBrushMap = cfgLinear(cloudBrushCanvas, 1, 1, false);
   const bumpCanvas = document.createElement("canvas");
   bumpCanvas.width = 512;
   bumpCanvas.height = 512;
@@ -767,8 +854,1099 @@ function createPainterlyTextures(maxAnisotropy) {
     paintOilStroke(vCtx, x, y, 42 + rVeil() * 56, 7 + rVeil() * 10, (rVeil() - 0.5) * 0.2, "#ffffff", 0.42, rVeil);
   }
   const veilBrushAlpha = cfgLinear(veilCanvas, 1, 1, true);
+
+  // Sculpted Impressionist tree bark (512x1024 deep furrows, warm sunlit umber ridges, violet crevices, moss flecks)
+  const barkCanvas = document.createElement("canvas");
+  barkCanvas.width = 512;
+  barkCanvas.height = 1024;
+  const bkCtx = barkCanvas.getContext("2d");
+  bkCtx.fillStyle = "#48392f";
+  bkCtx.fillRect(0, 0, 512, 1024);
+
+  const barkBumpCanvas = document.createElement("canvas");
+  barkBumpCanvas.width = 512;
+  barkBumpCanvas.height = 1024;
+  const bkbCtx = barkBumpCanvas.getContext("2d");
+  bkbCtx.fillStyle = "#808080";
+  bkbCtx.fillRect(0, 0, 512, 1024);
+
+  const rBark = seededRandom(5107);
+  // Deep vertical furrowed plates (seamless X wrap)
+  for (let f = 0; f < 46; f++) {
+    const fx = (f / 46) * 512 + (rBark() - 0.5) * 9;
+    const isCrevice = f % 2 === 0;
+    const pts = [];
+    for (let s = 0; s <= 12; s++) {
+      pts.push({
+        x: fx + Math.sin(s * 0.8 + f * 1.7) * 7 + (rBark() - 0.5) * 5,
+        y: (s / 12) * 1024,
+      });
+    }
+    const drawFurrow = (ctx, strokeCol, lw, ox = 0) => {
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = lw;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x + ox, pts[0].y);
+      for (let s = 1; s < pts.length; s++) {
+        ctx.lineTo(pts[s].x + ox, pts[s].y);
+      }
+      ctx.stroke();
+    };
+    const wCrev = isCrevice ? 4 + rBark() * 6 : 7 + rBark() * 10;
+    const colA = isCrevice ? "rgba(28, 22, 22, 0.72)" : "rgba(116, 97, 74, 0.45)";
+    const colB = isCrevice ? "rgba(24, 24, 24, 0.85)" : "rgba(218, 218, 218, 0.65)";
+    for (const ox of [-512, 0, 512]) {
+      drawFurrow(bkCtx, colA, wCrev, ox);
+      drawFurrow(bkbCtx, colB, wCrev * 1.05, ox);
+    }
+  }
+  const barkCols = [
+    "#28201d", "#372c27", "#4c3e35", "#655241",
+    "#7c674f", "#927c5c", "#47513c", "#594c56", "#6f774d"
+  ];
+  for (let i = 0; i < 1650; i++) {
+    const bx = rBark() * 512;
+    const by = rBark() * 1024;
+    const bLen = 28 + rBark() * 72;
+    const bW = 5 + rBark() * 13;
+    const ang = Math.PI * 0.5 + (rBark() - 0.5) * 0.2;
+    const ci = Math.floor(rBark() * barkCols.length);
+    const col = barkCols[ci];
+    const alpha = 0.42 + rBark() * 0.42;
+    const bumpCol = ci < 2 ? "#2e2e2e" : ci < 4 ? "#6e6e6e" : "#c8c8c8";
+    paintOilStroke(bkCtx, bx, by, bLen, bW, ang, col, alpha, rBark, (rBark() - 0.5) * 6);
+    paintOilStroke(bkbCtx, bx, by, bLen, bW * 0.9, ang, bumpCol, 0.28, rBark, (rBark() - 0.5) * 6);
+    if (bx < 36 || bx > 476) {
+      const ox = bx < 36 ? 512 : -512;
+      paintOilStroke(bkCtx, bx + ox, by, bLen, bW, ang, col, alpha, rBark, (rBark() - 0.5) * 6);
+      paintOilStroke(bkbCtx, bx + ox, by, bLen, bW * 0.9, ang, bumpCol, 0.28, rBark, (rBark() - 0.5) * 6);
+    }
+  }
+  // Subtle horizontal bark lenticels & sunlit lichen flecks
+  for (let i = 0; i < 140; i++) {
+    const lx = rBark() * 512;
+    const ly = rBark() * 1024;
+    const isMoss = rBark() < 0.42;
+    paintOilStroke(
+      bkCtx,
+      lx,
+      ly,
+      isMoss ? 14 + rBark() * 20 : 12 + rBark() * 24,
+      isMoss ? 7 + rBark() * 10 : 2.5 + rBark() * 3.5,
+      isMoss ? (rBark() - 0.5) * 1.4 : (rBark() - 0.5) * 0.25,
+      isMoss ? (rBark() < 0.5 ? "#576841" : "#788557") : "#241c19",
+      isMoss ? 0.52 : 0.48,
+      rBark
+    );
+  }
+  const barkAlbedo = cfgColor(barkCanvas, 1, 2);
+  const barkBump = cfgLinear(barkBumpCanvas, 1, 2);
+
+  // Lush Impressionist 3D tree foliage canopy oil dabs
+  const canopyCanvas = document.createElement("canvas");
+  canopyCanvas.width = 512;
+  canopyCanvas.height = 512;
+  const cnCtx = canopyCanvas.getContext("2d");
+  cnCtx.fillStyle = "#487447";
+  cnCtx.fillRect(0, 0, 512, 512);
+  const rCan = seededRandom(8219);
+  const canCols = [
+    "#1e473f",
+    "#2c5e46",
+    "#3f7748",
+    "#5b8f48",
+    "#82a84b",
+    "#adc056",
+    "#d4cf64",
+    "#356159",
+    "#6d9a54"
+  ];
+  for (let i = 0; i < 1800; i++) {
+    paintOilStroke(
+      cnCtx,
+      rCan() * 512,
+      rCan() * 512,
+      16 + rCan() * 34,
+      8 + rCan() * 16,
+      (rCan() - 0.5) * Math.PI,
+      canCols[Math.floor(rCan() * canCols.length)],
+      0.52 + rCan() * 0.42,
+      rCan
+    );
+  }
+  const canopyAlbedo = cfgColor(canopyCanvas, 2, 2);
+
+  // Warm Normandy & Giverny village plaster impasto (thick Monet oil brushwork + relief bump)
+  const plasterCanvas = document.createElement("canvas");
+  plasterCanvas.width = 512;
+  plasterCanvas.height = 512;
+  const plCtx = plasterCanvas.getContext("2d");
+  const plBumpCanvas = document.createElement("canvas");
+  plBumpCanvas.width = 512;
+  plBumpCanvas.height = 512;
+  const plBCtx = plBumpCanvas.getContext("2d");
+  plCtx.fillStyle = "#ece2cc";
+  plCtx.fillRect(0, 0, 512, 512);
+  plBCtx.fillStyle = "#808080";
+  plBCtx.fillRect(0, 0, 512, 512);
+  const rPlast = seededRandom(6421);
+  // Subtle stucco mottling washes (warm sunlit ochre & cool lavender-blue shadows)
+  for (let i = 0; i < 45; i++) {
+    const gx = rPlast() * 512;
+    const gy = rPlast() * 512;
+    const gr = 45 + rPlast() * 95;
+    const grad = plCtx.createRadialGradient(gx, gy, 4, gx, gy, gr);
+    grad.addColorStop(0, i % 3 === 0 ? "rgba(182, 186, 204, 0.22)" : "rgba(244, 218, 178, 0.24)");
+    grad.addColorStop(1, "rgba(240, 226, 200, 0)");
+    plCtx.fillStyle = grad;
+    plCtx.fillRect(0, 0, 512, 512);
+  }
+  const plastCols = [
+    "#f8f0dc", "#efe0c2", "#e4cba4", "#d6c5ae", "#f3e5cb",
+    "#c9c2ba", "#e7d2b4", "#dfd4cb", "#f6ebd4", "#d1c1ad"
+  ];
+  for (let i = 0; i < 2100; i++) {
+    const px = rPlast() * 512;
+    const py = rPlast() * 512;
+    const len = 18 + rPlast() * 48;
+    const wid = 8 + rPlast() * 18;
+    const ang = (rPlast() - 0.5) * 0.95 + (i % 4 === 0 ? Math.PI * 0.5 : 0);
+    const col = plastCols[Math.floor(rPlast() * plastCols.length)];
+    paintOilStroke(plCtx, px, py, len, wid, ang, col, 0.36 + rPlast() * 0.36, rPlast, (rPlast() - 0.5) * 8);
+    if (i % 2 === 0) {
+      const bv = Math.floor(86 + rPlast() * 98);
+      paintOilStroke(plBCtx, px, py, len, wid, ang, `rgb(${bv},${bv},${bv})`, 0.42, rPlast);
+    }
+  }
+  const plasterAlbedo = cfgColor(plasterCanvas, 2, 2);
+  const plasterBump = cfgLinear(plBumpCanvas, 2, 2);
+
+  // Expressive Monet Impressionist French terracotta & slate roof tiles (with scalloped impasto courses)
+  const roofCanvas = document.createElement("canvas");
+  roofCanvas.width = 512;
+  roofCanvas.height = 512;
+  const rfCtx = roofCanvas.getContext("2d");
+  const rfBumpCanvas = document.createElement("canvas");
+  rfBumpCanvas.width = 512;
+  rfBumpCanvas.height = 512;
+  const rfBCtx = rfBumpCanvas.getContext("2d");
+  rfCtx.fillStyle = "#b8b0a6";
+  rfCtx.fillRect(0, 0, 512, 512);
+  rfBCtx.fillStyle = "#6c6c6c";
+  rfBCtx.fillRect(0, 0, 512, 512);
+  const rRoof = seededRandom(7193);
+  // Neutral luminous oil tile base (tinted cleanly by each roof material color!)
+  const tileLightCols = ["#f2ebe0", "#e4d8ca", "#d6c8ba", "#c8bcc2", "#ede4d4", "#b8b0b8", "#dcd4c4"];
+  const tileShadowCols = ["#7d757e", "#8d8280", "#6e6c7a", "#9c8f86"];
+  const rows = 16;
+  const cols = 12;
+  const tileH = 512 / rows;
+  const tileW = 512 / cols;
+  for (let r = 0; r < rows; r++) {
+    const ry = r * tileH;
+    const offset = (r % 2) * tileW * 0.5;
+    // Course shadow lip
+    rfCtx.fillStyle = "rgba(44, 38, 56, 0.34)";
+    rfCtx.fillRect(0, ry + tileH - 5, 512, 6);
+    rfBCtx.fillStyle = "#363636";
+    rfBCtx.fillRect(0, ry + tileH - 5, 512, 5);
+    for (let c = -1; c <= cols; c++) {
+      const tx = c * tileW + offset;
+      const col = rRoof() > 0.22
+        ? tileLightCols[Math.floor(rRoof() * tileLightCols.length)]
+        : tileShadowCols[Math.floor(rRoof() * tileShadowCols.length)];
+      paintOilStroke(
+        rfCtx,
+        tx + tileW * 0.5,
+        ry + tileH * 0.45,
+        tileH * 1.12,
+        tileW * 0.78,
+        Math.PI * 0.5 + (rRoof() - 0.5) * 0.16,
+        col,
+        0.78 + rRoof() * 0.2,
+        rRoof,
+        (rRoof() - 0.5) * 4
+      );
+      const bv = Math.floor(135 + rRoof() * 90);
+      paintOilStroke(
+        rfBCtx,
+        tx + tileW * 0.5,
+        ry + tileH * 0.42,
+        tileH * 0.95,
+        tileW * 0.72,
+        Math.PI * 0.5,
+        `rgb(${bv},${bv},${bv})`,
+        0.65,
+        rRoof
+      );
+      // Subtle vertical seam between overlapping tiles
+      rfCtx.fillStyle = "rgba(48, 42, 62, 0.26)";
+      rfCtx.fillRect(tx, ry, 2.5, tileH);
+    }
+  }
+  // Painterly moss flecks & broken-color impasto over roof courses
+  for (let i = 0; i < 650; i++) {
+    const px = rRoof() * 512;
+    const py = rRoof() * 512;
+    const col = rRoof() < 0.14
+      ? "#8ea26c"
+      : tileLightCols[Math.floor(rRoof() * tileLightCols.length)];
+    paintOilStroke(rfCtx, px, py, 16 + rRoof() * 26, 5 + rRoof() * 9, (rRoof() - 0.5) * 0.35, col, 0.34, rRoof);
+  }
+  const roofTileAlbedo = cfgColor(roofCanvas, 3, 2);
+  const roofTileBump = cfgLinear(rfBumpCanvas, 3, 2);
+
+  // Normandy cut-limestone ashlar masonry (foundations, quoins, churches, chimneys & stone bridges)
+  const stoneCanvas = document.createElement("canvas");
+  stoneCanvas.width = 512;
+  stoneCanvas.height = 512;
+  const stCtx = stoneCanvas.getContext("2d");
+  const stBumpCanvas = document.createElement("canvas");
+  stBumpCanvas.width = 512;
+  stBumpCanvas.height = 512;
+  const stBCtx = stBumpCanvas.getContext("2d");
+  stCtx.fillStyle = "#8a867c";
+  stCtx.fillRect(0, 0, 512, 512);
+  stBCtx.fillStyle = "#3a3a3a";
+  stBCtx.fillRect(0, 0, 512, 512);
+  const rStone = seededRandom(8317);
+  const stoneCols = [
+    "#e5dcc6", "#d7ccb4", "#cbc4b2", "#ded4be", "#c2bcc0",
+    "#ebe2ce", "#b9b6a8", "#d2c7ad", "#c9c4be"
+  ];
+  const sRows = 10;
+  const sRowH = 512 / sRows;
+  for (let r = 0; r < sRows; r++) {
+    const y0 = r * sRowH;
+    let x = -(r % 2) * 38;
+    while (x < 512) {
+      const bw = 62 + rStone() * 56;
+      const col = stoneCols[Math.floor(rStone() * stoneCols.length)];
+      stCtx.fillStyle = col;
+      stCtx.fillRect(x + 3, y0 + 3, bw - 6, sRowH - 6);
+      // Warm top highlight & cool lavender-blue bottom shadow per block
+      stCtx.fillStyle = "rgba(255, 248, 232, 0.38)";
+      stCtx.fillRect(x + 3, y0 + 3, bw - 6, 5);
+      stCtx.fillStyle = "rgba(76, 86, 114, 0.28)";
+      stCtx.fillRect(x + 3, y0 + sRowH - 8, bw - 6, 5);
+      const bv = Math.floor(145 + rStone() * 75);
+      stBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      stBCtx.fillRect(x + 4, y0 + 4, bw - 8, sRowH - 8);
+      // Thick Monet oil strokes inside each stone block
+      for (let d = 0; d < 7; d++) {
+        const dx = x + 8 + rStone() * Math.max(8, bw - 16);
+        const dy = y0 + 8 + rStone() * (sRowH - 16);
+        const dCol = stoneCols[Math.floor(rStone() * stoneCols.length)];
+        paintOilStroke(stCtx, dx, dy, 18 + rStone() * 28, 7 + rStone() * 11, (rStone() - 0.5) * 0.45, dCol, 0.52, rStone);
+        const b2 = Math.floor(110 + rStone() * 110);
+        paintOilStroke(stBCtx, dx, dy, 16 + rStone() * 24, 6 + rStone() * 9, (rStone() - 0.5) * 0.4, `rgb(${b2},${b2},${b2})`, 0.45, rStone);
+      }
+      x += bw;
+    }
+  }
+  // Soft painterly moss & ochre lichen touches on weathered Normandy stone
+  for (let i = 0; i < 180; i++) {
+    const mx = rStone() * 512;
+    const my = rStone() * 512;
+    const mCol = rStone() < 0.55 ? "#7a9268" : "#c7b17e";
+    paintOilStroke(stCtx, mx, my, 14 + rStone() * 26, 6 + rStone() * 10, (rStone() - 0.5) * 1.1, mCol, 0.24 + rStone() * 0.2, rStone);
+  }
+  const stoneMasonryAlbedo = cfgColor(stoneCanvas, 2, 2);
+  const stoneMasonryBump = cfgLinear(stBumpCanvas, 2, 2);
+
+  // Giverny Japanese Bridge painted verdigris/jade timber (thick Monet broken-color oil strokes!)
+  const givCanvas = document.createElement("canvas");
+  givCanvas.width = 512;
+  givCanvas.height = 512;
+  const gvCtx = givCanvas.getContext("2d");
+  const gvBumpCanvas = document.createElement("canvas");
+  gvBumpCanvas.width = 512;
+  gvBumpCanvas.height = 512;
+  const gvBCtx = gvBumpCanvas.getContext("2d");
+  const gvGrad = gvCtx.createLinearGradient(0, 0, 0, 512);
+  gvGrad.addColorStop(0, "#75a886");
+  gvGrad.addColorStop(0.5, "#4c876c");
+  gvGrad.addColorStop(1, "#35666e");
+  gvCtx.fillStyle = gvGrad;
+  gvCtx.fillRect(0, 0, 512, 512);
+  gvBCtx.fillStyle = "#808080";
+  gvBCtx.fillRect(0, 0, 512, 512);
+  const rGiv = seededRandom(18991);
+  // Authentic Monet Giverny bridge palette: sunlit sage-pistachio, verdigris jade, cerulean blue reflection shadows
+  const givCols = [
+    "#32666d", "#3f7a6d", "#518e6f", "#6da47c", "#8dbb8c",
+    "#b7d2a4", "#45768a", "#5f9389", "#2e5a5c", "#a3c694"
+  ];
+  for (let i = 0; i < 1650; i++) {
+    const px = rGiv() * 512;
+    const py = rGiv() * 512;
+    const len = 28 + rGiv() * 68;
+    const wid = 6 + rGiv() * 14;
+    const ang = (rGiv() - 0.5) * 0.22;
+    const col = givCols[Math.floor(rGiv() * givCols.length)];
+    paintOilStroke(gvCtx, px, py, len, wid, ang, col, 0.44 + rGiv() * 0.4, rGiv, (rGiv() - 0.5) * 5);
+    if (i % 2 === 0) {
+      const bv = Math.floor(88 + rGiv() * 108);
+      paintOilStroke(gvBCtx, px, py, len, wid, ang, `rgb(${bv},${bv},${bv})`, 0.48, rGiv);
+    }
+  }
+  const givernyWoodAlbedo = cfgColor(givCanvas, 2, 1);
+  const givernyWoodBump = cfgLinear(gvBumpCanvas, 2, 1);
+
+  // Weathered Monet painted timber deck planks for bridges
+  const plankCanvas = document.createElement("canvas");
+  plankCanvas.width = 512;
+  plankCanvas.height = 512;
+  const pkCtx = plankCanvas.getContext("2d");
+  pkCtx.fillStyle = "#8a7d6d";
+  pkCtx.fillRect(0, 0, 512, 512);
+  const rPlk = seededRandom(18995);
+  const plankCols = ["#9b8d7a", "#837869", "#a99982", "#706a64", "#6e7d6c", "#b8aa90", "#7c7582"];
+  for (let p = 0; p < 8; p++) {
+    const py = p * 64;
+    pkCtx.fillStyle = plankCols[p % plankCols.length];
+    pkCtx.fillRect(0, py + 2, 512, 60);
+    pkCtx.fillStyle = "rgba(32, 34, 42, 0.52)";
+    pkCtx.fillRect(0, py, 512, 3);
+    for (let s = 0; s < 55; s++) {
+      paintOilStroke(
+        pkCtx,
+        rPlk() * 512,
+        py + 8 + rPlk() * 48,
+        36 + rPlk() * 78,
+        5 + rPlk() * 10,
+        (rPlk() - 0.5) * 0.12,
+        plankCols[Math.floor(rPlk() * plankCols.length)],
+        0.52,
+        rPlk
+      );
+    }
+  }
+  const bridgePlankAlbedo = cfgColor(plankCanvas, 2, 1);
+
+  // French louvered wooden shutters (volets persiennes) painted in thick oil strokes
+  const shutCanvas = document.createElement("canvas");
+  shutCanvas.width = 256;
+  shutCanvas.height = 512;
+  const shCtx = shutCanvas.getContext("2d");
+  shCtx.fillStyle = "#c8d0cc";
+  shCtx.fillRect(0, 0, 256, 512);
+  const rShut = seededRandom(6113);
+  // Outer wooden stile/rail frame
+  shCtx.strokeStyle = "rgba(40, 48, 56, 0.35)";
+  shCtx.lineWidth = 18;
+  shCtx.strokeRect(10, 10, 236, 492);
+  shCtx.fillStyle = "rgba(56, 64, 70, 0.25)";
+  shCtx.fillRect(18, 242, 220, 24);
+  // Louvered horizontal slats
+  for (let y = 32; y < 482; y += 16) {
+    if (y > 236 && y < 270) continue;
+    shCtx.fillStyle = "rgba(255, 252, 244, 0.36)";
+    shCtx.fillRect(26, y, 204, 6);
+    shCtx.fillStyle = "rgba(30, 42, 54, 0.38)";
+    shCtx.fillRect(26, y + 6, 204, 6);
+  }
+  const shutDabs = ["#e2eae4", "#bac8c2", "#9fb2ac", "#d5dfd8", "#889ca0"];
+  for (let i = 0; i < 480; i++) {
+    paintOilStroke(
+      shCtx,
+      rShut() * 256,
+      rShut() * 512,
+      14 + rShut() * 28,
+      5 + rShut() * 9,
+      (rShut() - 0.5) * 0.3,
+      shutDabs[Math.floor(rShut() * shutDabs.length)],
+      0.34,
+      rShut
+    );
+  }
+  const shutterAlbedo = cfgColor(shutCanvas, 1, 1, true);
+
+  // Tall French casement window (petits-bois cream mullions + painterly sky-reflected indigo glass + pane emissive)
+  const winCanvas = document.createElement("canvas");
+  winCanvas.width = 256;
+  winCanvas.height = 512;
+  const wnCtx = winCanvas.getContext("2d");
+  const winEmCanvas = document.createElement("canvas");
+  winEmCanvas.width = 256;
+  winEmCanvas.height = 512;
+  const wneCtx = winEmCanvas.getContext("2d");
+  const wnGrad = wnCtx.createLinearGradient(0, 0, 256, 512);
+  wnGrad.addColorStop(0, "#46607d");
+  wnGrad.addColorStop(0.45, "#2b3d54");
+  wnGrad.addColorStop(1, "#1f2a3c");
+  wnCtx.fillStyle = wnGrad;
+  wnCtx.fillRect(0, 0, 256, 512);
+  wneCtx.fillStyle = "#e8a84a";
+  wneCtx.fillRect(0, 0, 256, 512);
+  const rWin = seededRandom(7411);
+  const glassDabs = ["#5c7da1", "#7ea2be", "#2c3d58", "#3a4f6c", "#98b8cc", "#4b5a78", "#233044"];
+  for (let i = 0; i < 360; i++) {
+    paintOilStroke(
+      wnCtx,
+      rWin() * 256,
+      rWin() * 512,
+      18 + rWin() * 44,
+      6 + rWin() * 12,
+      -0.65 + (rWin() - 0.5) * 0.45,
+      glassDabs[Math.floor(rWin() * glassDabs.length)],
+      0.42,
+      rWin
+    );
+    const emTone = rWin() > 0.4 ? "#ffd37a" : "#e3953c";
+    paintOilStroke(wneCtx, rWin() * 256, rWin() * 512, 22 + rWin() * 38, 10 + rWin() * 14, (rWin() - 0.5) * 0.6, emTone, 0.35, rWin);
+  }
+  // Cream painted wooden casement frame & muntin bars (dark on emissive so mullions silhouette against candlelight!)
+  const drawMullions = (ctx, col) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(0, 0, 256, 18);
+    ctx.fillRect(0, 494, 256, 18);
+    ctx.fillRect(0, 0, 18, 512);
+    ctx.fillRect(238, 0, 18, 512);
+    ctx.fillRect(120, 0, 16, 512); // central casement astragal
+    for (const my of [128, 256, 384]) {
+      ctx.fillRect(0, my - 5, 256, 10);
+    }
+  };
+  drawMullions(wnCtx, "#efe5cf");
+  drawMullions(wneCtx, "#000000");
+  const frenchWindowAlbedo = cfgColor(winCanvas, 1, 1, true);
+  const frenchWindowEmissive = cfgColor(winEmCanvas, 1, 1, true);
+
+  // Normandy half-timbering (colombage) weathered painted oak beam texture
+  const beamCanvas = document.createElement("canvas");
+  beamCanvas.width = 256;
+  beamCanvas.height = 512;
+  const bmCtx = beamCanvas.getContext("2d");
+  bmCtx.fillStyle = "#5c483a";
+  bmCtx.fillRect(0, 0, 256, 512);
+  const rBm = seededRandom(5527);
+  const bmCols = ["#46362c", "#6c5543", "#7d644d", "#514239", "#8d745a", "#4a434a"];
+  for (let i = 0; i < 620; i++) {
+    paintOilStroke(
+      bmCtx,
+      rBm() * 256,
+      rBm() * 512,
+      28 + rBm() * 58,
+      5 + rBm() * 11,
+      Math.PI * 0.5 + (rBm() - 0.5) * 0.16,
+      bmCols[Math.floor(rBm() * bmCols.length)],
+      0.56,
+      rBm
+    );
+  }
+  const timberBeamAlbedo = cfgColor(beamCanvas, 1, 2);
+
+  // Monet Nymphéas floating Lily Pad (thick impasto swirls of emerald, viridian, chartreuse rim & rose/lavender sky reflection)
+  const padCanvas = document.createElement("canvas");
+  padCanvas.width = 256;
+  padCanvas.height = 256;
+  const pdCtx = padCanvas.getContext("2d");
+  pdCtx.clearRect(0, 0, 256, 256);
+  const rPad = seededRandom(19061);
+  pdCtx.save();
+  pdCtx.beginPath();
+  pdCtx.moveTo(128, 128);
+  pdCtx.arc(128, 128, 114, 0.24, Math.PI * 2 - 0.24);
+  pdCtx.closePath();
+  pdCtx.clip();
+  const pdGrad = pdCtx.createRadialGradient(118, 116, 12, 128, 128, 118);
+  pdGrad.addColorStop(0, "#2d6a42");
+  pdGrad.addColorStop(0.52, "#45884c");
+  pdGrad.addColorStop(0.84, "#7eb154");
+  pdGrad.addColorStop(1, "#a7c962");
+  pdCtx.fillStyle = pdGrad;
+  pdCtx.fillRect(0, 0, 256, 256);
+  // Radial organic veins
+  pdCtx.strokeStyle = "rgba(182, 212, 118, 0.45)";
+  pdCtx.lineWidth = 2.5;
+  for (let v = 0; v < 14; v++) {
+    const a = 0.35 + (v / 13) * (Math.PI * 2 - 0.7);
+    pdCtx.beginPath();
+    pdCtx.moveTo(128, 128);
+    pdCtx.quadraticCurveTo(
+      128 + Math.cos(a + 0.12) * 58,
+      128 + Math.sin(a + 0.12) * 58,
+      128 + Math.cos(a) * 110,
+      128 + Math.sin(a) * 110
+    );
+    pdCtx.stroke();
+  }
+  const padCols = [
+    "#1f5438", "#327545", "#4f944e", "#76b054", "#a9ca62",
+    "#3c7c68", "#88b698", "#c8d474", "#b5a6be"
+  ];
+  for (let i = 0; i < 240; i++) {
+    const a = rPad() * Math.PI * 2;
+    const rad = Math.sqrt(rPad()) * 112;
+    const px = 128 + Math.cos(a) * rad;
+    const py = 128 + Math.sin(a) * rad;
+    const col = padCols[Math.floor(rPad() * padCols.length)];
+    paintOilStroke(pdCtx, px, py, 16 + rPad() * 32, 7 + rPad() * 14, a + Math.PI * 0.5 + (rPad() - 0.5) * 0.6, col, 0.52 + rPad() * 0.36, rPad);
+  }
+  pdCtx.restore();
+  const lilyPadAlbedo = cfgColor(padCanvas, 1, 1, true);
+
+  // Palette-knife Monet Water Lily Petal texture (cream-white tips melting into rose-blush base)
+  const petCanvas = document.createElement("canvas");
+  petCanvas.width = 256;
+  petCanvas.height = 256;
+  const ptCtx = petCanvas.getContext("2d");
+  const ptGrad = ptCtx.createLinearGradient(0, 256, 0, 0);
+  ptGrad.addColorStop(0, "#d46c88");
+  ptGrad.addColorStop(0.45, "#f2b8c6");
+  ptGrad.addColorStop(0.85, "#fff2ee");
+  ptGrad.addColorStop(1, "#ffffff");
+  ptCtx.fillStyle = ptGrad;
+  ptCtx.fillRect(0, 0, 256, 256);
+  const rPet = seededRandom(19069);
+  const petCols = ["#ffffff", "#fff3ec", "#fad3dc", "#ee9cb2", "#fff8dc", "#f7c4d0"];
+  for (let i = 0; i < 280; i++) {
+    paintOilStroke(
+      ptCtx,
+      rPet() * 256,
+      rPet() * 256,
+      26 + rPet() * 48,
+      8 + rPet() * 14,
+      Math.PI * 0.5 + (rPet() - 0.5) * 0.28,
+      petCols[Math.floor(rPet() * petCols.length)],
+      0.56,
+      rPet
+    );
+  }
+  const lilyBlossomAlbedo = cfgColor(petCanvas, 1, 1, true);
+
+  // Giverny Pond-Bank Irises & Water Sedges atlas (Monet violet-blue & golden irises among sword leaves)
+  const irisCanvas = document.createElement("canvas");
+  irisCanvas.width = 512;
+  irisCanvas.height = 512;
+  const irCtx = irisCanvas.getContext("2d");
+  irCtx.clearRect(0, 0, 512, 512);
+  const rIris = seededRandom(19077);
+  const irisLeafCols = ["#1f5243", "#2e6d4d", "#45844e", "#6a9d52", "#8cb258", "#275b56"];
+  for (let b = 0; b < 24; b++) {
+    const t = b / 23;
+    const baseX = 64 + t * 384 + (rIris() - 0.5) * 26;
+    const h = 280 + rIris() * 195;
+    const lean = (t - 0.5) * 160 + (rIris() - 0.5) * 65;
+    const w = 15 + rIris() * 12;
+    irCtx.fillStyle = irisLeafCols[Math.floor(rIris() * irisLeafCols.length)];
+    irCtx.beginPath();
+    irCtx.moveTo(baseX - w * 0.5, 512);
+    irCtx.quadraticCurveTo(baseX + lean * 0.4 - w * 0.3, 512 - h * 0.58, baseX + lean, 512 - h);
+    irCtx.quadraticCurveTo(baseX + lean * 0.45 + w * 0.3, 512 - h * 0.54, baseX + w * 0.5, 512);
+    irCtx.closePath();
+    irCtx.fill();
+  }
+  // Monet purple-violet, lavender-blue & occasional golden pond iris blossoms
+  const irisBlooms = [
+    ["#52469a", "#7f6ec4", "#b8a8e8", "#f6d658"],
+    ["#6e438f", "#9e68bf", "#d8b4ec", "#f8da64"],
+    ["#3e5b9e", "#6989cc", "#a8c2eb", "#f7dc72"],
+    ["#c98c2c", "#e8b43c", "#fae078", "#fff6c0"],
+  ];
+  for (let f = 0; f < 8; f++) {
+    const fx = 95 + (f / 7) * 322 + (rIris() - 0.5) * 30;
+    const fy = 68 + (f % 3) * 44 + rIris() * 48;
+    const pal = irisBlooms[f % irisBlooms.length];
+    for (let p = 0; p < 5; p++) {
+      const ang = -Math.PI * 0.5 + (p - 2) * 0.52;
+      paintOilStroke(irCtx, fx + Math.cos(ang) * 16, fy + Math.sin(ang) * 18, 34, 15, ang, pal[p % 3], 0.95, rIris, (p - 2) * 3);
+    }
+    paintOilStroke(irCtx, fx, fy + 2, 16, 11, 0, pal[3], 0.98, rIris);
+  }
+  const irisAtlas = cfgColor(irisCanvas, 1, 1, true);
+
+  // Riverside tall reeds & cattails atlas
+  const reedCanvas = document.createElement("canvas");
+  reedCanvas.width = 512;
+  reedCanvas.height = 512;
+  const rdCtx = reedCanvas.getContext("2d");
+  rdCtx.clearRect(0, 0, 512, 512);
+  const rReed = seededRandom(9317);
+  const reedCols = ["#24513f", "#336844", "#4d7e45", "#719449", "#98a94e", "#1e453b"];
+  for (let b = 0; b < 18; b++) {
+    const t = b / 17;
+    const baseX = 76 + t * 360 + (rReed() - 0.5) * 24;
+    const h = 340 + rReed() * 155;
+    const lean = (t - 0.5) * 140 + (rReed() - 0.5) * 65;
+    const w = 13 + rReed() * 10;
+    rdCtx.fillStyle = reedCols[Math.floor(rReed() * reedCols.length)];
+    rdCtx.beginPath();
+    rdCtx.moveTo(baseX - w * 0.5, 512);
+    rdCtx.quadraticCurveTo(baseX + lean * 0.45 - w * 0.25, 512 - h * 0.55, baseX + lean, 512 - h);
+    rdCtx.quadraticCurveTo(baseX + lean * 0.45 + w * 0.25, 512 - h * 0.55, baseX + w * 0.5, 512);
+    rdCtx.closePath();
+    rdCtx.fill();
+    // Occasional velvet-brown cattail head
+    if (b % 4 === 1) {
+      const cx = baseX + lean * 0.82;
+      const cy = 512 - h * 0.82;
+      paintOilStroke(rdCtx, cx, cy, 46, 15, -Math.PI * 0.5 + lean * 0.002, "#5c3b28", 0.96, rReed);
+      paintOilStroke(rdCtx, cx + 2, cy - 4, 38, 8, -Math.PI * 0.5 + lean * 0.002, "#7f5539", 0.82, rReed);
+    }
+  }
+  const reedAtlas = cfgColor(reedCanvas, 1, 1, true);
+
+  // Impressionist Normandy Oak / Woodland Crown (transparent feathery Monet oil brushstrokes)
+  const oakCanvas = document.createElement("canvas");
+  oakCanvas.width = 512;
+  oakCanvas.height = 512;
+  const okCtx = oakCanvas.getContext("2d");
+  okCtx.clearRect(0, 0, 512, 512);
+  const rOak = seededRandom(4729);
+  // Subtle branching trunk & limbs
+  okCtx.strokeStyle = "#5a4d42";
+  okCtx.lineCap = "round";
+  okCtx.lineWidth = 22;
+  okCtx.beginPath();
+  okCtx.moveTo(256, 512);
+  okCtx.quadraticCurveTo(252, 395, 256, 290);
+  okCtx.stroke();
+  for (const [bx, by, w] of [[180, 225, 11], [335, 215, 11], [215, 185, 8], [295, 180, 8]]) {
+    okCtx.lineWidth = w;
+    okCtx.beginPath();
+    okCtx.moveTo(256, 315);
+    okCtx.quadraticCurveTo((256 + bx) * 0.5, 275, bx, by);
+    okCtx.stroke();
+  }
+  const oakFoliage = ["#264f4e", "#356657", "#4d7d54", "#6e9550", "#95ad57", "#c6c667", "#dfda7a"];
+  const oakLobes = [
+    [256, 175, 138, 108],
+    [155, 225, 102, 82],
+    [358, 222, 104, 84],
+    [200, 125, 92, 76],
+    [315, 128, 90, 74],
+    [256, 255, 125, 72]
+  ];
+  for (let i = 0; i < 1150; i++) {
+    const lobe = oakLobes[Math.floor(rOak() * oakLobes.length)];
+    const ang = rOak() * Math.PI * 2;
+    const rad = Math.sqrt(rOak());
+    const px = lobe[0] + Math.cos(ang) * lobe[2] * rad;
+    const py = lobe[1] + Math.sin(ang) * lobe[3] * rad;
+    const nx = (px - 256) / 180;
+    const ny = (220 - py) / 180;
+    const light = 2.6 + nx * 1.45 + ny * 1.65 + (rOak() - 0.5) * 2.1;
+    const shade = oakFoliage[THREE.MathUtils.clamp(Math.round(light), 0, oakFoliage.length - 1)];
+    paintOilStroke(
+      okCtx,
+      px,
+      py,
+      18 + rOak() * 44,
+      11 + rOak() * 20,
+      -0.45 + nx * 0.65 + (rOak() - 0.5) * 0.9,
+      shade,
+      0.86 + rOak() * 0.14,
+      rOak,
+      (rOak() - 0.5) * 10
+    );
+  }
+  const oakBrushAlbedo = cfgColor(oakCanvas, 1, 1, true);
+
+  // Giverny Weeping Willow (cascading painterly Monet brushstrokes hanging over riverbanks)
+  const wilCanvas = document.createElement("canvas");
+  wilCanvas.width = 512;
+  wilCanvas.height = 512;
+  const wlCtx = wilCanvas.getContext("2d");
+  wlCtx.clearRect(0, 0, 512, 512);
+  const rWil = seededRandom(6841);
+  wlCtx.strokeStyle = "#5c5043";
+  wlCtx.lineCap = "round";
+  wlCtx.lineWidth = 24;
+  wlCtx.beginPath();
+  wlCtx.moveTo(256, 512);
+  wlCtx.quadraticCurveTo(266, 385, 258, 255);
+  wlCtx.stroke();
+  const wilCols = ["#2c5a4d", "#3e7452", "#5d8e52", "#86a955", "#b2c15d", "#d9d672"];
+  for (let i = 0; i < 980; i++) {
+    const u = rWil() * 2 - 1;
+    const archTop = 78 + u * u * 115;
+    const drapeLen = 195 + (1 - Math.abs(u) * 0.45) * 165;
+    const v = rWil();
+    const px = 256 + u * (192 + v * 22) + Math.sin(v * 7 + u * 5) * 9;
+    const py = archTop + v * drapeLen;
+    const light = 2.7 + u * 1.15 + (1 - v) * 1.6 + (rWil() - 0.5) * 1.8;
+    const shade = wilCols[THREE.MathUtils.clamp(Math.round(light), 0, wilCols.length - 1)];
+    paintOilStroke(
+      wlCtx,
+      px,
+      py,
+      26 + rWil() * 48,
+      7 + rWil() * 12,
+      Math.PI * 0.5 + u * 0.18 + (rWil() - 0.5) * 0.25,
+      shade,
+      0.82 + rWil() * 0.18,
+      rWil,
+      u * 7
+    );
+  }
+  const willowBrushAlbedo = cfgColor(wilCanvas, 1, 1, true);
+
+  // High-detail 1024x1024 2x2 Botanical Impressionist Leaf-Cluster Atlas (for 3D volumetric tree crowns)
+  // Remember Three.js CanvasTexture flipY = true:
+  //   Tile (0, 1) UV u:0..0.5, v:0.5..1.0 -> Canvas (0, 0)     : Dense Sculpted Oak Outer Cluster
+  //   Tile (1, 1) UV u:0.5..1, v:0.5..1.0 -> Canvas (512, 0)   : Airy Sunlit Twig-and-Leaf Silhouette Spray
+  //   Tile (0, 0) UV u:0..0.5, v:0..0.5   -> Canvas (0, 512)   : Deep Shaded Interior Bough Cluster
+  //   Tile (1, 0) UV u:0.5..1, v:0..0.5   -> Canvas (512, 512) : Ascending Argenteuil Poplar Plume
+  const leafCanvas = document.createElement("canvas");
+  leafCanvas.width = 1024;
+  leafCanvas.height = 1024;
+  const lfCtx = leafCanvas.getContext("2d");
+  lfCtx.clearRect(0, 0, 1024, 1024);
+  const rLeaf = seededRandom(5923);
+
+  const paintWoodyTwigFan = (ox, oy, count, reach, thickness, upwardBias = 0) => {
+    lfCtx.save();
+    lfCtx.beginPath();
+    lfCtx.rect(ox + 10, oy + 10, 492, 492);
+    lfCtx.clip();
+    lfCtx.lineCap = "round";
+    const cx = ox + 256;
+    const cy = oy + 292 + upwardBias * 65;
+    for (let tw = 0; tw < count; tw++) {
+      const ang = upwardBias > 0
+        ? -Math.PI * 0.5 + ((tw / Math.max(1, count - 1)) - 0.5) * 1.45 + (rLeaf() - 0.5) * 0.2
+        : (tw / count) * Math.PI * 2 + (rLeaf() - 0.5) * 0.42;
+      const len = reach * (0.72 + rLeaf() * 0.42);
+      const mx = cx + Math.cos(ang) * len * 0.52 + (rLeaf() - 0.5) * 26;
+      const my = cy + Math.sin(ang) * len * 0.52 + (rLeaf() - 0.5) * 22;
+      const ex = cx + Math.cos(ang) * len;
+      const ey = cy + Math.sin(ang) * len;
+      lfCtx.strokeStyle = tw % 2 === 0 ? "#382c23" : "#4b3b2e";
+      lfCtx.lineWidth = thickness * (0.75 + rLeaf() * 0.5);
+      lfCtx.beginPath();
+      lfCtx.moveTo(cx, cy);
+      lfCtx.quadraticCurveTo(mx, my, ex, ey);
+      lfCtx.stroke();
+
+      // Secondary fine forked twiglet
+      const subAng = ang + (tw % 2 ? 0.48 : -0.48);
+      const subLen = len * (0.42 + rLeaf() * 0.22);
+      lfCtx.strokeStyle = "#3c3026";
+      lfCtx.lineWidth = Math.max(1.8, thickness * 0.48);
+      lfCtx.beginPath();
+      lfCtx.moveTo(mx, my);
+      lfCtx.lineTo(mx + Math.cos(subAng) * subLen, my + Math.sin(subAng) * subLen);
+      lfCtx.stroke();
+    }
+    lfCtx.restore();
+  };
+
+  const paintLeafClusterTile = (ox, oy, cfg) => {
+    lfCtx.save();
+    lfCtx.beginPath();
+    lfCtx.rect(ox + 12, oy + 12, 488, 488);
+    lfCtx.clip();
+
+    // Organic lobed sub-clumps so silhouettes read as botanical leaf sprays rather than circles
+    const lobes = [];
+    for (let l = 0; l < cfg.lobeCount; l++) {
+      const a = (l / cfg.lobeCount) * Math.PI * 2 + (rLeaf() - 0.5) * 0.55;
+      const d = (l === 0 ? 0.08 : 0.36 + rLeaf() * 0.48) * cfg.spread;
+      lobes.push({
+        x: ox + 256 + Math.cos(a) * d * cfg.scaleX,
+        y: oy + 256 + Math.sin(a) * d * cfg.scaleY - cfg.yLift,
+        r: (56 + rLeaf() * 54) * cfg.lobeRadius,
+      });
+    }
+
+    // 1. Deep shadow back-foliage layer (gives crisp dark interior cavities!)
+    for (let i = 0; i < cfg.shadowCount; i++) {
+      const lobe = lobes[Math.floor(rLeaf() * lobes.length)];
+      const a = rLeaf() * Math.PI * 2;
+      const rad = Math.pow(rLeaf(), 0.7) * lobe.r * 0.92;
+      const lx = lobe.x + Math.cos(a) * rad;
+      const ly = lobe.y + Math.sin(a) * rad + 12;
+      const col = cfg.shadowPalette[Math.floor(rLeaf() * cfg.shadowPalette.length)];
+      paintOilStroke(
+        lfCtx,
+        lx,
+        ly,
+        cfg.leafLen * (0.85 + rLeaf() * 0.55),
+        cfg.leafW * (0.85 + rLeaf() * 0.45),
+        cfg.angleMode === "up" ? -Math.PI * 0.5 + (rLeaf() - 0.5) * 1.15 : a + (rLeaf() - 0.5) * 1.1,
+        col,
+        0.92 + rLeaf() * 0.08,
+        rLeaf,
+        (rLeaf() - 0.5) * 7
+      );
+    }
+
+    // 2. Visible branching woody twigs weaving through the cluster
+    paintWoodyTwigFan(ox, oy, cfg.twigCount, cfg.twigReach, cfg.twigThick, cfg.angleMode === "up" ? 1 : 0);
+
+    // 3. Mid-tone articulated leaf brushwork
+    for (let i = 0; i < cfg.midCount; i++) {
+      const lobe = lobes[Math.floor(rLeaf() * lobes.length)];
+      const a = rLeaf() * Math.PI * 2;
+      const rad = Math.pow(rLeaf(), 0.65) * lobe.r * 1.06;
+      const lx = lobe.x + Math.cos(a) * rad;
+      const ly = lobe.y + Math.sin(a) * rad;
+      const upLit = ((oy + 260) - ly) / 210 + (lx - (ox + 256)) / 360;
+      const idx = THREE.MathUtils.clamp(
+        Math.round(cfg.midBias + upLit * 1.9 + (rLeaf() - 0.5) * 2.2),
+        0,
+        cfg.midPalette.length - 1
+      );
+      paintOilStroke(
+        lfCtx,
+        lx,
+        ly,
+        cfg.leafLen * (0.72 + rLeaf() * 0.58),
+        cfg.leafW * (0.68 + rLeaf() * 0.48),
+        cfg.angleMode === "up" ? -Math.PI * 0.5 + (rLeaf() - 0.5) * 0.95 : a + (rLeaf() - 0.5) * 0.95,
+        cfg.midPalette[idx],
+        0.94 + rLeaf() * 0.06,
+        rLeaf,
+        (rLeaf() - 0.5) * 8
+      );
+    }
+
+    // 4. Crisp sunlit impasto tip dabs on upper/outer scalloped leaf edges!
+    for (let i = 0; i < cfg.hiCount; i++) {
+      const lobe = lobes[Math.floor(rLeaf() * lobes.length)];
+      const a = -Math.PI * 0.5 + (rLeaf() - 0.5) * 2.4;
+      const rad = (0.28 + rLeaf() * 0.82) * lobe.r;
+      const lx = lobe.x + Math.cos(a) * rad;
+      const ly = lobe.y + Math.sin(a) * rad - 8;
+      const col = cfg.hiPalette[Math.floor(rLeaf() * cfg.hiPalette.length)];
+      paintOilStroke(
+        lfCtx,
+        lx,
+        ly,
+        cfg.leafLen * (0.58 + rLeaf() * 0.44),
+        cfg.leafW * (0.56 + rLeaf() * 0.38),
+        cfg.angleMode === "up" ? -Math.PI * 0.5 + (rLeaf() - 0.5) * 0.85 : a + (rLeaf() - 0.5) * 0.9,
+        col,
+        0.94,
+        rLeaf,
+        (rLeaf() - 0.5) * 6
+      );
+    }
+    lfCtx.restore();
+  };
+
+  // Tile (0,0) top-left -> Sculpted Oak Outer Bough Cluster
+  paintLeafClusterTile(0, 0, {
+    lobeCount: 9,
+    spread: 155,
+    scaleX: 1.05,
+    scaleY: 0.95,
+    yLift: 4,
+    lobeRadius: 1.05,
+    shadowCount: 145,
+    midCount: 230,
+    hiCount: 105,
+    midBias: 2.1,
+    leafLen: 26,
+    leafW: 13,
+    twigCount: 7,
+    twigReach: 170,
+    twigThick: 5.5,
+    angleMode: "radial",
+    shadowPalette: ["#132f2a", "#1b4034", "#244e39", "#173732"],
+    midPalette: ["#27543b", "#396d40", "#518543", "#6d9d47", "#8fb34c"],
+    hiPalette: ["#aec654", "#cfd05c", "#e4dc70", "#d4be52", "#9bb94c"],
+  });
+
+  // Tile (512,0) top-right -> Airy Lacy Outer Twig-and-Leaf Silhouette Spray
+  paintLeafClusterTile(512, 0, {
+    lobeCount: 8,
+    spread: 162,
+    scaleX: 1.08,
+    scaleY: 0.96,
+    yLift: 8,
+    lobeRadius: 0.82,
+    shadowCount: 80,
+    midCount: 165,
+    hiCount: 95,
+    midBias: 2.4,
+    leafLen: 22,
+    leafW: 11,
+    twigCount: 9,
+    twigReach: 185,
+    twigThick: 4.5,
+    angleMode: "radial",
+    shadowPalette: ["#173930", "#224a38", "#2d5c3d"],
+    midPalette: ["#31633f", "#487c42", "#659646", "#88ae4c", "#a9c255"],
+    hiPalette: ["#c4cc5a", "#ded96c", "#e8df7e", "#d6be58", "#b2c654"],
+  });
+
+  // Tile (0,512) bottom-left -> Deep Shaded Interior Bough Core Cluster
+  paintLeafClusterTile(0, 512, {
+    lobeCount: 8,
+    spread: 145,
+    scaleX: 1.02,
+    scaleY: 0.94,
+    yLift: 0,
+    lobeRadius: 1.12,
+    shadowCount: 195,
+    midCount: 185,
+    hiCount: 45,
+    midBias: 1.3,
+    leafLen: 29,
+    leafW: 15,
+    twigCount: 6,
+    twigReach: 165,
+    twigThick: 6.5,
+    angleMode: "radial",
+    shadowPalette: ["#0e2524", "#15332d", "#1d4234", "#122b2b"],
+    midPalette: ["#1b4134", "#27533b", "#396940", "#4f7f44", "#6b9549"],
+    hiPalette: ["#7ea34d", "#99b452", "#b7c45a"],
+  });
+
+  // Tile (512,512) bottom-right -> Ascending Argenteuil Poplar Plume
+  paintLeafClusterTile(512, 512, {
+    lobeCount: 8,
+    spread: 148,
+    scaleX: 0.74,
+    scaleY: 1.22,
+    yLift: 6,
+    lobeRadius: 0.92,
+    shadowCount: 110,
+    midCount: 210,
+    hiCount: 100,
+    midBias: 2.2,
+    leafLen: 24,
+    leafW: 11,
+    twigCount: 7,
+    twigReach: 190,
+    twigThick: 4.2,
+    angleMode: "up",
+    shadowPalette: ["#173733", "#224a3c", "#2d5c42"],
+    midPalette: ["#2e5f41", "#457947", "#64954c", "#89b054", "#acc362"],
+    hiPalette: ["#c4d06b", "#dce07e", "#c9d799", "#e6e28b", "#a9c462"],
+  });
+
+  const leafSprayAtlas = cfgColor(leafCanvas, 1, 1, true);
+
+  // High-detail 1024x1024 Giverny garden cascading weeping-willow frond curtain (feathered irregular Monet tendrils!)
+  const frondCanvas = document.createElement("canvas");
+  frondCanvas.width = 1024;
+  frondCanvas.height = 1024;
+  const frCtx = frondCanvas.getContext("2d");
+  frCtx.clearRect(0, 0, 1024, 1024);
+  const rFr = seededRandom(8147);
+  const frondShadowCols = ["#153833", "#1e4a40", "#2a5e46", "#39724a"];
+  const frondLitCols = ["#4a864b", "#6ba24f", "#92ba55", "#bed05f", "#dee072", "#efe78b"];
+  for (let pass = 0; pass < 2; pass++) {
+    const isShadowPass = pass === 0;
+    const strandCount = isShadowPass ? 30 : 42;
+    for (let s = 0; s < strandCount; s++) {
+      const u = s / (strandCount - 1);
+      const sx = 54 + u * 916 + (rFr() - 0.5) * 32;
+      const archEdge = Math.abs(u - 0.5) * 2;
+      const topY = 12 + archEdge * archEdge * 116 + rFr() * 44;
+      // Irregular wispy bottom lengths so willow curtains taper naturally with zero flat horizontal bottom!
+      const wispVar = 0.52 + 0.48 * Math.sin(s * 2.15 + pass * 1.3 + 0.7) * Math.sin(s * 2.15 + pass * 1.3 + 0.7);
+      const len = (420 + (1 - archEdge * 0.72) * 520) * (0.64 + 0.36 * wispVar) + rFr() * 56;
+      const sway = (rFr() - 0.5) * 72;
+      frCtx.strokeStyle = isShadowPass ? "#2d4c39" : "#678548";
+      frCtx.lineWidth = isShadowPass ? 3.2 : 2.2;
+      frCtx.beginPath();
+      frCtx.moveTo(sx, topY);
+      frCtx.quadraticCurveTo(sx + sway * 0.45, topY + len * 0.52, sx + sway, Math.min(1008, topY + len));
+      frCtx.stroke();
+      const leaves = 22 + Math.floor((len / 880) * 24);
+      for (let k = 0; k < leaves; k++) {
+        const t = k / leaves;
+        const px = sx + sway * t * t + (rFr() - 0.5) * (18 * (1 - t * 0.45));
+        const py = topY + len * t;
+        if (py > 1008) break;
+        const tipFade = 1 - Math.max(0, (t - 0.74) / 0.26) * 0.52;
+        const pal = isShadowPass ? frondShadowCols : frondLitCols;
+        const lightVal = isShadowPass
+          ? 0.8 + (1 - t * 0.5) * 1.8 + (rFr() - 0.5) * 1.6
+          : 1.4 + (1 - t * 0.45) * 2.2 + (t > 0.65 ? 1.1 : 0) + (rFr() - 0.5) * 2.2;
+        const col = pal[THREE.MathUtils.clamp(Math.round(lightVal), 0, pal.length - 1)];
+        paintOilStroke(
+          frCtx,
+          px,
+          py,
+          (34 + rFr() * 42) * tipFade,
+          (7 + rFr() * 7) * tipFade,
+          Math.PI * 0.5 + (k % 2 ? 0.22 : -0.22) + (rFr() - 0.5) * 0.16,
+          col,
+          isShadowPass ? 0.88 : 0.92,
+          rFr,
+          (k % 2 ? 5 : -5)
+        );
+      }
+    }
+  }
+  const willowFrondAtlas = cfgColor(frondCanvas, 1, 1, true);
+
+  // Giverny Hanging Wisteria & Vine Curtain Atlas (painterly lavender-violet racemes for Japanese bridges!)
+  const wistCanvas = document.createElement("canvas");
+  wistCanvas.width = 512;
+  wistCanvas.height = 512;
+  const wsCtx = wistCanvas.getContext("2d");
+  wsCtx.clearRect(0, 0, 512, 512);
+  const rWs = seededRandom(19091);
+  const wsLeaves = ["#225140", "#326c48", "#4f8b4e", "#76a854", "#98be62"];
+  const wsBlooms = ["#6c5bb0", "#8b79cc", "#a896e0", "#c8b6f2", "#e4d4fa", "#b482c8", "#d6a4dc"];
+  // Top lush vine foliage crown
+  for (let i = 0; i < 110; i++) {
+    const lx = 50 + rWs() * 412;
+    const ly = 24 + rWs() * 145;
+    paintOilStroke(wsCtx, lx, ly, 26 + rWs() * 34, 10 + rWs() * 12, (rWs() - 0.5) * 1.4, wsLeaves[Math.floor(rWs() * wsLeaves.length)], 0.92, rWs);
+  }
+  // 11 tapering hanging Monet lavender-violet wisteria racemes!
+  for (let c = 0; c < 11; c++) {
+    const u = c / 10;
+    const cx = 62 + u * 388 + (rWs() - 0.5) * 20;
+    const startY = 72 + Math.abs(u - 0.5) * 70 + rWs() * 32;
+    const drop = 190 + (1 - Math.abs(u - 0.5) * 1.1) * 185 + rWs() * 48;
+    const dabs = 16 + Math.floor(rWs() * 8);
+    for (let d = 0; d < dabs; d++) {
+      const t = d / dabs;
+      const spread = (1 - t * 0.78) * 28;
+      const bx = cx + (rWs() - 0.5) * spread;
+      const by = startY + t * drop;
+      if (by > 496) break;
+      const sz = (14 + rWs() * 16) * (1 - t * 0.45);
+      const col = wsBlooms[THREE.MathUtils.clamp(Math.round(1.5 + t * 3.8 + (rWs() - 0.5) * 2.5), 0, wsBlooms.length - 1)];
+      paintOilStroke(wsCtx, bx, by, sz, sz * 0.68, Math.PI * 0.5 + (rWs() - 0.5) * 0.6, col, 0.94, rWs);
+    }
+  }
+  const wisteriaAtlas = cfgColor(wistCanvas, 1, 1, true);
+
+  // Giverny Climbing Rose Vine Atlas (organic French cottage doorway foliage & blush/crimson roses!)
+  const roseCanvas = document.createElement("canvas");
+  roseCanvas.width = 512;
+  roseCanvas.height = 512;
+  const rsCtx = roseCanvas.getContext("2d");
+  rsCtx.clearRect(0, 0, 512, 512);
+  const rRs = seededRandom(19097);
+  const rsLeaves = ["#1f4e3c", "#2d6844", "#44824a", "#669c50", "#89b458"];
+  const rsBlooms = ["#cf4452", "#e8687c", "#f498ae", "#fbd0dc", "#fff0ea", "#d95468"];
+  // Organic arching vine cluster framing an open vertical strip
+  for (let i = 0; i < 260; i++) {
+    const t = rRs();
+    const x = 140 + Math.sin(t * 7.2) * 58 + (rRs() - 0.5) * 185;
+    const y = 26 + t * 462;
+    paintOilStroke(rsCtx, x, y, 22 + rRs() * 30, 10 + rRs() * 12, (rRs() - 0.5) * 2.2, rsLeaves[Math.floor(rRs() * rsLeaves.length)], 0.92, rRs);
+  }
+  // Clustered Monet garden roses tucked naturally among the leaves
+  for (let r = 0; r < 24; r++) {
+    const t = rRs();
+    const rx = 155 + Math.sin(t * 7.2) * 52 + (rRs() - 0.5) * 155;
+    const ry = 48 + t * 416;
+    const rSz = 16 + rRs() * 14;
+    for (let p = 0; p < 5; p++) {
+      const a = (p / 5) * Math.PI * 2 + rRs() * 0.5;
+      const col = rsBlooms[Math.floor(rRs() * rsBlooms.length)];
+      paintOilStroke(rsCtx, rx + Math.cos(a) * rSz * 0.35, ry + Math.sin(a) * rSz * 0.35, rSz * 0.85, rSz * 0.6, a, col, 0.95, rRs);
+    }
+    paintOilStroke(rsCtx, rx, ry, rSz * 0.45, rSz * 0.45, rRs(), "#ffe4ec", 0.95, rRs);
+  }
+  const climbingRoseAtlas = cfgColor(roseCanvas, 1, 1, true);
+
   return {
     skyOilPainting,
+    cloudBrushMap,
     impastoBump,
     dressAlbedo,
     dressFoldBump,
@@ -778,13 +1956,40 @@ function createPainterlyTextures(maxAnisotropy) {
     jeanPortraitAlbedo,
     meadowAlbedo,
     poplarAlbedo,
+    oakBrushAlbedo,
+    willowBrushAlbedo,
+    leafSprayAtlas,
+    willowFrondAtlas,
+    wisteriaAtlas,
+    climbingRoseAtlas,
     grassBrushAtlas,
     flowerSprayAtlas,
     smockAlbedo,
     strawHatAlbedo,
     veilBrushAlpha,
+    barkAlbedo,
+    barkBump,
+    canopyAlbedo,
+    plasterAlbedo,
+    plasterBump,
+    roofTileAlbedo,
+    roofTileBump,
+    stoneMasonryAlbedo,
+    stoneMasonryBump,
+    givernyWoodAlbedo,
+    givernyWoodBump,
+    bridgePlankAlbedo,
+    shutterAlbedo,
+    frenchWindowAlbedo,
+    frenchWindowEmissive,
+    timberBeamAlbedo,
+    lilyPadAlbedo,
+    lilyBlossomAlbedo,
+    irisAtlas,
+    reedAtlas,
     dispose: () => {
       skyOilPainting.dispose();
+      cloudBrushMap.dispose();
       impastoBump.dispose();
       dressAlbedo.dispose();
       dressFoldBump.dispose();
@@ -794,14 +1999,42 @@ function createPainterlyTextures(maxAnisotropy) {
       jeanPortraitAlbedo.dispose();
       meadowAlbedo.dispose();
       poplarAlbedo.dispose();
+      oakBrushAlbedo.dispose();
+      willowBrushAlbedo.dispose();
+      leafSprayAtlas.dispose();
+      willowFrondAtlas.dispose();
+      wisteriaAtlas.dispose();
+      climbingRoseAtlas.dispose();
       grassBrushAtlas.dispose();
       flowerSprayAtlas.dispose();
       smockAlbedo.dispose();
       strawHatAlbedo.dispose();
       veilBrushAlpha.dispose();
+      barkAlbedo.dispose();
+      barkBump.dispose();
+      canopyAlbedo.dispose();
+      plasterAlbedo.dispose();
+      plasterBump.dispose();
+      roofTileAlbedo.dispose();
+      roofTileBump.dispose();
+      stoneMasonryAlbedo.dispose();
+      stoneMasonryBump.dispose();
+      givernyWoodAlbedo.dispose();
+      givernyWoodBump.dispose();
+      bridgePlankAlbedo.dispose();
+      shutterAlbedo.dispose();
+      frenchWindowAlbedo.dispose();
+      frenchWindowEmissive.dispose();
+      timberBeamAlbedo.dispose();
+      lilyPadAlbedo.dispose();
+      lilyBlossomAlbedo.dispose();
+      irisAtlas.dispose();
+      reedAtlas.dispose();
     }
   };
 }
 export {
-  createPainterlyTextures
+  createPainterlyTextures,
+  paintOilStroke,
+  seededRandom
 };

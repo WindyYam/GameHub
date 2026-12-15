@@ -1,6 +1,11 @@
 import * as THREE from "three";
 import { applyImpressionistShading } from "./painterlyShaders.js";
-import { groundHeightAt, jeanPosition } from "./hillsideTerrain.js";
+import {
+  WATER_LEVEL,
+  groundHeightAt,
+  walkableHeightAt,
+  JEAN_POSITION as jeanPosition,
+} from "../world/worldGen.js";
 function createDetailPainter(geometry) {
   return (parent, material, x, y, z, rx, ry, rz, tilt = 0) => {
     const mesh = new THREE.Mesh(geometry, material);
@@ -84,8 +89,8 @@ function createSculptedHeadGeometry(isChild = false) {
 function createVictorianSkirtGeometry(layer) {
   const apron = layer === "apron";
   const flounce = layer === "flounce";
-  const segR = 192;
-  const segH = flounce ? 24 : 72;
+  const segR = 160;
+  const segH = flounce ? 20 : 56;
   const height = 1.44;
   const positions = [];
   const uvs = [];
@@ -421,6 +426,74 @@ function createPainterlyVeilRibbon(length, width, material, phaseOffset, droopBi
     droopBias
   };
 }
+/**
+ * Sheer gauze face veil hanging from the bonnet brim over Camille's face (as in
+ * "Woman with a Parasol"). A curved sheet wrapped around the front of the head;
+ * u runs from brim (0) to hem (1) so the brush alpha fades it out toward the chin.
+ */
+let faceVeilAlphaTex = null;
+function getFaceVeilAlpha() {
+  if (faceVeilAlphaTex) return faceVeilAlphaTex;
+  // Soft gauze: dense under the brim, thinning toward the hem, feathered side edges,
+  // with faint horizontal brush streaks so it reads as painted tulle, not glass.
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(128, 128);
+  for (let py = 0; py < 128; py++) {
+    const h = py / 127;
+    for (let px = 0; px < 128; px++) {
+      const a = px / 127;
+      const edge = Math.min(1, Math.min(a, 1 - a) / 0.22);
+      const sideFeather = edge * edge * (3 - 2 * edge);
+      const hem = 1 - Math.max(0, (h - 0.62) / 0.38) ** 1.4;
+      const streak = 0.9 + 0.1 * Math.sin(py * 0.37 + Math.sin(px * 0.071 + py * 0.05) * 3.1) * Math.sin(px * 0.047 + py * 0.11 + 1.3);
+      const v = Math.max(0, Math.min(1, (0.55 + 0.45 * (1 - h)) * sideFeather * hem * streak));
+      const o = (py * 128 + px) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = Math.round(v * 255);
+      img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  faceVeilAlphaTex = new THREE.CanvasTexture(c);
+  return faceVeilAlphaTex;
+}
+function createFaceVeilGeometry() {
+  const segA = 14;
+  const segH = 8;
+  const arc = Math.PI * 0.82;
+  const top = 0.1;
+  const drop = 0.27;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let ih = 0; ih <= segH; ih++) {
+    const h = ih / segH;
+    for (let ia = 0; ia <= segA; ia++) {
+      const a = ia / segA;
+      const ang = (a - 0.5) * arc;
+      // Hugs the brim at the top, then billows clear of nose & chin and flares at the hem.
+      const rad = 0.142 + 0.02 * Math.sin(h * Math.PI * 0.85) + 0.022 * h * h;
+      const scallop = Math.sin(a * Math.PI * 5) * 0.012 * h;
+      positions.push(Math.sin(ang) * rad, top - h * drop + scallop, Math.cos(ang) * rad * 0.94 + 0.012);
+      uvs.push(a, 1 - h);
+    }
+  }
+  const stride = segA + 1;
+  for (let ih = 0; ih < segH; ih++) {
+    for (let ia = 0; ia < segA; ia++) {
+      const p = ih * stride + ia;
+      indices.push(p, p + stride, p + 1, p + 1, p + stride, p + stride + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
 function buildCamilleMonet(textures, shared) {
   const disposables = [];
   const track = (item) => {
@@ -447,10 +520,11 @@ function buildCamilleMonet(textures, shared) {
       }),
       shared,
       {
-        cacheKey: "camille_skirt_v2",
+        cacheKey: "camille_skirt_v3",
         windCloth: true,
+        isPlayerCloth: true,
         clothPinY: 1.44,
-        clothAmplitude: 0.19,
+        clothAmplitude: 0.27,
         shadowChroma: 0.72,
         rimLight: 0.19
       }
@@ -624,6 +698,15 @@ function buildCamilleMonet(textures, shared) {
       metalness: 0.28
     })
   );
+  const bodyRig = new THREE.Group();
+  bodyRig.name = "CamilleBodyRig";
+  root.add(bodyRig);
+
+  // Subtle Victorian ankle boots beneath the hem (glimpsed during brisk running & jumping)
+  const bootMat = track(new THREE.MeshStandardMaterial({ color: "#3d2d26", roughness: 0.72 }));
+  const leftBoot = detail(bodyRig, bootMat, -0.11, 0.09, 0.04, 0.055, 0.068, 0.125);
+  const rightBoot = detail(bodyRig, bootMat, 0.11, 0.09, 0.04, 0.055, 0.068, 0.125);
+
   const skirtDepth = track(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
   skirtDepth.onBeforeCompile = dressSkirtMat.onBeforeCompile;
   for (const layer of ["skirt", "apron", "flounce"]) {
@@ -632,14 +715,14 @@ function buildCamilleMonet(textures, shared) {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.customDepthMaterial = skirtDepth;
-    root.add(mesh);
+    bodyRig.add(mesh);
   }
   const upperBody = new THREE.Group();
   upperBody.position.set(0, 1.42, 0);
   const torsoTurn = -0.89;
   const backLean = -0.1;
   upperBody.rotation.set(0, torsoTurn, backLean, "XZY");
-  root.add(upperBody);
+  bodyRig.add(upperBody);
   const bodiceGeo = track(createTailoredBodiceGeometry());
   const bodiceMesh = new THREE.Mesh(bodiceGeo, bodiceMat);
   bodiceMesh.castShadow = true;
@@ -732,6 +815,34 @@ function buildCamilleMonet(textures, shared) {
       i
     );
   }
+  // Sheer gauze face veil falling from the bonnet brim across her face.
+  const faceVeilMat = track(
+    applyImpressionistShading(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color("#f4f1e6"),
+        alphaMap: getFaceVeilAlpha(),
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        roughness: 0.6,
+        metalness: 0,
+        side: THREE.DoubleSide
+      }),
+      shared,
+      {
+        cacheKey: "camille_face_veil_v1",
+        translucency: 0.28,
+        translucencyColor: new THREE.Color("#fff4d8"),
+        shadowChroma: 0.4
+      }
+    )
+  );
+  const faceVeilGeo = track(createFaceVeilGeometry());
+  const faceVeilBase = new Float32Array(faceVeilGeo.attributes.position.array);
+  const faceVeil = new THREE.Mesh(faceVeilGeo, faceVeilMat);
+  faceVeil.position.set(0, 0.012, 0);
+  faceVeil.renderOrder = 2;
+  headGroup.add(faceVeil);
   const veils = [];
   const mainVeil = createPainterlyVeilRibbon(0.81, 0.225, veilMat, 0, 0.24);
   mainVeil.mesh.position.set(0.07, 0.84, -0.02);
@@ -748,7 +859,7 @@ function buildCamilleMonet(textures, shared) {
   upperBody.add(lowerVeil.mesh);
   disposables.push(lowerVeil.geometry);
   veils.push(lowerVeil);
-  const hairStream = createPainterlyVeilRibbon(0.46, 0.16, hairWispMat, 0.9, 0.22);
+  const hairStream = createPainterlyVeilRibbon(0.26, 0.055, hairWispMat, 0.9, 0.22);
   hairStream.mesh.position.set(0.07, 0.83, -0.03);
   upperBody.add(hairStream.mesh);
   disposables.push(hairStream.geometry);
@@ -885,38 +996,193 @@ function buildCamilleMonet(textures, shared) {
   let curRoll = baseRoll;
   let curBodySwayX = 0;
   let curBodySwayZ = 0;
+  let curTorsoYaw = torsoTurn;
+  let curHeadYaw = 0.84;
+  let curHeadPitch = 0.19;
+  let curHeadRoll = 0.16;
+  let curGripYaw = gripYaw;
+  let curParasolLiftY = 0.176;
+  let curGlideBlend = 0;
+  let curHipYaw = 0;
   const _sample = { vx: 0, vy: 0, vz: 0, speed: 0, gustFactor: 0 };
   const _localWind = new THREE.Vector3();
   const _invQuat = new THREE.Quaternion();
   const _worldQuat = new THREE.Quaternion();
   const _upAxis = new THREE.Vector3();
   const parasolTipLocal = new THREE.Vector3(0, 1.15, 0);
-  const updateKinematics = (wind, dt, targetPitch, targetRoll, flutterAmp) => {
+
+  // Soft painterly ground contact shadow that follows Camille & softens during jumps
+  const shadowCanvas = document.createElement("canvas");
+  shadowCanvas.width = 128;
+  shadowCanvas.height = 128;
+  const sctx = shadowCanvas.getContext("2d");
+  const sgrad = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  sgrad.addColorStop(0, "rgba(18, 42, 54, 0.56)");
+  sgrad.addColorStop(0.55, "rgba(24, 52, 64, 0.24)");
+  sgrad.addColorStop(1, "rgba(24, 52, 64, 0.0)");
+  sctx.fillStyle = sgrad;
+  sctx.fillRect(0, 0, 128, 128);
+  const contactTex = track(new THREE.CanvasTexture(shadowCanvas));
+  const contactMat = track(
+    new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false
+    })
+  );
+  const contactGeo = track(new THREE.PlaneGeometry(2.35, 2.15));
+  contactGeo.rotateX(-Math.PI / 2);
+  const contactShadow = new THREE.Mesh(contactGeo, contactMat);
+  contactShadow.position.set(camilleX, groundHeightAt(camilleX, camilleZ) + 0.03, camilleZ);
+  contactShadow.renderOrder = 1;
+
+  const updateKinematics = (wind, dt, targetPitch, targetRoll, flutterAmp, locomotion = null, rainIntensity = 0) => {
     const clampedDt = Math.min(dt, 0.05);
     const t = wind.elapsedTime;
     wind.sampleWind(root.position.x, root.position.y + 2.1, root.position.z, _sample);
+
+    const isPaintingPose = !locomotion || locomotion.isIdleInPaintingPose;
+    const speed = locomotion ? locomotion.speed : 0;
+    const stridePhase = locomotion ? locomotion.stridePhase : 0;
+    const strideAmp = locomotion ? locomotion.strideAmp : 0;
+    const isGliding = locomotion ? locomotion.isGliding : false;
+    const airborne = locomotion ? locomotion.airborne : 0;
+    const forwardLean = locomotion ? locomotion.forwardLean : 0;
+    const bankRoll = locomotion ? locomotion.bankRoll : 0;
+    const landingSquash = locomotion ? locomotion.landingSquash : 0;
+
+    // 1. Flexible Body Rig: organic hip sway, weight shift, stride bounce, breathing, landing cushion & glide float
+    const breath = Math.sin(t * 1.65);
+    const breathLift = breath * 0.5 + 0.5;
+    const walkPosture = isPaintingPose ? 0 : 1;
+    const strideSin = Math.sin(stridePhase) * strideAmp;
+    const strideCos = Math.cos(stridePhase) * strideAmp;
+    const turnSpin = shared.uClothTurnSpin ? shared.uClothTurnSpin.value : 0;
+
+    curGlideBlend = THREE.MathUtils.damp(curGlideBlend, isGliding ? 1 : 0, 6.5, clampedDt);
+
+    const stepBob = Math.abs(Math.sin(stridePhase)) * 0.062 * strideAmp * (1 - airborne);
+    const idleShiftX = Math.sin(t * 0.72) * 0.014 * (1 - strideAmp * 0.7);
+    const walkShiftX = strideCos * 0.024 * strideAmp * (1 - airborne);
+    const glideFloat = curGlideBlend * Math.sin(t * 3.6) * 0.036;
+    const squashY = 1 - landingSquash * 0.15 + breath * 0.004;
+    const squashXZ = 1 + landingSquash * 0.075 - breath * 0.002;
+
+    bodyRig.position.set(idleShiftX + walkShiftX, stepBob + glideFloat, 0);
+    bodyRig.scale.set(squashXZ, squashY, squashXZ);
+    curHipYaw = THREE.MathUtils.damp(curHipYaw, strideSin * 0.065 * walkPosture * (1 - airborne), 9.0, clampedDt);
+    bodyRig.rotation.set(
+      forwardLean + curGlideBlend * 0.05,
+      curHipYaw,
+      bankRoll + strideCos * 0.026 * strideAmp * (1 - airborne)
+    );
+
+    // Animate Victorian ankle boots stepping beneath the skirt (and dangling gracefully while gliding!)
+    const glideKick = curGlideBlend * Math.sin(t * 3.2) * 0.06;
+    leftBoot.position.set(
+      -0.11,
+      0.08 + Math.max(0, strideSin) * 0.12 + airborne * 0.08 + glideKick * 0.5,
+      0.03 + strideSin * 0.24 - curGlideBlend * 0.06 + glideKick
+    );
+    rightBoot.position.set(
+      0.11,
+      0.08 + Math.max(0, -strideSin) * 0.12 + airborne * 0.05 - glideKick * 0.5,
+      0.03 - strideSin * 0.24 - curGlideBlend * 0.04 - glideKick
+    );
+    leftBoot.rotation.x = -strideCos * 0.38 + curGlideBlend * (0.28 + Math.sin(t * 3.2) * 0.14);
+    rightBoot.rotation.x = strideCos * 0.38 + curGlideBlend * (0.24 - Math.sin(t * 3.2) * 0.14);
+
+    // 2. Expressive Flexible Torso & Head: natural counter-rotation, breathing, breeze glance & turn anticipation!
+    const idleGlanceYaw = Math.sin(t * 0.46) * 0.085 + Math.sin(t * 0.23 + 1.2) * 0.045;
+    const idleHeadTilt = Math.sin(t * 0.58 + 0.7) * 0.045;
+    const turnLook = THREE.MathUtils.clamp(-turnSpin * 0.32, -0.34, 0.34) * walkPosture;
+
+    const desiredTorsoYaw = THREE.MathUtils.lerp(
+      torsoTurn + Math.sin(t * 0.52) * 0.038,
+      -strideSin * 0.105 + Math.sin(t * 0.6) * 0.025,
+      walkPosture
+    );
+    const desiredHeadYaw = THREE.MathUtils.lerp(
+      0.84 + idleGlanceYaw,
+      strideSin * 0.055 + turnLook + idleGlanceYaw * 0.45,
+      walkPosture
+    );
+    const desiredHeadPitch = THREE.MathUtils.lerp(
+      0.19 + Math.sin(t * 0.82) * 0.028,
+      0.06 + curGlideBlend * 0.12 - forwardLean * 0.45 + Math.sin(stridePhase * 2) * 0.018 * strideAmp,
+      walkPosture
+    );
+    const desiredHeadRoll = THREE.MathUtils.lerp(
+      0.16 + idleHeadTilt,
+      idleHeadTilt * 0.55 - bankRoll * 0.55 - strideCos * 0.03,
+      walkPosture
+    );
+    const desiredBackLean = THREE.MathUtils.lerp(backLean, 0.0, walkPosture);
+    const desiredGripYaw = THREE.MathUtils.lerp(gripYaw, 0.10, walkPosture);
+
+    curTorsoYaw = THREE.MathUtils.damp(curTorsoYaw, desiredTorsoYaw, 6.2, clampedDt);
+    curHeadYaw = THREE.MathUtils.damp(curHeadYaw, desiredHeadYaw, 5.8, clampedDt);
+    curHeadPitch = THREE.MathUtils.damp(curHeadPitch, desiredHeadPitch, 5.8, clampedDt);
+    curHeadRoll = THREE.MathUtils.damp(curHeadRoll, desiredHeadRoll, 5.8, clampedDt);
+    curGripYaw = THREE.MathUtils.damp(curGripYaw, desiredGripYaw, 6.5, clampedDt);
+    headGroup.rotation.set(curHeadPitch, curHeadYaw, curHeadRoll);
+
+    // 3. Parasol kinematics: wind flutter + stride bob + rain shielding + parasol glide lift!
     const trembleX = Math.sin(t * 17.5) * 0.017 * flutterAmp + Math.cos(t * 24) * 9e-3 * flutterAmp;
     const trembleZ = Math.cos(t * 15.2) * 0.02 * flutterAmp;
-    curPitch = THREE.MathUtils.damp(curPitch, basePitch + targetPitch, 9, clampedDt);
-    curRoll = THREE.MathUtils.damp(curRoll, baseRoll + targetRoll, 9, clampedDt);
-    parasolPivot.rotation.set(curPitch + trembleX, gripYaw, curRoll + trembleZ);
+    const strideParasolPitch = Math.sin(stridePhase * 2) * 0.024 * strideAmp;
+    const runTiltPitch = -THREE.MathUtils.clamp(speed / 6, 0, 1) * 0.16;
+    const glidePitch = isGliding ? 0.32 : 0; // holds canopy straight overhead to catch air!
+    const glideRoll = isGliding ? -0.34 : 0;
+    const rainShieldPitch = rainIntensity * 0.22; // tilts canopy gently forward into rain!
+    const desiredLiftY = isGliding ? 0.34 : 0.176 + airborne * 0.07;
+
+    curParasolLiftY = THREE.MathUtils.damp(curParasolLiftY, desiredLiftY, 8.5, clampedDt);
+    parasolPivot.position.y = curParasolLiftY;
+
+    const goalPitch = basePitch + targetPitch + strideParasolPitch + runTiltPitch + glidePitch + rainShieldPitch;
+    const goalRoll = baseRoll + targetRoll + glideRoll + (isPaintingPose ? 0 : -0.14);
+
+    curPitch = THREE.MathUtils.damp(curPitch, goalPitch, 9, clampedDt);
+    curRoll = THREE.MathUtils.damp(curRoll, goalRoll, 9, clampedDt);
+    parasolPivot.rotation.set(curPitch + trembleX, curGripYaw, curRoll + trembleZ);
     alignHands();
-    const breathe = 1 + Math.sin(t * 11.2) * 0.011 * flutterAmp;
-    parasolCanopyGroup.scale.set(breathe, 1 + flutterAmp * 0.022, breathe);
-    const leanTargetZ = THREE.MathUtils.clamp(-_sample.vx * 48e-4, -0.08, 0.08);
-    const leanTargetX = THREE.MathUtils.clamp(_sample.vz * 44e-4, -0.07, 0.07);
-    curBodySwayX = THREE.MathUtils.damp(curBodySwayX, leanTargetX, 4.5, clampedDt);
-    curBodySwayZ = THREE.MathUtils.damp(curBodySwayZ, leanTargetZ, 4.5, clampedDt);
-    upperBody.rotation.set(curBodySwayX, torsoTurn + Math.sin(t * 0.65) * 0.022, backLean + curBodySwayZ);
+
+    const breathe = 1 + Math.sin(t * 11.2) * 0.011 * flutterAmp + curGlideBlend * 0.055;
+    parasolCanopyGroup.scale.set(breathe, 1 + flutterAmp * 0.022 + curGlideBlend * 0.06, breathe);
+
+    const leanTargetZ = THREE.MathUtils.clamp(-_sample.vx * 52e-4, -0.09, 0.09);
+    const leanTargetX = THREE.MathUtils.clamp(_sample.vz * 46e-4, -0.08, 0.08);
+    curBodySwayX = THREE.MathUtils.damp(curBodySwayX, leanTargetX, 4.2, clampedDt);
+    curBodySwayZ = THREE.MathUtils.damp(curBodySwayZ, leanTargetZ, 4.2, clampedDt);
+    upperBody.position.y = 1.42 + breath * 0.005 - landingSquash * 0.035;
+    upperBody.rotation.set(
+      curBodySwayX - curGlideBlend * 0.06 + landingSquash * 0.08 + breath * 0.010,
+      curTorsoYaw + Math.sin(t * 0.65) * 0.022,
+      desiredBackLean + curBodySwayZ - strideCos * 0.028 * strideAmp
+    );
+
+    // 4. Veil & scarf streaming in spring-damped RELATIVE airflow + turn swirl + jump billow!
     upperBody.getWorldQuaternion(_worldQuat);
     _invQuat.copy(_worldQuat).invert();
-    _localWind.set(_sample.vx, _sample.vy, _sample.vz).applyQuaternion(_invQuat);
-    const wSpeed = Math.max(0.4, _localWind.length());
+    const lagV = shared.uClothLagVel ? shared.uClothLagVel.value : null;
+    const vxCloth = lagV ? lagV.x : (locomotion ? locomotion.vx : 0);
+    const vyCloth = lagV ? lagV.y : (locomotion ? locomotion.vy : 0);
+    const vzCloth = lagV ? lagV.z : (locomotion ? locomotion.vz : 0);
+
+    const relVx = _sample.vx - vxCloth * 1.65;
+    const relVy = _sample.vy - vyCloth * 1.05;
+    const relVz = _sample.vz - vzCloth * 1.65;
+    _localWind.set(relVx, relVy, relVz).applyQuaternion(_invQuat);
+
+    const wSpeed = Math.max(0.45, _localWind.length());
     const dirX = _localWind.x / wSpeed;
-    const dirY = _localWind.y / wSpeed;
+    const dirY = THREE.MathUtils.clamp(_localWind.y / wSpeed, -0.78, 0.78);
     const dirZ = _localWind.z / wSpeed;
-    const windStrength = THREE.MathUtils.clamp(wSpeed / 8.8, 0.14, 1.45);
-    const wavePhase = t * 3.2 + shared.uWindPhase.value * 0.43;
+    const windStrength = THREE.MathUtils.clamp(wSpeed / 8.5, 0.16, 1.85);
+    const moveBoost = THREE.MathUtils.clamp(speed / 5.5, 0, 1.2);
+    const wavePhase = t * (3.2 + moveBoost * 3.4) + shared.uWindPhase.value * 0.43 + stridePhase * 0.45;
     for (let vIdx = 0; vIdx < veils.length; vIdx++) {
       const vRig = veils[vIdx];
       const posAttr = vRig.geometry.attributes.position;
@@ -925,19 +1191,47 @@ function buildCamilleMonet(textures, shared) {
         const bx = base[i * 3];
         const by = base[i * 3 + 1];
         const frac = THREE.MathUtils.clamp(bx / vRig.length, 0, 1);
-        const flex = Math.pow(frac, 1.25);
-        const droop = -vRig.droopBias * frac * frac * (1 - Math.min(0.9, windStrength * 0.68));
-        const waveA = Math.sin(frac * 5.8 - wavePhase + vRig.phaseOffset) * 0.11 * flex * windStrength;
-        const waveB = Math.cos(frac * 10.2 - wavePhase * 1.42 + vRig.phaseOffset * 1.6) * 0.045 * flex * windStrength;
-        const px = dirX * bx + -dirZ * waveA;
-        const twist = Math.sin(frac * 6 - wavePhase + vRig.phaseOffset) * frac;
-        const py = by * Math.cos(twist) + dirY * bx * 0.42 + droop + waveB * 1.1;
-        const pz = dirZ * bx + dirX * waveA + by * Math.sin(twist);
+        const flex = Math.pow(frac, 1.28);
+        const droop = -vRig.droopBias * frac * frac * (1 - Math.min(0.92, windStrength * 0.72));
+        const waveA = Math.sin(frac * 6.2 - wavePhase + vRig.phaseOffset) * (0.105 + moveBoost * 0.045) * flex * windStrength;
+        const waveB = Math.cos(frac * 10.6 - wavePhase * 1.45 + vRig.phaseOffset * 1.6) * (0.045 + airborne * 0.03) * flex * windStrength;
+        const turnWhip = turnSpin * 0.14 * flex;
+        const px = dirX * bx + (-dirZ) * (waveA + turnWhip);
+        const twist = Math.sin(frac * 6.2 - wavePhase + vRig.phaseOffset) * frac * (0.85 + moveBoost * 0.35);
+        const py = by * Math.cos(twist) + dirY * bx * 0.48 + droop + waveB * 1.15;
+        const pz = dirZ * bx + dirX * (waveA + turnWhip) + by * Math.sin(twist);
         posAttr.setXYZ(i, px, py, pz);
       }
       posAttr.needsUpdate = true;
       vRig.geometry.computeVertexNormals();
     }
+
+    // Face veil: brim stays pinned, hem lifts and billows sideways with the breeze.
+    const fvPos = faceVeilGeo.attributes.position;
+    const sideWind = THREE.MathUtils.clamp(dirX * windStrength, -1.2, 1.2);
+    const fwdWind = THREE.MathUtils.clamp(-dirZ * windStrength, -0.8, 1.2);
+    for (let i = 0; i < fvPos.count; i++) {
+      const bx = faceVeilBase[i * 3];
+      const by = faceVeilBase[i * 3 + 1];
+      const bz = faceVeilBase[i * 3 + 2];
+      const h = THREE.MathUtils.clamp((0.1 - by) / 0.27, 0, 1);
+      const flex = h * h;
+      const ripple = Math.sin(h * 5.2 - wavePhase * 1.3 + bx * 18) * 0.012 * flex * (0.5 + windStrength);
+      fvPos.setXYZ(
+        i,
+        bx + sideWind * 0.055 * flex + ripple,
+        by + Math.abs(sideWind) * 0.02 * flex,
+        bz + Math.max(0, fwdWind) * 0.03 * flex + ripple * 0.6
+      );
+    }
+    fvPos.needsUpdate = true;
+  };
+  const updateContactShadow = (groundY) => {
+    const heightAbove = Math.max(0, root.position.y - groundY);
+    contactShadow.position.set(root.position.x - 0.05, groundY + 0.03, root.position.z + 0.04);
+    const sc = Math.max(0.45, 1 - heightAbove * 0.18);
+    contactShadow.scale.setScalar(sc);
+    contactMat.opacity = Math.max(0.15, 0.88 - heightAbove * 0.24);
   };
   const getParasolWorldFrame = (centerOut, axisOut) => {
     parasolPivot.updateWorldMatrix(true, false);
@@ -948,12 +1242,15 @@ function buildCamilleMonet(textures, shared) {
   };
   return {
     root,
+    bodyRig,
     upperBody,
     parasolPivot,
     parasolCanopyGroup,
     parasolTipLocal,
     veils,
+    contactShadow,
     updateKinematics,
+    updateContactShadow,
     getParasolWorldFrame,
     dispose: () => {
       disposables.forEach((d) => d.dispose());
@@ -968,10 +1265,34 @@ function buildJeanMonet(textures, shared) {
   };
   const root = new THREE.Group();
   root.name = "JeanMonet";
+  const bodyRig = new THREE.Group();
+  root.add(bodyRig);
+
   const { x: jeanX, z: jeanZ } = jeanPosition;
   const detail = createDetailPainter(track(new THREE.SphereGeometry(1, 16, 12)));
-  root.position.set(jeanX, groundHeightAt(jeanX, jeanZ) - 0.04, jeanZ);
+  const startY = walkableHeightAt(jeanX, jeanZ).y;
+  root.position.set(jeanX, startY - 0.04, jeanZ);
   root.rotation.y = 0.08;
+
+  // Soft contact shadow under Jean's feet (tracks Jean everywhere he walks)
+  const cCanvas = document.createElement("canvas");
+  cCanvas.width = 128;
+  cCanvas.height = 128;
+  const cctx = cCanvas.getContext("2d");
+  const cGrad = cctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  cGrad.addColorStop(0, "rgba(14, 42, 46, 0.56)");
+  cGrad.addColorStop(0.55, "rgba(20, 52, 54, 0.24)");
+  cGrad.addColorStop(1, "rgba(20, 52, 54, 0.0)");
+  cctx.fillStyle = cGrad;
+  cctx.fillRect(0, 0, 128, 128);
+  const contactTex = track(new THREE.CanvasTexture(cCanvas));
+  const contactMat = track(new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false }));
+  const contactGeo = track(new THREE.PlaneGeometry(1.05, 1.05));
+  contactGeo.rotateX(-Math.PI / 2);
+  const contactShadow = new THREE.Mesh(contactGeo, contactMat);
+  contactShadow.position.set(jeanX, startY + 0.025, jeanZ);
+  contactShadow.renderOrder = 1;
+
   const smockMat = track(
     applyImpressionistShading(
       new THREE.MeshStandardMaterial({
@@ -1032,59 +1353,82 @@ function buildJeanMonet(textures, shared) {
   const smockMesh = new THREE.Mesh(smockGeo, smockMat);
   smockMesh.castShadow = true;
   smockMesh.receiveShadow = true;
-  root.add(smockMesh);
+  bodyRig.add(smockMesh);
+
   const leftSleeveCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.139, 0.862, 0.01),
-    new THREE.Vector3(-0.209, 0.708, 0.024),
-    new THREE.Vector3(-0.224, 0.514, 0.114)
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(-0.07, -0.154, 0.014),
+    new THREE.Vector3(-0.085, -0.348, 0.104)
   ]);
   const rightSleeveCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.139, 0.862, 0.01),
-    new THREE.Vector3(0.215, 0.69, 0.028),
-    new THREE.Vector3(0.224, 0.514, 0.114)
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.076, -0.172, 0.018),
+    new THREE.Vector3(0.085, -0.348, 0.104)
   ]);
   const lSleeveGeo = track(createTaperedSleeveGeometry(leftSleeveCurve, (t) => THREE.MathUtils.lerp(0.072, 0.052, t), 14, 12));
   const rSleeveGeo = track(createTaperedSleeveGeometry(rightSleeveCurve, (t) => THREE.MathUtils.lerp(0.072, 0.052, t), 14, 12));
+
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(-0.139, 0.862, 0.01);
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(0.139, 0.862, 0.01);
+  bodyRig.add(leftArmPivot, rightArmPivot);
+
   const lSleeve = new THREE.Mesh(lSleeveGeo, smockMat);
   const rSleeve = new THREE.Mesh(rSleeveGeo, smockMat);
   lSleeve.castShadow = true;
   rSleeve.castShadow = true;
-  root.add(lSleeve, rSleeve);
+  leftArmPivot.add(lSleeve);
+  rightArmPivot.add(rSleeve);
+
   const linen = track(new THREE.MeshStandardMaterial({ color: "#fff5de" }));
   const skin = track(new THREE.MeshStandardMaterial({ color: "#d89973" }));
   const leather = track(new THREE.MeshStandardMaterial({ color: "#563d33" }));
   const trouserGeo = track(new THREE.CylinderGeometry(0.087, 0.054, 0.42, 16));
-  for (const side of [-1, 1]) {
+
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(-0.091, 0.46, 0);
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(0.091, 0.46, 0);
+  bodyRig.add(leftLegPivot, rightLegPivot);
+
+  for (const [side, legPivot, armPivot] of [
+    [-1, leftLegPivot, leftArmPivot],
+    [1, rightLegPivot, rightArmPivot],
+  ]) {
     const leg = new THREE.Mesh(trouserGeo, ribbonMat);
-    leg.position.set(side * 0.091, 0.26, 0);
-    root.add(leg);
-    detail(root, leather, side * 0.091, 0.082, 0.031, 0.069, 0.067, 0.125);
-    detail(root, skin, side * 0.227, 0.466, 0.126, 0.036, 0.069, 0.038);
-    detail(root, linen, side * 0.224, 0.524, 0.109, 0.055, 0.029, 0.056);
-    detail(root, linen, side * 0.064, 0.928, 0.082, 0.085, 0.036, 0.042, side * 0.44);
-    detail(root, leather, side * 0.105, 1.14, -0.022, 0.033, 0.084, 0.088);
-    detail(root, skin, side * 0.118, 1.128, 0.016, 0.02, 0.032, 0.024);
+    leg.position.set(0, -0.20, 0);
+    legPivot.add(leg);
+    detail(legPivot, leather, 0, -0.378, 0.031, 0.069, 0.067, 0.125);
+
+    // Hand & cuff relative to shoulder pivot (side * 0.139, 0.862, 0.01)
+    detail(armPivot, skin, side * 0.088, -0.396, 0.116, 0.036, 0.069, 0.038);
+    detail(armPivot, linen, side * 0.085, -0.338, 0.099, 0.055, 0.029, 0.056);
+
+    detail(bodyRig, linen, side * 0.064, 0.928, 0.082, 0.085, 0.036, 0.042, side * 0.44);
+    detail(bodyRig, leather, side * 0.105, 1.14, -0.022, 0.033, 0.084, 0.088);
+    detail(bodyRig, skin, side * 0.118, 1.128, 0.016, 0.02, 0.032, 0.024);
   }
-  detail(root, ribbonMat, 0, 0.893, 0.126, 0.038, 0.04, 0.028);
-  detail(root, ribbonMat, 0, 0.812, 0.144, 0.023, 0.079, 0.011, 0.13);
+  detail(bodyRig, ribbonMat, 0, 0.893, 0.126, 0.038, 0.04, 0.028);
+  detail(bodyRig, ribbonMat, 0, 0.812, 0.144, 0.023, 0.079, 0.011, 0.13);
   for (let i = 0; i < 4; i++) {
-    detail(root, linen, 0, 0.69 - i * 0.076, 0.154 + i * 9e-3, 0.012, 0.012, 0.012);
+    detail(bodyRig, linen, 0, 0.69 - i * 0.076, 0.154 + i * 9e-3, 0.012, 0.012, 0.012);
   }
   const neckGeo = track(new THREE.CylinderGeometry(0.056, 0.068, 0.11, 14));
   const neckMesh = new THREE.Mesh(neckGeo, skin);
   neckMesh.position.set(0, 1.01, 0.01);
-  root.add(neckMesh);
+  bodyRig.add(neckMesh);
   const headGeo = track(createSculptedHeadGeometry(true));
   const headMesh = new THREE.Mesh(headGeo, portraitMat);
   headMesh.position.set(0, 1.15, 0.02);
   headMesh.rotation.x = 0.09;
   headMesh.castShadow = true;
-  root.add(headMesh);
+  bodyRig.add(headMesh);
   const hatGroup = new THREE.Group();
   hatGroup.position.set(0, 1.205, 0.01);
   hatGroup.scale.set(0.82, 0.88, 0.86);
   hatGroup.rotation.set(-0.08, 0, -0.04);
-  root.add(hatGroup);
+  bodyRig.add(hatGroup);
   const hatGeo = track(createWovenStrawHatGeometry());
   const hatMesh = new THREE.Mesh(hatGeo, hatMat);
   hatMesh.castShadow = true;
@@ -1093,9 +1437,154 @@ function buildJeanMonet(textures, shared) {
   const bandMesh = new THREE.Mesh(bandGeo, ribbonMat);
   bandMesh.position.y = 0.083;
   hatGroup.add(bandMesh);
+
+  // Follower state
+  const pos = new THREE.Vector3(jeanX, startY, jeanZ);
+  const vel = new THREE.Vector3();
+  let facingYaw = 0.08;
+  let stridePhase = 0;
+  let strideAmp = 0;
+  let lastStepHalfCycle = 0;
+  let wakeCooldown = 0;
   const _sample = { vx: 0, vy: 0, vz: 0, speed: 0, gustFactor: 0 };
-  const update = (wind, dt) => {
+
+  const resetToPaintingPose = () => {
+    const hy = walkableHeightAt(jeanX, jeanZ).y;
+    pos.set(jeanX, hy, jeanZ);
+    vel.set(0, 0, 0);
+    facingYaw = 0.08;
+    stridePhase = 0;
+    strideAmp = 0;
+    root.position.set(jeanX, hy - 0.04, jeanZ);
+    root.rotation.set(0, facingYaw, 0);
+    bodyRig.position.y = 0;
+    bodyRig.rotation.set(0, 0, 0);
+    leftLegPivot.rotation.x = 0;
+    rightLegPivot.rotation.x = 0;
+    leftArmPivot.rotation.x = 0;
+    rightArmPivot.rotation.x = 0;
+    contactShadow.position.set(jeanX, hy + 0.025, jeanZ);
+  };
+
+  const update = (wind, dt, camilleState = null, worldColliders = null, onWaterStep = null) => {
     const clampedDt = Math.min(dt, 0.05);
+
+    if (camilleState && !camilleState.isIdleInPaintingPose) {
+      const cx = camilleState.position.x;
+      const cz = camilleState.position.z;
+      const cYaw = camilleState.facingYaw;
+
+      // Trail politely behind & slightly to the left of Camille's skirt
+      const trailX = cx - Math.sin(cYaw) * 1.85 - Math.cos(cYaw) * 0.72;
+      const trailZ = cz - Math.cos(cYaw) * 1.85 + Math.sin(cYaw) * 0.72;
+
+      const distToCamille = Math.hypot(cx - pos.x, cz - pos.z);
+      if (distToCamille > 30) {
+        // Safety catch-up if Camille teleported far away
+        pos.x = trailX;
+        pos.z = trailZ;
+        pos.y = walkableHeightAt(pos.x, pos.z).y;
+        vel.set(0, 0, 0);
+      }
+
+      const dx = trailX - pos.x;
+      const dz = trailZ - pos.z;
+      const distToTrail = Math.hypot(dx, dz);
+
+      const shouldFollow = distToCamille > 2.25 || distToTrail > 0.65;
+      if (shouldFollow && distToTrail > 0.2) {
+        const dirX = dx / distToTrail;
+        const dirZ = dz / distToTrail;
+        // Brisk child trot when catching up, gentle stroll when close
+        const desiredSpeed =
+          distToCamille > 4.6
+            ? Math.min(6.4, 3.2 + (distToCamille - 4.6) * 0.55)
+            : THREE.MathUtils.clamp((distToTrail - 0.25) * 1.95, 0.85, 3.3);
+
+        const blend = 1 - Math.exp(-8.5 * clampedDt);
+        vel.x += (dirX * desiredSpeed - vel.x) * blend;
+        vel.z += (dirZ * desiredSpeed - vel.z) * blend;
+      } else {
+        const drag = Math.exp(-10.5 * clampedDt);
+        vel.x *= drag;
+        vel.z *= drag;
+        if (Math.hypot(vel.x, vel.z) < 0.04) {
+          vel.x = 0;
+          vel.z = 0;
+        }
+      }
+
+      // Keep minimum personal buffer around Camille so Jean doesn't clip her dress
+      const bufX = pos.x - cx;
+      const bufZ = pos.z - cz;
+      const bufDist = Math.hypot(bufX, bufZ);
+      if (bufDist < 1.35 && bufDist > 1e-4) {
+        const push = (1.35 - bufDist) * Math.min(1, 10 * clampedDt);
+        pos.x += (bufX / bufDist) * push;
+        pos.z += (bufZ / bufDist) * push;
+      }
+
+      pos.x += vel.x * clampedDt;
+      pos.z += vel.z * clampedDt;
+
+      if (worldColliders) {
+        worldColliders.resolveCollisions(pos, vel, 0.34);
+      }
+
+      const surf = walkableHeightAt(pos.x, pos.z);
+      const inShallow = !surf.onBridge && surf.waterDepth > 0.08;
+      const targetFloorY = inShallow && surf.waterDepth > 0.46 ? Math.max(surf.y, WATER_LEVEL - 0.46) : surf.y;
+      pos.y = THREE.MathUtils.damp(pos.y, targetFloorY, 12.0, clampedDt);
+
+      const speedXZ = Math.hypot(vel.x, vel.z);
+      if (speedXZ > 0.16) {
+        const targetYaw = Math.atan2(vel.x, vel.z);
+        const diff = Math.atan2(Math.sin(targetYaw - facingYaw), Math.cos(targetYaw - facingYaw));
+        facingYaw += diff * (1 - Math.exp(-8.5 * clampedDt));
+      } else {
+        // Turn affectionately toward Camille while waiting beside her
+        const lookYaw = Math.atan2(cx - pos.x, cz - pos.z);
+        const diff = Math.atan2(Math.sin(lookYaw - facingYaw), Math.cos(lookYaw - facingYaw));
+        facingYaw += diff * (1 - Math.exp(-4.5 * clampedDt));
+      }
+
+      const targetStride = THREE.MathUtils.clamp(speedXZ / 2.3, 0, 1.25);
+      strideAmp = THREE.MathUtils.damp(strideAmp, targetStride, 9.5, clampedDt);
+      if (speedXZ > 0.16) {
+        const freq = 7.4 + Math.min(speedXZ, 6) * 1.1;
+        stridePhase += clampedDt * freq;
+        const halfCycle = Math.floor(stridePhase / Math.PI);
+        if (halfCycle !== lastStepHalfCycle) {
+          lastStepHalfCycle = halfCycle;
+          if (inShallow && wakeCooldown <= 0) {
+            onWaterStep?.(pos.x, pos.z, 0.45);
+            wakeCooldown = 0.28;
+          }
+        }
+      }
+      wakeCooldown = Math.max(0, wakeCooldown - clampedDt);
+
+      root.position.set(pos.x, pos.y - 0.04, pos.z);
+      root.rotation.y = facingYaw;
+      contactShadow.position.set(pos.x, Math.max(surf.y, WATER_LEVEL - 0.01) + 0.025, pos.z);
+    } else {
+      strideAmp = THREE.MathUtils.damp(strideAmp, 0, 8, clampedDt);
+    }
+
+    // Articulated leg/arm swing & lively child step bob
+    const swing = Math.sin(stridePhase) * strideAmp;
+    leftLegPivot.rotation.x = -swing * 0.56;
+    rightLegPivot.rotation.x = swing * 0.56;
+    leftArmPivot.rotation.x = swing * 0.44;
+    rightArmPivot.rotation.x = -swing * 0.44;
+    bodyRig.position.y = Math.abs(swing) * 0.042;
+    bodyRig.rotation.x = THREE.MathUtils.damp(
+      bodyRig.rotation.x,
+      THREE.MathUtils.clamp(Math.hypot(vel.x, vel.z) * 0.028, 0, 0.16),
+      8,
+      clampedDt
+    );
+
     wind.sampleWind(root.position.x, root.position.y + 1.2, root.position.z, _sample);
     const swayZ = THREE.MathUtils.clamp(-_sample.vx * 55e-4, -0.065, 0.065);
     const swayX = THREE.MathUtils.clamp(_sample.vz * 48e-4, -0.055, 0.055);
@@ -1106,8 +1595,11 @@ function buildJeanMonet(textures, shared) {
   };
   return {
     root,
+    contactShadow,
     hatGroup,
+    position: pos,
     update,
+    resetToPaintingPose,
     dispose: () => {
       disposables.forEach((d) => d.dispose());
     }

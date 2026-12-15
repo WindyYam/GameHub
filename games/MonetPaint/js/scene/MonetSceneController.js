@@ -5,40 +5,56 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { WindEngine } from "../engine/windEngine.js";
+import { WeatherEngine } from "../engine/weatherEngine.js";
 import { ProceduralAudioEngine } from "../engine/audioEngine.js";
 import { createPainterlyTextures } from "./painterlyTextures.js";
 import {
   createImpressionistSkyMaterial,
   createSharedPainterlyUniforms,
-  ImpressionistCanvasShader
+  ImpressionistCanvasShader,
 } from "./painterlyShaders.js";
-import { buildHillsideMeadow, groundHeightAt } from "./hillsideTerrain.js";
 import { buildCamilleMonet, buildJeanMonet } from "./monetFigures.js";
+import { CamilleCharacterController } from "./characterController.js";
+import { ImpressionistWorldManager } from "../world/chunkManager.js";
+import { createMonetFoliageCarpet } from "./foliageCarpet.js";
+import { createMonetWaterSystem } from "./monetWater.js";
+import { createWeatherVisualsSystem } from "./weatherVisuals.js";
 import { createWindVisualsSystem } from "./windParticles.js";
+import { createCountrysideWildlifeSystem } from "./countrysideWildlife.js";
+import {
+  WATER_LEVEL,
+  groundHeightAt,
+  walkableHeightAt,
+  sampleBiome,
+  sampleRiverInfo,
+} from "../world/worldGen.js";
+
 const CAMERA_PRESETS = {
   // Faithfully reproduces Monet's iconic monumental low-angle uphill framing from the meadow
   monet: {
     position: new THREE.Vector3(-0.258, 1.635, 6.06),
     target: new THREE.Vector3(0.16, 1.82, 0),
-    fov: 40
+    fov: 40,
   },
   meadow: {
     position: new THREE.Vector3(-2.24, 1.72, 4.78),
     target: new THREE.Vector3(0.32, 1.88, 0.05),
-    fov: 46
+    fov: 46,
   },
   parasol: {
     position: new THREE.Vector3(-0.51, 2.8, 2.85),
     target: new THREE.Vector3(0.31, 2.88, 0.14),
-    fov: 40
+    fov: 40,
   },
   panorama: {
-    position: new THREE.Vector3(2.45, 3.68, 7.85),
-    target: new THREE.Vector3(0.12, 1.68, -0.12),
-    fov: 44
-  }
+    position: new THREE.Vector3(2.45, 5.2, 10.5),
+    target: new THREE.Vector3(6.0, 1.2, -4.0),
+    fov: 48,
+  },
 };
+
 const BEST_SCORE_KEY = "promenade_argenteuil_best_score";
+
 function detectSoftwareWebGL() {
   try {
     const probeCanvas = document.createElement("canvas");
@@ -53,36 +69,59 @@ function detectSoftwareWebGL() {
     return true;
   }
 }
+
 class MonetSceneController {
   constructor(container, initialSettings, onTelemetry, onContextLostChange) {
+    this.container = container;
+    this.settings = { ...initialSettings };
+    this.onTelemetry = onTelemetry;
+    this.onContextLostChange = onContextLostChange;
+    this.isSoftwareGl = detectSoftwareWebGL();
     this.sharedUniforms = createSharedPainterlyUniforms();
-    // Camera transition state
+
+    // Camera transition state (Sandbox / Gallery presets)
     this.cameraAnimating = false;
     this.camTargetLook = new THREE.Vector3();
     this.camOrbit = new THREE.Spherical();
     this.camDestination = new THREE.Spherical();
     this.camTargetFov = 42;
-    // Interactive controls state (parasol & wind painting)
+
+    // Third-person Promenade follow camera state
+    this.hasStartedExploring = false;
+    this.followYaw = -0.35; // Initial scenic vantage looking toward valley & river
+    this.followPitch = 0.22;
+    this.followDistance = 6.2;
+    this.followLookAt = new THREE.Vector3(0.62, 1.82, 0.14);
+    this.draggingCamera = false;
+    this.lastPointerX = 0;
+    this.lastPointerY = 0;
+
+    // Interactive input state
     this.desiredParasolPitch = 0;
     this.desiredParasolRoll = 0;
     this.pointerNormX = 0;
     this.pointerNormY = 0;
     this.pointerDraggingWind = false;
     this.lastWindWorldPos = new THREE.Vector3();
-    this.keysPressed = /* @__PURE__ */ new Set();
-    // Play mode state
+    this.keysPressed = new Set();
+
+    // Exploration collectibles / score
     this.score = 0;
     this.bestScore = 0;
     this.streak = 0;
-    this.stability = 100;
-    this.playElapsed = 0;
-    this.gameOver = false;
-    this.aeroStatus = "Balanced";
+    try {
+      const saved = window.localStorage.getItem(BEST_SCORE_KEY);
+      if (saved) this.bestScore = Math.max(0, parseInt(saved, 10) || 0);
+    } catch {
+      // ignore storage errors
+    }
+
     // Loop & lifecycle
-    this.clock = new THREE.Clock();
+    this.lastFrameTime = 0;
     this.frameId = 0;
     this.disposed = false;
     this.telemetryAccum = 0;
+
     // Pre-allocated scratch helpers (zero GC in loop)
     this._raycaster = new THREE.Raycaster();
     this._pointerNdc = new THREE.Vector2();
@@ -96,12 +135,182 @@ class MonetSceneController {
       scoopFactor: 0.5,
       torquePitch: 0,
       torqueRoll: 0,
-      flutter: 0
+      flutter: 0,
     };
     this._windDir2 = new THREE.Vector2();
+    this._biomeScratch = {};
+    this._riverScratch = {};
+    this._desiredCamPos = new THREE.Vector3();
+    this._desiredLook = new THREE.Vector3();
+
+    // Spring-damped cloth dynamics & wading ripple trail state
+    this._clothLagVel = new THREE.Vector3();
+    this._clothLagRate = new THREE.Vector3();
+    this._clothTurnSpin = 0;
+    this._prevFacingYaw = -0.38;
+    this._landingBloom = 0;
+    this._landingBloomVel = 0;
+    this._lastWakeX = 0;
+    this._lastWakeZ = 0;
+    this._wakeCooldown = 0;
+
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: "high-performance",
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = this.isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+    this.renderer.domElement.style.display = "block";
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.fog = new THREE.FogExp2(0xb4cfe0, 0.0085);
+    this.scene.fog = this.fog;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = 0.3;
+    pmrem.dispose();
+
+    // Camera (far plane extended so distant Normandy mountains remain solid & continuous to 540m+)
+    const initPreset = CAMERA_PRESETS.monet;
+    this.camera = new THREE.PerspectiveCamera(initPreset.fov, width / height, 0.12, 920);
+    this.fitPortraitFrame();
+    this.camera.position.copy(initPreset.position);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.copy(initPreset.target);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.065;
+    this.controls.maxPolarAngle = Math.PI * 0.51;
+    this.controls.minPolarAngle = 0.2;
+    this.controls.minDistance = 2.1;
+    this.controls.maxDistance = 24.0;
+    this.controls.autoRotateSpeed = 1.5;
+    this.controls.enablePan = false;
+    this.controls.update();
+
+    // Dynamic lighting system (follows Camille with snapped shadow texels!)
+    this.hemiLight = new THREE.HemisphereLight(0xb7d9ff, 0xbdaf8c, 1.38);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff4d6, 2.85);
+    this.sunLight.position.copy(this.sharedUniforms.uSunDirection.value).multiplyScalar(32);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.setScalar(this.isSoftwareGl ? 512 : 2048);
+    this.sunLight.shadow.radius = 2.5;
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 96;
+    const shadowSpan = 28;
+    this.sunLight.shadow.camera.left = -shadowSpan;
+    this.sunLight.shadow.camera.right = shadowSpan;
+    this.sunLight.shadow.camera.top = shadowSpan;
+    this.sunLight.shadow.camera.bottom = -shadowSpan;
+    this.sunLight.shadow.bias = -0.00055;
+    this.sunLight.shadow.normalBias = 0.035;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    this.meadowBounce = new THREE.DirectionalLight(0xfff1dd, 0.82);
+    this.meadowBounce.position.set(-4.8, 2.6, 7.2);
+    this.scene.add(this.meadowBounce);
+
+    // Core simulation engines
+    this.wind = new WindEngine({
+      baseSpeed: initialSettings.baseWindSpeed,
+      directionDeg: initialSettings.windDirectionDeg,
+      turbulence: initialSettings.turbulence,
+    });
+    this.weather = new WeatherEngine(
+      initialSettings.weatherMode || "random",
+      initialSettings.timeOfDay ?? 9.5
+    );
+    this.audio = new ProceduralAudioEngine();
+    this.textures = createPainterlyTextures(this.renderer.capabilities.getMaxAnisotropy());
+
+    // Sky dome (follows camera so horizon is infinite beyond 540m distant mountains)
+    const skyGeo = new THREE.SphereGeometry(760, 64, 32);
+    this.skyMaterial = createImpressionistSkyMaterial(
+      this.sharedUniforms,
+      this.textures.skyOilPainting,
+      this.textures.cloudBrushMap
+    );
+    this.skyDome = new THREE.Mesh(skyGeo, this.skyMaterial);
+    this.skyDome.name = "ImpressionistSkyDome";
+    this.scene.add(this.skyDome);
+
+    // Endless procedural Impressionist world (terrain, forests, villages, bridges, water lilies)
+    this.world = new ImpressionistWorldManager(this.textures, this.sharedUniforms, this.isSoftwareGl);
+    this.scene.add(this.world.group);
+
+    // Clever player-following Toroidal LOD grass & wildflower carpet (full hillside density everywhere!)
+    this.foliageCarpet = createMonetFoliageCarpet(this.textures, this.sharedUniforms, this.isSoftwareGl);
+    this.scene.add(this.foliageCarpet.group);
+
+    // Believable Monet Water with real-time planar reflections & horizontal impasto dabs
+    this.water = createMonetWaterSystem(this.sharedUniforms, this.isSoftwareGl);
+    this.scene.add(this.water.mesh);
+
+    // Camille (playable protagonist with umbrella) & Jean Monet (on starting hillside)
+    this.character = new CamilleCharacterController(0.62, 0.14);
+    this.camille = buildCamilleMonet(this.textures, this.sharedUniforms);
+    this.scene.add(this.camille.root);
+    this.scene.add(this.camille.contactShadow);
+
+    this.jean = buildJeanMonet(this.textures, this.sharedUniforms);
+    this.scene.add(this.jean.root);
+    this.scene.add(this.jean.contactShadow);
+
+    // Dynamic wind particles, footstep puffs, sunlit petals & weather visuals (rain, splashes, mist)
+    this.windVisuals = createWindVisualsSystem();
+    this.scene.add(this.windVisuals.group);
+
+    this.weatherVisuals = createWeatherVisualsSystem(this.textures, this.isSoftwareGl);
+    this.scene.add(this.weatherVisuals.group);
+
+    // Living countryside details: butterflies, soaring birds, swimming ducks, dragonflies & falling leaves
+    this.wildlife = createCountrysideWildlifeSystem(this.sharedUniforms, this.isSoftwareGl);
+    this.scene.add(this.wildlife.group);
+
+    // Post-processing Impressionist Kuwahara brushwork & linen canvas pass
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.canvasPass = new ShaderPass(ImpressionistCanvasShader);
+      this.canvasPass.uniforms.uResolution.value.set(
+        width * this.renderer.getPixelRatio(),
+        height * this.renderer.getPixelRatio()
+      );
+      this.canvasPass.uniforms.uBrushIntensity.value = initialSettings.brushIntensity;
+      this.canvasPass.uniforms.uSunWarmth.value = initialSettings.sunWarmth;
+      this.composer.addPass(this.canvasPass);
+      this.renderer.compile(this.scene, this.camera);
+    } else {
+      this.composer = null;
+      this.canvasPass = null;
+    }
+
+    this._bindEvents();
+    this.applySettings(initialSettings);
+    this.lastFrameTime = performance.now();
+    this.tick();
+  }
+
+  _bindEvents() {
     this.handleControlsStart = () => {
       this.cameraAnimating = false;
     };
+
     this.handleResize = () => {
       if (this.disposed) return;
       const width = Math.max(1, this.container.clientWidth);
@@ -115,18 +324,53 @@ class MonetSceneController {
         this.canvasPass.uniforms.uResolution.value.set(width * pr, height * pr);
       }
     };
+
     this.handleKeyDown = (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const code = e.code;
+      const wasDown = this.keysPressed.has(code);
       this.keysPressed.add(code);
-      if (code === "Space") {
-        e.preventDefault();
-        this.triggerManualGust();
+
+      const isMoveKey =
+        code === "KeyW" ||
+        code === "KeyA" ||
+        code === "KeyS" ||
+        code === "KeyD" ||
+        code === "ArrowUp" ||
+        code === "ArrowDown" ||
+        code === "ArrowLeft" ||
+        code === "ArrowRight";
+
+      if (this.settings.mode === "play") {
+        if (isMoveKey && !this.hasStartedExploring) {
+          this.beginPromenadeCamera();
+        }
+        if (code === "Space") {
+          e.preventDefault();
+          if (!this.hasStartedExploring) this.beginPromenadeCamera();
+          if (!wasDown) this.character.queueJump();
+        }
+        if (code === "KeyG") {
+          this.triggerManualGust();
+        }
+        if (code === "KeyR") {
+          this.returnToHillside();
+        }
+      } else {
+        if (code === "Space") {
+          e.preventDefault();
+          this.triggerManualGust();
+        }
       }
     };
+
     this.handleKeyUp = (e) => {
       this.keysPressed.delete(e.code);
+      if (e.code === "Space") {
+        this.character.releaseJump();
+      }
     };
+
     this.handlePointerDown = (e) => {
       if (this.settings.mode === "sandbox" && (this.settings.sandboxTool === "wind" || e.shiftKey)) {
         this.pointerDraggingWind = true;
@@ -141,12 +385,24 @@ class MonetSceneController {
           );
           this.audio.playGustSwell();
         }
+        return;
+      }
+
+      if (this.settings.mode === "play") {
+        this.draggingCamera = true;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        if (!this.hasStartedExploring) {
+          this.beginPromenadeCamera();
+        }
       }
     };
+
     this.handlePointerMove = (e) => {
       const rect = this.renderer.domElement.getBoundingClientRect();
-      this.pointerNormX = THREE.MathUtils.clamp((e.clientX - rect.left) / rect.width * 2 - 1, -1, 1);
-      this.pointerNormY = THREE.MathUtils.clamp((e.clientY - rect.top) / rect.height * 2 - 1, -1, 1);
+      this.pointerNormX = THREE.MathUtils.clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
+      this.pointerNormY = THREE.MathUtils.clamp(((e.clientY - rect.top) / rect.height) * 2 - 1, -1, 1);
+
       if (this.pointerDraggingWind && this.raycastWindPlane(e.clientX, e.clientY, this._hitPoint)) {
         const dx = this._hitPoint.x - this.lastWindWorldPos.x;
         const dz = this._hitPoint.z - this.lastWindWorldPos.z;
@@ -167,406 +423,660 @@ class MonetSceneController {
           );
           this.lastWindWorldPos.copy(this._hitPoint);
         }
+        return;
+      }
+
+      if (this.draggingCamera && this.settings.mode === "play") {
+        const dx = e.clientX - this.lastPointerX;
+        const dy = e.clientY - this.lastPointerY;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.followYaw -= dx * 0.0055;
+        this.followPitch = THREE.MathUtils.clamp(this.followPitch + dy * 0.0042, -0.18, 0.92);
       }
     };
+
     this.handlePointerUp = () => {
       if (this.pointerDraggingWind) {
         this.pointerDraggingWind = false;
         this.controls.enabled = this.settings.mode === "sandbox" && this.settings.sandboxTool !== "wind";
       }
+      this.draggingCamera = false;
     };
+
+    this.handleWheel = (e) => {
+      if (this.settings.mode === "play") {
+        e.preventDefault();
+        if (!this.hasStartedExploring) this.beginPromenadeCamera();
+        this.followDistance = THREE.MathUtils.clamp(this.followDistance + e.deltaY * 0.0045, 3.4, 13.5);
+      }
+    };
+
     this.handleContextLost = (e) => {
       e.preventDefault();
       this.onContextLostChange?.(true);
     };
+
     this.handleContextRestored = () => {
       this.onContextLostChange?.(false);
     };
+
     this.handlePetalCollected = () => {
-      if (this.gameOver) return;
       this.streak += 1;
       const points = 100 + Math.min(this.streak - 1, 8) * 25;
       this.score += points;
-      this.stability = Math.min(100, this.stability + 6.5);
       if (this.score > this.bestScore) {
         this.bestScore = this.score;
         try {
           window.localStorage.setItem(BEST_SCORE_KEY, String(this.bestScore));
         } catch {
+          // ignore
         }
       }
       this.audio.playPetalChime(this.streak);
       this.emitTelemetry();
     };
-    this.tick = () => {
-      if (this.disposed) return;
-      const frameTime = this.clock.getDelta();
-      const dt = Math.min(frameTime, 0.05);
-      const playActive = this.settings.mode === "play" && !this.gameOver;
-      if (playActive) {
-        this.playElapsed += dt;
-      }
-      const difficulty = THREE.MathUtils.clamp(this.playElapsed / 55, 0, 1);
-      this.wind.update(dt, playActive, difficulty);
-      this.audio.updateWind(this.wind.currentSpeed, this.wind.gustIntensity);
-      this.sharedUniforms.uTime.value = this.wind.elapsedTime;
-      this.wind.getPrevailingVector(this._windDir2);
-      this.sharedUniforms.uWindDir.value.copy(this._windDir2);
-      this.sharedUniforms.uWindSpeed.value = this.wind.currentSpeed;
-      this.sharedUniforms.uWindTravel.value.addScaledVector(this._windDir2, dt * this.wind.currentSpeed);
-      this.sharedUniforms.uWindPhase.value += dt * this.wind.currentSpeed;
-      this.sharedUniforms.uGustIntensity.value = this.wind.gustIntensity;
-      let strongestPulse = this.wind.pulses[0];
-      let maxScore = 0;
-      for (let i = 0; i < this.wind.pulses.length; i++) {
-        const p = this.wind.pulses[i];
-        if (!p.active) continue;
-        const life = 1 - p.age / p.maxAge;
-        const eff = p.strength * life * life;
-        if (eff > maxScore) {
-          maxScore = eff;
-          strongestPulse = p;
-        }
-      }
-      if (maxScore > 0.05) {
-        this.sharedUniforms.uPulsePos.value.set(
-          strongestPulse.x,
-          strongestPulse.z,
-          strongestPulse.radius,
-          maxScore
-        );
-      } else {
-        this.sharedUniforms.uPulsePos.value.set(0, 0, 5, 0);
-      }
-      if (this.settings.mode === "play" && !this.gameOver) {
-        let keyRoll = 0;
-        let keyPitch = 0;
-        if (this.keysPressed.has("KeyA") || this.keysPressed.has("ArrowLeft")) keyRoll += 1;
-        if (this.keysPressed.has("KeyD") || this.keysPressed.has("ArrowRight")) keyRoll -= 1;
-        if (this.keysPressed.has("KeyW") || this.keysPressed.has("ArrowUp")) keyPitch -= 1;
-        if (this.keysPressed.has("KeyS") || this.keysPressed.has("ArrowDown")) keyPitch += 1;
-        const targetRoll = THREE.MathUtils.clamp(-this.pointerNormX * 0.65 + keyRoll * 0.55, -0.78, 0.78);
-        const targetPitch = THREE.MathUtils.clamp(this.pointerNormY * 0.52 + keyPitch * 0.45, -0.62, 0.62);
-        this.desiredParasolRoll = THREE.MathUtils.damp(this.desiredParasolRoll, targetRoll, 7.5, dt);
-        this.desiredParasolPitch = THREE.MathUtils.damp(this.desiredParasolPitch, targetPitch, 7.5, dt);
-      } else {
-        const naturalPitch = Math.sin(this.wind.elapsedTime * 0.85) * 0.05;
-        const naturalRoll = Math.cos(this.wind.elapsedTime * 0.7) * 0.06;
-        this.desiredParasolPitch = THREE.MathUtils.damp(this.desiredParasolPitch, naturalPitch, 4, dt);
-        this.desiredParasolRoll = THREE.MathUtils.damp(this.desiredParasolRoll, naturalRoll, 4, dt);
-      }
-      this.camille.getParasolWorldFrame(this._parasolCenter, this._parasolAxis);
-      this.wind.computeParasolForces(this._parasolCenter, this._parasolAxis, this._aeroResult);
-      const pitchWithTorque = this.desiredParasolPitch + this._aeroResult.torquePitch * 0.24;
-      const rollWithTorque = this.desiredParasolRoll + this._aeroResult.torqueRoll * 0.28;
-      this.camille.updateKinematics(
-        this.wind,
-        dt,
-        pitchWithTorque,
-        rollWithTorque,
-        this._aeroResult.flutter
-      );
-      this.jean.update(this.wind, dt);
-      if (playActive) {
-        if (this._aeroResult.load > 0.72) {
-          this.aeroStatus = "Gust Load";
-          const drain = (this._aeroResult.load - 0.68) * 19.5;
-          this.stability = Math.max(0, this.stability - drain * dt);
-          if (this._aeroResult.load > 1.15 && this.streak > 0) {
-            this.streak = 0;
-          }
-        } else if (this._aeroResult.feathering > 0.68) {
-          this.aeroStatus = "Shielded";
-          this.stability = Math.min(100, this.stability + 4.2 * dt);
-        } else {
-          this.aeroStatus = "Balanced";
-          this.stability = Math.min(100, this.stability + 1.4 * dt);
-        }
-        if (this.stability <= 0.1) {
-          this.stability = 0;
-          this.gameOver = true;
-          this.emitTelemetry();
-        }
-      }
-      this.camille.getParasolWorldFrame(this._parasolCenter, this._parasolAxis);
-      this.windVisuals.update(
-        this.wind,
-        dt,
-        playActive,
-        this._parasolCenter,
-        this._aeroResult.scoopFactor,
-        this.handlePetalCollected
-      );
-      if (this.cameraAnimating) {
-        const current = this.camOrbit.setFromVector3(this.camera.position.sub(this.controls.target));
-        const goal = this.camDestination;
-        const delta = goal.theta - current.theta;
-        const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
-        const blend = 1 - Math.exp(-4.8 * Math.min(frameTime, 0.2));
-        current.theta += turn * blend;
-        current.phi = THREE.MathUtils.lerp(current.phi, goal.phi, blend);
-        current.radius = THREE.MathUtils.lerp(current.radius, goal.radius, blend);
-        this.controls.target.lerp(this.camTargetLook, blend);
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.camTargetFov, blend);
-        if (Math.abs(turn) < 2e-3 && Math.abs(current.phi - goal.phi) < 2e-3 && Math.abs(current.radius - goal.radius) < 0.01 && this.controls.target.distanceTo(this.camTargetLook) < 0.01) {
-          current.copy(goal);
-          this.controls.target.copy(this.camTargetLook);
-          this.camera.fov = this.camTargetFov;
-          this.cameraAnimating = false;
-        }
-        this.camera.position.setFromSpherical(current).add(this.controls.target);
-        this.camera.updateProjectionMatrix();
-      } else if (this.settings.mode === "play") {
-        const basePos = CAMERA_PRESETS.monet.position;
-        const swayX = Math.sin(this.wind.elapsedTime * 0.55) * 0.08 + this.pointerNormX * 0.14;
-        const swayY = Math.cos(this.wind.elapsedTime * 0.42) * 0.04;
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, basePos.x + swayX, 3.5, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, basePos.y + swayY, 3.5, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, basePos.z, 3.5, dt);
-      }
-      this.controls.autoRotate = this.controls.enabled && !this.cameraAnimating && this.settings.sandboxTool === "tour";
-      this.controls.update(Math.min(frameTime, 1));
-      if (this.composer && !this.isSoftwareGl) {
-        this.composer.render();
-      } else {
-        this.renderer.render(this.scene, this.camera);
-      }
-      this.telemetryAccum += dt;
-      if (this.telemetryAccum >= 0.085) {
-        this.telemetryAccum = 0;
-        this.emitTelemetry();
-      }
-      if (this.isSoftwareGl) {
-        this.afterDraw(this.tick);
-      } else {
-        this.frameId = requestAnimationFrame(this.tick);
-      }
-    };
-    this.container = container;
-    this.settings = { ...initialSettings };
-    this.onTelemetry = onTelemetry;
-    this.onContextLostChange = onContextLostChange;
-    this.isSoftwareGl = detectSoftwareWebGL();
-    try {
-      const saved = window.localStorage.getItem(BEST_SCORE_KEY);
-      if (saved) this.bestScore = Math.max(0, parseInt(saved, 10) || 0);
-    } catch {
-    }
-    const width = Math.max(1, container.clientWidth);
-    const height = Math.max(1, container.clientHeight);
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: "high-performance"
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = this.isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFShadowMap;
-    this.renderer.domElement.style.display = "block";
-    this.renderer.domElement.style.width = "100%";
-    this.renderer.domElement.style.height = "100%";
-    container.appendChild(this.renderer.domElement);
-    this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(13164516, 0.021);
-    this.scene.fog = this.fog;
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 0.32;
-    pmrem.dispose();
-    const initPreset = CAMERA_PRESETS.monet;
-    this.camera = new THREE.PerspectiveCamera(initPreset.fov, width / height, 0.1, 180);
-    this.fitPortraitFrame();
-    this.camera.position.copy(initPreset.position);
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.copy(initPreset.target);
-    this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.065;
-    this.controls.maxPolarAngle = Math.PI * 0.51;
-    this.controls.minPolarAngle = 0.25;
-    this.controls.minDistance = 2.1;
-    this.controls.maxDistance = 14.5;
-    this.controls.autoRotateSpeed = 1.5;
-    this.controls.enablePan = false;
-    this.controls.update();
+
     this.controls.addEventListener("start", this.handleControlsStart);
-    this.hemiLight = new THREE.HemisphereLight(12048639, 12431500, 1.35);
-    this.scene.add(this.hemiLight);
-    this.sunLight = new THREE.DirectionalLight(16773583, 2.4);
-    this.sunLight.position.copy(this.sharedUniforms.uSunDirection.value).multiplyScalar(16);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.setScalar(this.isSoftwareGl ? 512 : 1536);
-    this.sunLight.shadow.radius = 3;
-    this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 32;
-    this.sunLight.shadow.camera.left = -7.5;
-    this.sunLight.shadow.camera.right = 7.5;
-    this.sunLight.shadow.camera.top = 7.5;
-    this.sunLight.shadow.camera.bottom = -7.5;
-    this.sunLight.shadow.bias = -5e-4;
-    this.sunLight.shadow.normalBias = 0.02;
-    this.scene.add(this.sunLight);
-    const meadowBounce = new THREE.DirectionalLight(16773085, 0.82);
-    meadowBounce.position.set(-4.8, 2.6, 7.2);
-    this.scene.add(meadowBounce);
-    this.wind = new WindEngine({
-      baseSpeed: initialSettings.baseWindSpeed,
-      directionDeg: initialSettings.windDirectionDeg,
-      turbulence: initialSettings.turbulence
-    });
-    this.audio = new ProceduralAudioEngine();
-    this.textures = createPainterlyTextures(this.renderer.capabilities.getMaxAnisotropy());
-    const skyGeo = new THREE.SphereGeometry(145, 64, 32);
-    this.skyMaterial = createImpressionistSkyMaterial(this.sharedUniforms, this.textures.skyOilPainting);
-    const skyDome = new THREE.Mesh(skyGeo, this.skyMaterial);
-    skyDome.name = "ImpressionistSkyDome";
-    this.scene.add(skyDome);
-    this.hillside = buildHillsideMeadow(this.textures, this.sharedUniforms, this.isSoftwareGl);
-    this.scene.add(this.hillside.group);
-    this.camille = buildCamilleMonet(this.textures, this.sharedUniforms);
-    this.scene.add(this.camille.root);
-    this.jean = buildJeanMonet(this.textures, this.sharedUniforms);
-    this.scene.add(this.jean.root);
-    this.windVisuals = createWindVisualsSystem();
-    this.scene.add(this.windVisuals.group);
-    if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.canvasPass = new ShaderPass(ImpressionistCanvasShader);
-      this.canvasPass.uniforms.uResolution.value.set(
-        width * this.renderer.getPixelRatio(),
-        height * this.renderer.getPixelRatio()
-      );
-      this.canvasPass.uniforms.uBrushIntensity.value = initialSettings.brushIntensity;
-      this.canvasPass.uniforms.uSunWarmth.value = initialSettings.sunWarmth;
-      this.composer.addPass(this.canvasPass);
-      this.renderer.compile(this.scene, this.camera);
-    } else {
-      this.composer = null;
-      this.canvasPass = null;
-    }
-    this.applySettings(initialSettings);
     window.addEventListener("resize", this.handleResize);
     window.addEventListener("keydown", this.handleKeyDown);
     window.addEventListener("keyup", this.handleKeyUp);
     const dom = this.renderer.domElement;
     dom.addEventListener("pointerdown", this.handlePointerDown);
     dom.addEventListener("pointermove", this.handlePointerMove);
+    dom.addEventListener("wheel", this.handleWheel, { passive: false });
     window.addEventListener("pointerup", this.handlePointerUp);
     dom.addEventListener("webglcontextlost", this.handleContextLost, false);
     dom.addEventListener("webglcontextrestored", this.handleContextRestored, false);
-    this.clock.start();
-    this.tick();
   }
+
+  beginPromenadeCamera() {
+    this.hasStartedExploring = true;
+    // Align follow camera cleanly with current view angle so transition is silky smooth
+    const dx = this.camera.position.x - this.character.position.x;
+    const dz = this.camera.position.z - this.character.position.z;
+    this.followYaw = Math.atan2(dx, dz);
+    this.followPitch = 0.24;
+    this.followDistance = 6.2;
+    this.followLookAt.set(
+      this.character.position.x,
+      this.character.position.y + 1.55,
+      this.character.position.z
+    );
+  }
+
+  returnToHillside() {
+    this.character.resetToPaintingPose();
+    this.camille.root.position.set(
+      this.character.position.x,
+      this.character.position.y - 0.03,
+      this.character.position.z
+    );
+    this.camille.root.rotation.y = this.character.facingYaw;
+    this.jean.resetToPaintingPose();
+    this.foliageCarpet.update(this.character.position.x, this.character.position.z, true);
+    this.hasStartedExploring = false;
+    this.setCameraPreset("monet");
+    this.emitTelemetry();
+  }
+
+  tick = () => {
+    if (this.disposed) return;
+    const nowMs = performance.now();
+    const frameTime = Math.max(0.001, (nowMs - this.lastFrameTime) * 0.001);
+    this.lastFrameTime = nowMs;
+    const dt = Math.min(frameTime, 0.05);
+    const playActive = this.settings.mode === "play";
+
+    // 1. Update dynamic weather, sun light & atmosphere
+    this.weather.update(dt, this.settings.sunWarmth);
+    const effWindBase = THREE.MathUtils.clamp(this.settings.baseWindSpeed + this.weather.windBoost, 0.5, 22);
+    const effTurb = THREE.MathUtils.clamp(this.settings.turbulence + this.weather.turbulenceBoost, 0.08, 1.0);
+    this.wind.setConfig({
+      baseSpeed: effWindBase,
+      directionDeg: this.settings.windDirectionDeg,
+      turbulence: effTurb,
+    });
+    this.wind.update(dt, false, 0);
+
+    // Sync sky, fog, sun, moon, Golden Hour, Night & shared painterly shader uniforms
+    const effWarmth = this.weather.getEffectiveSunWarmth(this.settings.sunWarmth);
+    this.sharedUniforms.uTime.value = this.wind.elapsedTime;
+    this.wind.getPrevailingVector(this._windDir2);
+    this.sharedUniforms.uWindDir.value.copy(this._windDir2);
+    this.sharedUniforms.uWindSpeed.value = this.wind.currentSpeed;
+    this.sharedUniforms.uWindTravel.value.addScaledVector(this._windDir2, dt * this.wind.currentSpeed);
+    this.sharedUniforms.uWindPhase.value += dt * this.wind.currentSpeed;
+    this.sharedUniforms.uGustIntensity.value = this.wind.gustIntensity;
+    this.sharedUniforms.uSunDirection.value.copy(this.weather.sunDirection);
+    this.sharedUniforms.uSunColor.value.copy(this.weather.sunColor);
+    this.sharedUniforms.uMoonDirection.value.copy(this.weather.moonDirection);
+    this.sharedUniforms.uMoonIntensity.value = this.weather.moonIntensity;
+    this.sharedUniforms.uDaylight.value = this.weather.daylight;
+    this.sharedUniforms.uGoldenFactor.value = this.weather.goldenFactor;
+    this.sharedUniforms.uTwilightFactor.value = this.weather.twilightFactor;
+    this.sharedUniforms.uNightFactor.value = this.weather.nightFactor;
+    this.sharedUniforms.uLightningFlash.value = this.weather.lightningFlash;
+    this.sharedUniforms.uSunWarmth.value = effWarmth;
+    this.sharedUniforms.uRainIntensity.value = this.weather.rainIntensity;
+    this.sharedUniforms.uCloudCover.value = this.weather.cloudCover;
+    this.sharedUniforms.uWetness.value = this.weather.wetness;
+
+    if (this.canvasPass) {
+      this.canvasPass.uniforms.uSunWarmth.value = effWarmth;
+    }
+
+    this.fog.color.copy(this.weather.fogColor);
+    this.fog.density = this.weather.fogDensity;
+    this.hemiLight.color.copy(this.weather.hemiSkyColor);
+    this.hemiLight.groundColor.copy(this.weather.hemiGroundColor);
+    this.hemiLight.intensity = this.weather.hemiIntensity;
+    this.sunLight.color.copy(this.weather.keyLightColor);
+    this.sunLight.intensity = this.weather.keyLightIntensity;
+
+    // Bounce light & IBL environment adapt smoothly to Golden Hour and Moonlit Night
+    this.meadowBounce.intensity = THREE.MathUtils.lerp(
+      0.82,
+      0.24 + this.weather.moonIntensity * 0.22,
+      this.weather.nightFactor
+    );
+    this.meadowBounce.color
+      .setHex(0xfff1dd)
+      .lerp(new THREE.Color("#ffae70"), this.weather.goldenFactor * 0.72)
+      .lerp(new THREE.Color("#5c84bd"), this.weather.nightFactor);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(
+      0.32,
+      0.10 + this.weather.moonIntensity * 0.12,
+      this.weather.nightFactor
+    );
+    this.world.setNightGlow(this.weather.nightFactor, this.weather.goldenFactor);
+
+    // Update strongest wind gust pulse uniform
+    let strongestPulse = this.wind.pulses[0];
+    let maxScore = 0;
+    for (let i = 0; i < this.wind.pulses.length; i++) {
+      const p = this.wind.pulses[i];
+      if (!p.active) continue;
+      const life = 1 - p.age / p.maxAge;
+      const eff = p.strength * life * life;
+      if (eff > maxScore) {
+        maxScore = eff;
+        strongestPulse = p;
+      }
+    }
+    if (maxScore > 0.05) {
+      this.sharedUniforms.uPulsePos.value.set(strongestPulse.x, strongestPulse.z, strongestPulse.radius, maxScore);
+    } else {
+      this.sharedUniforms.uPulsePos.value.set(0, 0, 5, 0);
+    }
+
+    // 2. Update Camille's character physics (Promenade mode)
+    if (playActive) {
+      // Optional Q / E camera orbit keys
+      if (this.keysPressed.has("KeyQ")) {
+        if (!this.hasStartedExploring) this.beginPromenadeCamera();
+        this.followYaw += 1.75 * dt;
+      }
+      if (this.keysPressed.has("KeyE")) {
+        if (!this.hasStartedExploring) this.beginPromenadeCamera();
+        this.followYaw -= 1.75 * dt;
+      }
+
+      const fwd =
+        (this.keysPressed.has("KeyW") || this.keysPressed.has("ArrowUp") ? 1 : 0) -
+        (this.keysPressed.has("KeyS") || this.keysPressed.has("ArrowDown") ? 1 : 0);
+      const right =
+        (this.keysPressed.has("KeyD") || this.keysPressed.has("ArrowRight") ? 1 : 0) -
+        (this.keysPressed.has("KeyA") || this.keysPressed.has("ArrowLeft") ? 1 : 0);
+      const run = this.keysPressed.has("ShiftLeft") || this.keysPressed.has("ShiftRight");
+      const jumpHeld = this.keysPressed.has("Space");
+
+      this.character.update(
+        dt,
+        { forward: fwd, right, run, jumpHeld },
+        this.followYaw,
+        this.wind,
+        this.world,
+        {
+          onFootstep: (pos, surf, isRun) => {
+            this.audio.playFootstep(surf, isRun);
+            if (surf === "water") {
+              this.water.emitWakeRipple(pos.x, pos.z, isRun ? 0.95 : 0.68);
+              this._lastWakeX = pos.x;
+              this._lastWakeZ = pos.z;
+              this._wakeCooldown = 0.24;
+            }
+            if (isRun || surf === "water") {
+              this.windVisuals.spawnBurst(pos.x, pos.y, pos.z, surf, surf === "water" ? 5 : 3, isRun ? 0.95 : 0.65);
+            }
+          },
+          onJump: (pos, surf) => {
+            this.audio.playGustSwell();
+            if (surf === "water") {
+              this.water.triggerSplash(pos.x, pos.z, 0.92);
+            }
+            this.windVisuals.spawnBurst(pos.x, pos.y, pos.z, surf, 8, 1.15);
+          },
+          onLand: (pos, impact, surf) => {
+            this.audio.playFootstep(surf, true);
+            this._landingBloomVel += Math.min(7.8, impact * 0.88);
+            this.windVisuals.spawnBurst(pos.x, pos.y, pos.z, surf, 10, Math.min(1.5, impact * 0.18));
+          },
+          onWaterSplash: (x, z, strength) => {
+            this.water.triggerSplash(x, z, strength);
+            this._lastWakeX = x;
+            this._lastWakeZ = z;
+            this._wakeCooldown = 0.28;
+            this.windVisuals.spawnBurst(x, WATER_LEVEL, z, "water", 10, strength * 1.15);
+          },
+        }
+      );
+
+      this.camille.root.position.set(
+        this.character.position.x,
+        this.character.position.y - 0.03,
+        this.character.position.z
+      );
+      this.camille.root.rotation.y = this.character.facingYaw;
+
+      // Continuous world-anchored water wake trail when wading or turning in water
+      if (this.character.inWater) {
+        this._wakeCooldown = Math.max(0, this._wakeCooldown - dt);
+        const wDist = Math.hypot(
+          this.character.position.x - this._lastWakeX,
+          this.character.position.z - this._lastWakeZ
+        );
+        if ((wDist > 0.52 && this._wakeCooldown <= 0) || (this.character.speedXZ < 0.2 && this._wakeCooldown <= 0)) {
+          const isMoving = this.character.speedXZ > 0.25;
+          const str = isMoving ? THREE.MathUtils.clamp(0.45 + this.character.speedXZ * 0.14, 0.48, 1.05) : 0.26;
+          this.water.emitWakeRipple(this.character.position.x, this.character.position.z, str);
+          this._lastWakeX = this.character.position.x;
+          this._lastWakeZ = this.character.position.z;
+          this._wakeCooldown = isMoving ? 0.22 : 1.05;
+        }
+      }
+    }
+
+    const loco = this.character.getLocomotionState();
+    const floorHere = walkableHeightAt(this.character.position.x, this.character.position.z);
+    this.camille.updateContactShadow(Math.max(floorHere.y, WATER_LEVEL - 0.01));
+
+    // Spring-damped cloth inertia (smooth start/stop momentum, turn swirl, jump drag & landing hem bloom!)
+    const targetV = this.character.velocity;
+    const kXZ = 26.0;
+    const dXZ = 7.4;
+    const kY = 34.0;
+    const dY = 8.2;
+    this._clothLagRate.x += ((targetV.x - this._clothLagVel.x) * kXZ - this._clothLagRate.x * dXZ) * dt;
+    this._clothLagRate.z += ((targetV.z - this._clothLagVel.z) * kXZ - this._clothLagRate.z * dXZ) * dt;
+    this._clothLagRate.y += ((targetV.y - this._clothLagVel.y) * kY - this._clothLagRate.y * dY) * dt;
+    this._clothLagVel.addScaledVector(this._clothLagRate, dt);
+
+    const yawDelta = Math.atan2(
+      Math.sin(this.character.facingYaw - this._prevFacingYaw),
+      Math.cos(this.character.facingYaw - this._prevFacingYaw)
+    );
+    this._prevFacingYaw = this.character.facingYaw;
+    const yawRate = THREE.MathUtils.clamp(yawDelta / Math.max(dt, 0.001), -5.5, 5.5);
+    this._clothTurnSpin = THREE.MathUtils.damp(this._clothTurnSpin, -yawRate * 0.28, 6.2, dt);
+
+    // Damped harmonic spring for landing skirt flare (puffs wide on impact, settles gracefully)
+    this._landingBloomVel += (-42.0 * this._landingBloom - 8.5 * this._landingBloomVel) * dt;
+    this._landingBloom = THREE.MathUtils.clamp(this._landingBloom + this._landingBloomVel * dt, -0.25, 1.15);
+
+    const targetWalkBlend = this.character.isIdleInPaintingPose ? 0.0 : 1.0;
+    this.sharedUniforms.uWalkBlend.value = THREE.MathUtils.damp(
+      this.sharedUniforms.uWalkBlend.value,
+      targetWalkBlend,
+      5.5,
+      dt
+    );
+
+    // Sync player physics into shared shaders (dress cloth inertia, stride, turn swirl, jump billow, grass parting, water wake!)
+    this.sharedUniforms.uPlayerPos.value.copy(this.character.position);
+    this.sharedUniforms.uPlayerVel.value.copy(this.character.velocity);
+    this.sharedUniforms.uPlayerSpeed.value = this.character.speedXZ;
+    this.sharedUniforms.uStridePhase.value = this.character.stridePhase;
+    this.sharedUniforms.uStrideAmp.value = this.character.strideAmp;
+    this.sharedUniforms.uAirborne.value = this.character.airborneBlend;
+    this.sharedUniforms.uClothLagVel.value.copy(this._clothLagVel);
+    this.sharedUniforms.uClothTurnSpin.value = this._clothTurnSpin;
+    this.sharedUniforms.uLandingBloom.value = this._landingBloom;
+    const clothLagSpeed = Math.hypot(this._clothLagVel.x, this._clothLagVel.z);
+    const waveRate = 2.0 + Math.min(clothLagSpeed, 6.0) * 0.38 + Math.min(this.wind.currentSpeed, 18.0) * 0.16;
+    this.sharedUniforms.uClothWavePhase.value += dt * waveRate;
+
+    // 3. Parasol aerodynamic torque & Camille figure kinematics
+    const naturalPitch = Math.sin(this.wind.elapsedTime * 0.85) * 0.05;
+    const naturalRoll = Math.cos(this.wind.elapsedTime * 0.7) * 0.06;
+    this.desiredParasolPitch = THREE.MathUtils.damp(this.desiredParasolPitch, naturalPitch, 4, dt);
+    this.desiredParasolRoll = THREE.MathUtils.damp(this.desiredParasolRoll, naturalRoll, 4, dt);
+
+    this.camille.getParasolWorldFrame(this._parasolCenter, this._parasolAxis);
+    this.wind.computeParasolForces(this._parasolCenter, this._parasolAxis, this._aeroResult);
+
+    this.camille.updateKinematics(
+      this.wind,
+      dt,
+      this.desiredParasolPitch + this._aeroResult.torquePitch * 0.22,
+      this.desiredParasolRoll + this._aeroResult.torqueRoll * 0.26,
+      this._aeroResult.flutter,
+      loco,
+      this.weather.rainIntensity
+    );
+    this.jean.update(
+      this.wind,
+      dt,
+      {
+        position: this.character.position,
+        facingYaw: this.character.facingYaw,
+        isIdleInPaintingPose: this.character.isIdleInPaintingPose,
+      },
+      this.world,
+      (wx, wz, strength) => this.water.emitWakeRipple(wx, wz, strength)
+    );
+
+    // 4. Stream procedural Impressionist world chunks, toroidal meadow carpet & water grid around Camille
+    const px = this.character.position.x;
+    const pz = this.character.position.z;
+    this.world.update(px, pz, this.wind.elapsedTime, false);
+    this.foliageCarpet.update(px, pz, false);
+    this.water.updateGridAround(px, pz);
+    this.wildlife.update(dt, this.wind, this.weather, this.character.position, (wx, wz, strength) =>
+      this.water.emitWakeRipple(wx, wz, strength)
+    );
+
+    // Snap directional shadow camera smoothly to Camille (follows Sun by day, Moon by night!)
+    const snap = 0.5;
+    const sx = Math.round(px / snap) * snap;
+    const sz = Math.round(pz / snap) * snap;
+    this.sunLight.target.position.set(sx, this.character.position.y, sz);
+    this.sunLight.position
+      .copy(this.weather.keyLightDirection)
+      .multiplyScalar(42)
+      .add(this.sunLight.target.position);
+    this.sunLight.target.updateMatrixWorld();
+
+    // Update ambient audio (wind + grass + rain patter + river babble)
+    sampleRiverInfo(px, pz, this._riverScratch);
+    const riverProx = THREE.MathUtils.clamp(Math.max(this._riverScratch.bank, this._riverScratch.channel), 0, 1);
+    this.audio.updateAtmosphere(
+      this.wind.currentSpeed,
+      this.wind.gustIntensity,
+      this.weather.rainIntensity,
+      riverProx
+    );
+
+    // 5. Update wind visuals, sunlit petals & weather effects (rain, splashes, mist)
+    this.camille.getParasolWorldFrame(this._parasolCenter, this._parasolAxis);
+    this.windVisuals.update(
+      this.wind,
+      dt,
+      playActive && this.hasStartedExploring,
+      this._parasolCenter,
+      this._aeroResult.scoopFactor,
+      this.handlePetalCollected,
+      this.character.position
+    );
+    this.weatherVisuals.update(
+      dt,
+      this.weather,
+      this.wind,
+      this.camera,
+      this.character.position,
+      this._parasolCenter
+    );
+
+    // 6. Camera Update (Promenade Third-Person Follow vs Sandbox Gallery Orbit)
+    if (playActive && this.hasStartedExploring) {
+      const targetFov = this.character.isRunning ? 49 : this.character.isGliding ? 51 : 45;
+      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
+        this.camera.updateProjectionMatrix();
+      }
+
+      this._desiredLook.set(px, this.character.position.y + 1.55, pz);
+      this.followLookAt.lerp(this._desiredLook, 1 - Math.exp(-9.5 * dt));
+
+      const cosP = Math.cos(this.followPitch);
+      const sinP = Math.sin(this.followPitch);
+      const sinY = Math.sin(this.followYaw);
+      const cosY = Math.cos(this.followYaw);
+
+      const cx = this.followLookAt.x + sinY * cosP * this.followDistance;
+      const cz = this.followLookAt.z + cosY * cosP * this.followDistance;
+      let cy = this.followLookAt.y + sinP * this.followDistance;
+
+      // Prevent camera from dipping below hills or water surface
+      const camFloor = Math.max(walkableHeightAt(cx, cz).y, WATER_LEVEL) + 0.58;
+      if (cy < camFloor) cy = camFloor;
+
+      this._desiredCamPos.set(cx, cy, cz);
+      this.camera.position.lerp(this._desiredCamPos, 1 - Math.exp(-10.5 * dt));
+      this.camera.lookAt(this.followLookAt);
+      this.controls.target.copy(this.followLookAt);
+    } else if (this.cameraAnimating) {
+      const current = this.camOrbit.setFromVector3(this.camera.position.sub(this.controls.target));
+      const goal = this.camDestination;
+      const delta = goal.theta - current.theta;
+      const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+      const blend = 1 - Math.exp(-4.8 * Math.min(frameTime, 0.2));
+      current.theta += turn * blend;
+      current.phi = THREE.MathUtils.lerp(current.phi, goal.phi, blend);
+      current.radius = THREE.MathUtils.lerp(current.radius, goal.radius, blend);
+      this.controls.target.lerp(this.camTargetLook, blend);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.camTargetFov, blend);
+      if (
+        Math.abs(turn) < 0.002 &&
+        Math.abs(current.phi - goal.phi) < 0.002 &&
+        Math.abs(current.radius - goal.radius) < 0.01 &&
+        this.controls.target.distanceTo(this.camTargetLook) < 0.01
+      ) {
+        current.copy(goal);
+        this.controls.target.copy(this.camTargetLook);
+        this.camera.fov = this.camTargetFov;
+        this.cameraAnimating = false;
+      }
+      this.camera.position.setFromSpherical(current).add(this.controls.target);
+      this.camera.updateProjectionMatrix();
+      this.controls.update(Math.min(frameTime, 1));
+    } else if (!playActive) {
+      this.controls.autoRotate =
+        this.controls.enabled && !this.cameraAnimating && this.settings.sandboxTool === "tour";
+      this.controls.update(Math.min(frameTime, 1));
+    } else {
+      // Opening iconic Monet painting framing before first movement
+      const basePos = CAMERA_PRESETS.monet.position;
+      const swayX = Math.sin(this.wind.elapsedTime * 0.45) * 0.06;
+      const swayY = Math.cos(this.wind.elapsedTime * 0.36) * 0.03;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, basePos.x + swayX, 3.0, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, basePos.y + swayY, 3.0, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, basePos.z, 3.0, dt);
+      this.camera.lookAt(CAMERA_PRESETS.monet.target);
+    }
+
+    // Center sky dome horizontally on camera (centered at WATER_LEVEL for exact planar reflections!)
+    this.skyDome.position.set(this.camera.position.x, WATER_LEVEL, this.camera.position.z);
+
+    // 7. Render Monet Planar Water Reflection Pass (skipping micro-detail Tier 1 grass for max FPS),
+    //    then Main Impressionist Canvas Pass!
+    this.foliageCarpet.setReflectionMode(true);
+    this.water.renderReflection(this.renderer, this.scene, this.camera);
+    this.foliageCarpet.setReflectionMode(false);
+
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.telemetryAccum += dt;
+    if (this.telemetryAccum >= 0.1) {
+      this.telemetryAccum = 0;
+      this.emitTelemetry();
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
   applySettings(next) {
     const prevMode = this.settings.mode;
     this.settings = { ...this.settings, ...next };
+
     this.wind.setConfig({
       baseSpeed: this.settings.baseWindSpeed,
       directionDeg: this.settings.windDirectionDeg,
-      turbulence: this.settings.turbulence
+      turbulence: this.settings.turbulence,
     });
+    if (next.weatherMode !== undefined) {
+      this.weather.setWeatherMode(next.weatherMode);
+    }
+    if (next.timePaused !== undefined) {
+      this.weather.setTimePaused(next.timePaused);
+    }
     this.sharedUniforms.uBrushIntensity.value = this.settings.brushIntensity;
     this.sharedUniforms.uSunWarmth.value = this.settings.sunWarmth;
     if (this.canvasPass) {
       this.canvasPass.uniforms.uBrushIntensity.value = this.settings.brushIntensity;
       this.canvasPass.uniforms.uSunWarmth.value = this.settings.sunWarmth;
     }
-    const warmth = this.settings.sunWarmth;
-    this.sunLight.color.setRGB(
-      THREE.MathUtils.lerp(0.95, 1, warmth),
-      THREE.MathUtils.lerp(0.96, 0.91, warmth),
-      THREE.MathUtils.lerp(1, 0.74, warmth)
-    );
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.65, 3.55, warmth);
-    this.fog.color.setRGB(
-      THREE.MathUtils.lerp(0.54, 0.78, warmth),
-      THREE.MathUtils.lerp(0.72, 0.79, warmth),
-      THREE.MathUtils.lerp(0.88, 0.72, warmth)
-    );
+
     const allowOrbit = this.settings.mode === "sandbox" && this.settings.sandboxTool !== "wind";
     this.controls.enabled = allowOrbit;
+
     if (prevMode !== this.settings.mode) {
-      if (this.settings.mode === "play") {
-        this.startNewGame();
+      if (this.settings.mode === "sandbox") {
+        // Point OrbitControls around Camille's current location so player can inspect anywhere!
+        this.controls.target.set(
+          this.character.position.x,
+          this.character.position.y + 1.45,
+          this.character.position.z
+        );
+        this.controls.update();
       } else {
-        this.windVisuals.resetCollectibles();
-        this.gameOver = false;
+        // Entering Promenade mode
+        this.cameraAnimating = false;
       }
     }
   }
+
+  setTimeOfDay(hours) {
+    this.weather.setTimeOfDay(hours);
+    this.emitTelemetry();
+  }
+
   startNewGame() {
     this.score = 0;
     this.streak = 0;
-    this.stability = 100;
-    this.playElapsed = 0;
-    this.gameOver = false;
-    this.aeroStatus = "Balanced";
-    this.desiredParasolPitch = 0;
-    this.desiredParasolRoll = 0;
     this.windVisuals.resetCollectibles();
-    this.setCameraPreset("monet");
-    this.emitTelemetry();
+    this.returnToHillside();
   }
+
   setCameraPreset(presetId) {
     const preset = CAMERA_PRESETS[presetId];
-    this.camTargetLook.copy(preset.target);
-    this.camDestination.setFromVector3(preset.position.clone().sub(preset.target));
+    if (!preset) return;
+    // Offset preset relative to Camille if she's explored away from origin (except 'monet' returns to hillside!)
+    if (presetId === "monet") {
+      this.character.resetToPaintingPose();
+      this.camille.root.position.set(
+        this.character.position.x,
+        this.character.position.y - 0.03,
+        this.character.position.z
+      );
+      this.camille.root.rotation.y = this.character.facingYaw;
+      this.camTargetLook.copy(preset.target);
+      this.camDestination.setFromVector3(preset.position.clone().sub(preset.target));
+    } else {
+      const offX = this.character.position.x - 0.62;
+      const offZ = this.character.position.z - 0.14;
+      const offY = this.character.position.y - groundHeightAt(0.62, 0.14);
+      this.camTargetLook.copy(preset.target).add(new THREE.Vector3(offX, offY, offZ));
+      const pos = preset.position.clone().add(new THREE.Vector3(offX, offY, offZ));
+      this.camDestination.setFromVector3(pos.sub(this.camTargetLook));
+    }
     this.camTargetFov = preset.fov;
     this.cameraAnimating = true;
   }
+
   triggerManualGust() {
     this.wind.getPrevailingVector(this._windDir2);
+    const px = this.character.position.x;
+    const pz = this.character.position.z;
     this.wind.triggerGustPulse(
-      -this._windDir2.x * 6.5,
-      -this._windDir2.y * 6.5,
+      px - this._windDir2.x * 6.5,
+      pz - this._windDir2.y * 6.5,
       this._windDir2.x,
       this._windDir2.y,
       12.5,
-      7.2
+      7.5
     );
-    for (let i = 0; i < 3; i++) {
-      const side = (i - 1) * 1.8;
+    for (let i = 0; i < 4; i++) {
+      const side = (i - 1.5) * 1.8;
       this.windVisuals.spawnStreamlineAt(
-        -this._windDir2.x * 5.2 - this._windDir2.y * side,
-        1.6 + i * 0.55,
-        -this._windDir2.y * 5.2 + this._windDir2.x * side
+        px - this._windDir2.x * 5.2 - this._windDir2.y * side,
+        this.character.position.y + 1.4 + i * 0.45,
+        pz - this._windDir2.y * 5.2 + this._windDir2.x * side
       );
     }
     this.audio.playGustSwell();
   }
+
   fitPortraitFrame() {
     this.camera.zoom = Math.min(1, this.camera.aspect / 0.6);
     this.camera.updateProjectionMatrix();
   }
+
   raycastWindPlane(clientX, clientY, out) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this._pointerNdc.set(
-      (clientX - rect.left) / rect.width * 2 - 1,
+      ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
+    this._dragPlane.constant = -(this.character.position.y + 0.9);
     this._raycaster.setFromCamera(this._pointerNdc, this.camera);
     return this._raycaster.ray.intersectPlane(this._dragPlane, out) !== null;
   }
+
   emitTelemetry() {
-    const dirDeg = (THREE.MathUtils.radToDeg(this.wind.currentDirectionRad) % 360 + 360) % 360;
+    const dirDeg = ((THREE.MathUtils.radToDeg(this.wind.currentDirectionRad) % 360) + 360) % 360;
+    const px = this.character.position.x;
+    const pz = this.character.position.z;
+    sampleBiome(px, pz, this._biomeScratch);
+
+    let movementState = "Poised";
+    if (this.character.isGliding) movementState = "Parasol Gliding";
+    else if (!this.character.grounded) movementState = "Leaping";
+    else if (this.character.inWater) movementState = this.character.speedXZ > 0.3 ? "Wading" : "In Shallows";
+    else if (this.character.isRunning && this.character.speedXZ > 3.2) movementState = "Running";
+    else if (this.character.speedXZ > 0.35) movementState = "Strolling";
+
     this.onTelemetry({
       windSpeedMs: this.wind.currentSpeed,
       windDirectionDeg: dirDeg,
       beaufortLabel: WindEngine.getBeaufortLabel(this.wind.currentSpeed),
       compassLabel: WindEngine.getCompassLabel(dirDeg),
       gustIntensity: this.wind.gustIntensity,
-      squallWarning: this.wind.squallWarning,
+      weatherLabel: this.weather.activeWeatherLabel,
+      timePhaseLabel: this.weather.timePhaseLabel,
+      clockLabel: this.weather.formatClock(),
+      timeOfDay: this.weather.timeOfDay,
+      rainIntensity: this.weather.rainIntensity,
+      biomeLabel: this._biomeScratch.label || "Argenteuil Meadow",
+      movementState,
+      speedMs: this.character.speedXZ,
+      onBridge: this.character.onBridge,
+      bridgeStyle: this.character.bridgeStyle,
+      hasStartedExploring: this.hasStartedExploring,
       score: this.score,
       bestScore: this.bestScore,
       streak: this.streak,
-      stability: this.stability,
-      aeroStatus: this.aeroStatus,
-      gameOver: this.gameOver
     });
   }
+
   afterDraw(cb) {
     const gl = this.renderer.getContext();
     if (typeof gl.fenceSync === "function") {
@@ -587,6 +1097,7 @@ class MonetSceneController {
       this.frameId = window.setTimeout(cb, 80);
     }
   }
+
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
@@ -598,17 +1109,23 @@ class MonetSceneController {
     const dom = this.renderer.domElement;
     dom.removeEventListener("pointerdown", this.handlePointerDown);
     dom.removeEventListener("pointermove", this.handlePointerMove);
+    dom.removeEventListener("wheel", this.handleWheel);
     dom.removeEventListener("webglcontextlost", this.handleContextLost);
     dom.removeEventListener("webglcontextrestored", this.handleContextRestored);
     this.controls.removeEventListener("start", this.handleControlsStart);
     this.controls.dispose();
     this.audio.dispose();
-    this.hillside.dispose();
+    this.world.dispose();
+    this.foliageCarpet.dispose();
+    this.water.dispose();
     this.camille.dispose();
     this.jean.dispose();
     this.windVisuals.dispose();
+    this.weatherVisuals.dispose();
+    this.wildlife.dispose();
     this.sunLight.shadow.dispose();
     this.skyMaterial.dispose();
+    this.skyDome.geometry.dispose();
     this.textures.dispose();
     this.envTexture.dispose();
     this.composer?.dispose();
@@ -618,6 +1135,5 @@ class MonetSceneController {
     }
   }
 }
-export {
-  MonetSceneController
-};
+
+export { MonetSceneController };
