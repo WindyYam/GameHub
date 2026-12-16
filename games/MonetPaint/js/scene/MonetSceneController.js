@@ -31,9 +31,11 @@ import {
 
 const CAMERA_PRESETS = {
   // Faithfully reproduces Monet's iconic monumental low-angle uphill framing from the meadow
+  // Y values include +1.08 m to follow the raised starting crest (groundHeightAt), so Camille
+  // keeps the same framing relative to the camera as before the hill was raised.
   monet: {
-    position: new THREE.Vector3(-0.258, 1.635, 6.06),
-    target: new THREE.Vector3(0.16, 1.82, 0),
+    position: new THREE.Vector3(-0.258, 2.715, 6.06),
+    target: new THREE.Vector3(0.16, 2.9, 0),
     fov: 40,
   },
   meadow: {
