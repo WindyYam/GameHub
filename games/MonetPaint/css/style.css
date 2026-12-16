@@ -8,6 +8,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
@@ -55,3 +57,5 @@ input[type="range"].atelier-slider::-moz-range-thumb {
   border: 2px solid #f7f3e8;
   box-shadow: 0 1px 3px rgba(15, 25, 35, 0.35);
 }
+
+#app.h-screen { height: 100dvh; }

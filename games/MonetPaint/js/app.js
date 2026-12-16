@@ -2,6 +2,7 @@
 // Wires Promenade gameplay, weather & light controls, and Gallery tools
 // to the Three.js MonetSceneController.
 import { MonetSceneController } from "./scene/MonetSceneController.js";
+import { createTouchControls } from "./ui/touchControls.js";
 
 const INITIAL_SETTINGS = {
   mode: "play",
@@ -141,6 +142,7 @@ const state = {
 };
 
 let controller = null;
+let touchControls = null;
 
 // ---------------------------------------------------------------------------
 // DOM references
@@ -447,6 +449,7 @@ function render() {
   renderUtilities();
   renderReference();
   renderTelemetry();
+  touchControls?.update();
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +521,27 @@ try {
   );
   // Expose controller for clean debugging / verification
   window.__monetController = controller;
+
+  // Phones / tablets: virtual joystick + Jump / Run / Gust buttons, compact HUD
+  touchControls = createTouchControls({
+    getController: () => controller,
+    getMode: () => state.settings.mode,
+    isDockOpen: () => state.dockExpanded,
+  }, { force: new URLSearchParams(location.search).has("touch") });
+  if (touchControls) {
+    state.hudExpanded = false;
+    el.onboardingHint.innerHTML =
+      '<strong class="font-semibold text-[#1a2733]">Stick</strong> Walk (rim = run) · ' +
+      '<strong class="font-semibold text-[#1a2733]">Hold Jump</strong> Glide · ' +
+      '<strong class="font-semibold text-[#1a2733]">Drag</strong> Look · ' +
+      '<strong class="font-semibold text-[#1a2733]">Pinch</strong> Zoom';
+    el.playHint.innerHTML =
+      '<strong class="font-semibold text-[#1a2733]">Stick</strong> Walk (push to the rim to run) · ' +
+      '<strong class="font-semibold text-[#1a2733]">Hold Jump</strong> Parasol Glide · ' +
+      '<strong class="font-semibold text-[#1a2733]">Drag</strong> Orbit · ' +
+      '<strong class="font-semibold text-[#1a2733]">Pinch</strong> Zoom';
+    el.dockToggleLabel.dataset.touch = "1";
+  }
 } catch (err) {
   console.error("Promenade: scene failed to start", err);
   el.mount.replaceChildren();
@@ -527,5 +551,4 @@ try {
     "This painting needs WebGL 2, which this browser or device does not support. Try a newer browser.";
   el.mount.appendChild(msg);
 }
-
 render();

@@ -104,6 +104,12 @@ class MonetSceneController {
     this.pointerDraggingWind = false;
     this.lastWindWorldPos = new THREE.Vector3();
     this.keysPressed = new Set();
+    // Touch / on-screen control state (virtual joystick + buttons)
+    this.touchAxis = { x: 0, y: 0 };
+    this.touchRunLatched = false;
+    this.touchJumpHeld = false;
+    this.activePointers = new Map(); // pointerId -> {x, y} for canvas touches (look + pinch zoom)
+    this._pinchDist = 0;
 
     // Exploration collectibles / score
     this.score = 0;
@@ -395,6 +401,11 @@ class MonetSceneController {
       }
 
       if (this.settings.mode === "play") {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activePointers.size === 2) {
+          const [a, b] = [...this.activePointers.values()];
+          this._pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+        }
         this.draggingCamera = true;
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
@@ -432,6 +443,28 @@ class MonetSceneController {
         return;
       }
 
+      const tracked = this.activePointers.get(e.pointerId);
+      if (tracked && this.activePointers.size >= 2 && this.settings.mode === "play") {
+        // Two-finger pinch zooms the follow camera
+        tracked.x = e.clientX;
+        tracked.y = e.clientY;
+        const [a, b] = [...this.activePointers.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (this._pinchDist > 0) {
+          this.followDistance = THREE.MathUtils.clamp(
+            this.followDistance - (d - this._pinchDist) * 0.022,
+            3.4,
+            13.5
+          );
+        }
+        this._pinchDist = d;
+        return;
+      }
+      if (tracked) {
+        tracked.x = e.clientX;
+        tracked.y = e.clientY;
+      }
+
       if (this.draggingCamera && this.settings.mode === "play") {
         const dx = e.clientX - this.lastPointerX;
         const dy = e.clientY - this.lastPointerY;
@@ -442,12 +475,27 @@ class MonetSceneController {
       }
     };
 
-    this.handlePointerUp = () => {
+    this.handlePointerUp = (e) => {
       if (this.pointerDraggingWind) {
         this.pointerDraggingWind = false;
         this.controls.enabled = this.settings.mode === "sandbox" && this.settings.sandboxTool !== "wind";
       }
-      this.draggingCamera = false;
+      // Only canvas pointers affect camera dragging (joystick/button releases must not)
+      if (e && this.activePointers.has(e.pointerId)) {
+        this.activePointers.delete(e.pointerId);
+        this._pinchDist = 0;
+        if (this.activePointers.size === 0) {
+          this.draggingCamera = false;
+        } else {
+          // Resume single-finger look from the remaining pointer without a jump
+          const rest = [...this.activePointers.values()][0];
+          this.lastPointerX = rest.x;
+          this.lastPointerY = rest.y;
+        }
+      } else if (!e) {
+        this.activePointers.clear();
+        this.draggingCamera = false;
+      }
     };
 
     this.handleWheel = (e) => {
@@ -492,8 +540,36 @@ class MonetSceneController {
     dom.addEventListener("pointermove", this.handlePointerMove);
     dom.addEventListener("wheel", this.handleWheel, { passive: false });
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("pointercancel", this.handlePointerUp);
     dom.addEventListener("webglcontextlost", this.handleContextLost, false);
     dom.addEventListener("webglcontextrestored", this.handleContextRestored, false);
+  }
+
+  // ---- On-screen touch controls API (used by js/ui/touchControls.js) ----
+  setTouchMove(x, y) {
+    this.touchAxis.x = x;
+    this.touchAxis.y = y;
+    if ((x || y) && this.settings.mode === "play" && !this.hasStartedExploring) {
+      this.beginPromenadeCamera();
+    }
+  }
+
+  setTouchRun(on) {
+    this.touchRunLatched = !!on;
+  }
+
+  setTouchJump(down) {
+    if (this.settings.mode === "play") {
+      if (down) {
+        if (!this.hasStartedExploring) this.beginPromenadeCamera();
+        this.character.queueJump();
+      } else {
+        this.character.releaseJump();
+      }
+      this.touchJumpHeld = !!down;
+    } else if (down) {
+      this.triggerManualGust();
+    }
   }
 
   beginPromenadeCamera() {
@@ -629,14 +705,25 @@ class MonetSceneController {
         this.followYaw -= 1.75 * dt;
       }
 
-      const fwd =
+      const touchMag = Math.hypot(this.touchAxis.x, this.touchAxis.y);
+      const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+      const fwd = clamp1(
         (this.keysPressed.has("KeyW") || this.keysPressed.has("ArrowUp") ? 1 : 0) -
-        (this.keysPressed.has("KeyS") || this.keysPressed.has("ArrowDown") ? 1 : 0);
-      const right =
+          (this.keysPressed.has("KeyS") || this.keysPressed.has("ArrowDown") ? 1 : 0) +
+          this.touchAxis.y
+      );
+      const right = clamp1(
         (this.keysPressed.has("KeyD") || this.keysPressed.has("ArrowRight") ? 1 : 0) -
-        (this.keysPressed.has("KeyA") || this.keysPressed.has("ArrowLeft") ? 1 : 0);
-      const run = this.keysPressed.has("ShiftLeft") || this.keysPressed.has("ShiftRight");
-      const jumpHeld = this.keysPressed.has("Space");
+          (this.keysPressed.has("KeyA") || this.keysPressed.has("ArrowLeft") ? 1 : 0) +
+          this.touchAxis.x
+      );
+      // Pushing the stick to its rim (or latching the Run button) runs
+      const run =
+        this.keysPressed.has("ShiftLeft") ||
+        this.keysPressed.has("ShiftRight") ||
+        this.touchRunLatched ||
+        touchMag > 0.92;
+      const jumpHeld = this.keysPressed.has("Space") || this.touchJumpHeld;
 
       this.character.update(
         dt,
@@ -1113,6 +1200,7 @@ class MonetSceneController {
     window.removeEventListener("keydown", this.handleKeyDown);
     window.removeEventListener("keyup", this.handleKeyUp);
     window.removeEventListener("pointerup", this.handlePointerUp);
+    window.removeEventListener("pointercancel", this.handlePointerUp);
     const dom = this.renderer.domElement;
     dom.removeEventListener("pointerdown", this.handlePointerDown);
     dom.removeEventListener("pointermove", this.handlePointerMove);
