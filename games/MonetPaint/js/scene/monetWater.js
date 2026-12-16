@@ -221,45 +221,54 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
         return v;
       }
 
-      // Organic Impressionist water heightfield:
-      // Combines 6 non-axis-aligned dispersive wave trains + C2 rotated dual-phase flow advection
-      // for fluid Monet water ripples with ZERO grid-line artifacts!
-      float sampleFlowHeight(vec2 worldXZ, vec2 flowDir, float t, float windFactor, float pondAmt) {
+      float fbm2(vec2 p) {
+        float v = vnoise(p) * 0.62;
+        p = mat2(0.809, 0.588, -0.588, 0.809) * p * 2.07 + vec2(17.13, -11.47);
+        return v + vnoise(p) * 0.38;
+      }
+
+      // Organic Impressionist water heightfield. Deliberately built WITHOUT periodic wave trains:
+      // every layer is aperiodic noise, so no stripe pattern ever repeats across the river.
+      //   1. broad current swell, dual-phase advected along the river flow
+      //   2. wind wavelets: ridged noise (sharp crests, round troughs) drifting downwind, their
+      //      domain warped by the swell so crests curve and break up into separate dabs
+      //   3. a finer crossing wavelet set + capillary shiver, filtered out with distance so far
+      //      water settles into calm broad strokes instead of shimmering
+      float sampleFlowHeight(vec2 worldXZ, vec2 flowDir, float t, float windFactor, float pondAmt, float distCam) {
         float cycleRate = mix(0.22, 0.09, pondAmt);
         float phase0 = fract(t * cycleRate);
         float phase1 = fract(t * cycleRate + 0.5);
         float blend = abs(2.0 * phase0 - 1.0);
-
         float driftScale = mix(2.0, 0.45, pondAmt);
-        vec2 drift0 = flowDir * (phase0 * driftScale);
-        vec2 drift1 = flowDir * (phase1 * driftScale);
+        vec2 pS = worldXZ * 0.42;
+        float swell = mix(
+          fbm2(pS - flowDir * (phase0 * driftScale)),
+          fbm2(pS - flowDir * (phase1 * driftScale) + vec2(7.31, -3.77)),
+          blend
+        );
 
-        vec2 p0 = worldXZ * 0.46 - drift0;
-        vec2 p1 = worldXZ * 0.46 - drift1;
-        float hFlow = mix(fbm3(p0), fbm3(p1), blend);
+        vec2 warp = vec2(swell - 0.5, 0.5 - swell) * 1.7;
+        float chop = 0.0;
 
-        // Multi-directional Impressionist capillary & breeze wave trains (smooth analytical sines!)
-        float wT = t * 1.85 + uWindPhase * 0.12;
-        vec2 wDir = normalize(uWindDir + vec2(1e-4, 0.0));
-        vec2 wPerp = vec2(-wDir.y, wDir.x);
+        float fadeA = 1.0 - smoothstep(140.0, 480.0, distCam);
+        if (fadeA > 0.01) {
+          float r = 1.0 - abs(2.0 * vnoise(worldXZ * 1.05 - uWindTravel * 0.045 + warp) - 1.0);
+          chop += (r * r - 0.33) * 0.20 * fadeA;
+        }
+        float fadeB = 1.0 - smoothstep(45.0, 190.0, distCam);
+        if (fadeB > 0.01) {
+          vec2 pB = mat2(0.737, 0.676, -0.676, 0.737) * worldXZ * 2.27
+            - uWindTravel * 0.071 - warp * 1.7 + vec2(t * 0.11, -t * 0.07);
+          chop += (0.5 - abs(2.0 * vnoise(pB) - 1.0)) * 0.085 * fadeB;
+        }
+        float fadeC = 1.0 - smoothstep(14.0, 60.0, distCam);
+        if (fadeC > 0.01) {
+          vec2 pC = mat2(0.588, -0.809, 0.809, 0.588) * worldXZ * 5.3
+            + vec2(-t * 0.42, t * 0.31) + warp * 2.5;
+          chop += (vnoise(pC) - 0.5) * 0.036 * fadeC;
+        }
 
-        // Domain-warp wave phase softly with organic flow noise so wavelets break into Monet dabs!
-        float warp = (hFlow - 0.5) * 2.15;
-
-        vec2 d1 = normalize(wDir * 0.94 + wPerp * 0.34);
-        vec2 d2 = normalize(wDir * 0.86 - wPerp * 0.51);
-        vec2 d3 = normalize(flowDir * 0.78 + wPerp * 0.62);
-        vec2 d4 = normalize(wDir * 0.42 + wPerp * 0.91);
-        vec2 d5 = normalize(flowDir * 0.91 - wDir * 0.41);
-
-        float wave1 = sin(dot(worldXZ, d1) * 2.35 - wT * 1.15 + warp) * 0.14;
-        float wave2 = sin(dot(worldXZ, d2) * 3.70 - wT * 1.55 - warp * 0.85) * 0.095;
-        float wave3 = sin(dot(worldXZ, d3) * 5.45 - t * 2.45 + warp * 1.15) * 0.055;
-        float wave4 = cos(dot(worldXZ, d4) * 7.80 - wT * 2.10 + warp * 0.7) * 0.032;
-        float wave5 = sin(dot(worldXZ, d5) * 1.35 - t * 0.92 + warp * 0.6) * 0.11;
-
-        float waveSum = (wave1 + wave2 + wave3 + wave4 + wave5) * (0.52 + windFactor * 0.62);
-        return hFlow * 0.52 + 0.25 + waveSum * mix(1.0, 0.55, pondAmt);
+        return swell * 0.55 + 0.225 + chop * (0.45 + windFactor * 0.62) * mix(1.0, 0.5, pondAmt);
       }
 
       // Procedural concentric expanding raindrop ripples on the water surface
@@ -328,16 +337,15 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
         // Wind cat's-paws (gentle drifting gust patches ruffling the river)
         float catsPaw = smoothstep(0.34, 0.80, fbm3(vWorldPos.xz * 0.14 - uWindTravel * 0.032)) * (0.28 + uGustIntensity * 0.72);
 
-        // TRUE symmetric central-difference gradient (eliminates directional bias & grid artifacts!)
-        float eps = 0.14;
-        float hC = sampleFlowHeight(vWorldPos.xz, flowDir, uTime, windFactor, vPond);
-        float hXp = sampleFlowHeight(vWorldPos.xz + vec2(eps, 0.0), flowDir, uTime, windFactor, vPond);
-        float hXm = sampleFlowHeight(vWorldPos.xz - vec2(eps, 0.0), flowDir, uTime, windFactor, vPond);
-        float hZp = sampleFlowHeight(vWorldPos.xz + vec2(0.0, eps), flowDir, uTime, windFactor, vPond);
-        float hZm = sampleFlowHeight(vWorldPos.xz - vec2(0.0, eps), flowDir, uTime, windFactor, vPond);
+        // Surface slope from finite differences of the C2-smooth heightfield. The step widens with
+        // distance so far-away slopes are pre-filtered instead of aliasing into sparkle noise.
+        float eps = 0.10 + distCam * 0.004;
+        float hC = sampleFlowHeight(vWorldPos.xz, flowDir, uTime, windFactor, vPond, distCam);
+        float hX = sampleFlowHeight(vWorldPos.xz + vec2(eps, 0.0), flowDir, uTime, windFactor, vPond, distCam);
+        float hZ = sampleFlowHeight(vWorldPos.xz + vec2(0.0, eps), flowDir, uTime, windFactor, vPond, distCam);
 
         float waveAmp = (0.34 + windFactor * 0.34 + catsPaw * 0.26) * mix(1.0, 0.42, vPond);
-        vec2 rippleN = vec2((hXp - hXm) / (2.0 * eps), (hZp - hZm) / (2.0 * eps)) * waveAmp;
+        vec2 rippleN = vec2(hX - hC, hZ - hC) / eps * waveAmp;
 
         // Raindrop concentric ripples
         vec2 rainN = rainRipples(vWorldPos.xz, uTime, uRainIntensity);
@@ -427,11 +435,17 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
         float brushMix = uBrushIntensity;
 
         // Organic Impressionist horizontal brushstroke undulation tied to water wavelets
-        float strokeNoise = fbm3(vec2(vWorldPos.x * 0.85, vWorldPos.z * 2.15) - flowDir * uTime * 0.25);
+        // (drifts by a bounded flow phase + a fixed heading: scaling a per-pixel flow direction by
+        // ever-growing time would shear this noise into streaky garbage around river bends)
+        float strokeNoise = fbm3(vec2(vWorldPos.x * 0.85, vWorldPos.z * 2.15)
+          - flowDir * sin(uTime * 0.13) * 0.6 - vec2(uTime * 0.11, uTime * 0.07));
         float horizShimmer = (strokeNoise - 0.5) * 0.014 * brushMix * mix(1.0, 0.65, vPond);
+        // Ripples smear a reflection mostly along its vertical axis (long wavering streaks under
+        // trees, posts and sunlit clouds) and only slightly sideways.
+        float slopeAmt = rippleN.x * 0.6 + rippleN.y * 0.8;
         vec2 distort = vec2(
-          rippleN.x * (0.044 + 0.020 * brushMix) + horizShimmer,
-          rippleN.y * (0.028 + 0.014 * brushMix)
+          rippleN.x * (0.026 + 0.014 * brushMix) + horizShimmer,
+          slopeAmt * (0.048 + 0.022 * brushMix)
         );
 
         vec2 reflUvA = clamp(baseReflUv + distort, vec2(0.004), vec2(0.996));
@@ -488,12 +502,24 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
 
         vec3 col = mix(waterBody * skyLit, reflCol, fresnel);
 
-        // Smooth broken-color Monet horizontal wave-crest brushstroke dabs + sunlit wake glints
-        float crestMask = smoothstep(0.60, 0.86, hC + (strokeNoise - 0.5) * 0.25);
-        vec3 crestDay = mix(vec3(0.52, 0.72, 0.82), vec3(0.96, 0.78, 0.50), uGoldenFactor * 0.85);
+        // Broken-colour Monet brushwork: instead of one blended tone, lay separate dabs of unmixed
+        // pigment side by side. Sky-lit crests take cerulean (apricot at Golden Hour), troughs take
+        // deep viridian/ultramarine, and a slow hue drift scatters lavender-rose notes between them.
+        float dabFade = 1.0 - smoothstep(160.0, 520.0, distCam) * 0.6;
+        float crestMask = smoothstep(0.58, 0.80, hC + (strokeNoise - 0.5) * 0.25);
+        float troughMask = 1.0 - smoothstep(0.26, 0.46, hC - (strokeNoise - 0.5) * 0.20);
+        float hueDrift = fbm3(vWorldPos.xz * vec2(0.31, 0.52) + vec2(41.7, 9.3) - uWindTravel * 0.004);
+        vec3 crestDay = mix(vec3(0.56, 0.75, 0.86), vec3(0.98, 0.79, 0.52), uGoldenFactor * 0.85);
+        crestDay = mix(crestDay, mix(vec3(0.74, 0.70, 0.88), vec3(0.97, 0.70, 0.66), uGoldenFactor), smoothstep(0.52, 0.74, hueDrift) * 0.6);
         vec3 crestNight = vec3(0.30, 0.48, 0.70) * (0.45 + uMoonIntensity * 0.75);
         vec3 crestPigment = mix(crestDay, crestNight, uNightFactor);
-        col = mix(col, crestPigment, crestMask * 0.14 * brushMix * (0.5 + catsPaw * 0.5));
+        crestPigment = mix(crestPigment, crestPigment * vec3(0.62, 0.68, 0.74), uCloudCover * 0.6);
+        vec3 troughDay = mix(vec3(0.05, 0.22, 0.21), vec3(0.09, 0.14, 0.34), smoothstep(0.34, 0.66, hueDrift));
+        troughDay = mix(troughDay, vec3(0.17, 0.10, 0.24), uGoldenFactor * 0.6);
+        vec3 troughPigment = mix(troughDay, vec3(0.012, 0.03, 0.08), uNightFactor);
+        float dabStrength = brushMix * dabFade * mix(1.0, 0.6, vPond);
+        col = mix(col, troughPigment, troughMask * 0.20 * dabStrength);
+        col = mix(col, crestPigment, crestMask * (0.16 + catsPaw * 0.14) * dabStrength);
         col += mix(uSunColor, vec3(0.72, 0.86, 1.0), uNightFactor) * clamp(wakeHighlight, 0.0, 1.2) * (0.28 + uDaylight * 0.32);
 
         // -----------------------------------------------------------------

@@ -3491,12 +3491,15 @@ export class ImpressionistWorldManager {
     }
 
     const nearDetail = 1 - THREE.MathUtils.smoothstep(Math.hypot(wx, wz), 28, 78);
-    const highFreqField =
-      Math.sin(wz * 0.63 + wx * 0.38 + Math.sin(wx * 0.25)) +
-      0.55 * Math.sin(wx * 0.81 - wz * 0.4);
+    // Wheat-gold and viridian-shadow patches come from aperiodic noise. (Sine waves here repeat
+    // every ~8m and printed a regular lattice of yellow patches and dark spots across the meadow.)
+    const highFreqField = Math.max(
+      -1.55,
+      Math.min(1.55, (fbm2(wx * 0.105 + 31.7, wz * 0.105 - 17.2, 3) - 0.5) * 6.4)
+    );
     const broadField =
       (fbm2(wx * 0.016 + 11.3, wz * 0.016 - 5.7, 2) - 0.5) * 2.4 +
-      Math.sin(wx * 0.028 + wz * 0.019) * 0.35;
+      (fbm2(wx * 0.0055 - 7.9, wz * 0.0055 + 23.1, 2) - 0.5) * 1.5;
     const field = broadField + highFreqField * (0.24 + 0.76 * nearDetail);
 
     outCol.copy(cMidMeadow).lerp(cWheat, THREE.MathUtils.smoothstep(field, 0.24, 0.85));

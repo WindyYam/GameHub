@@ -638,7 +638,7 @@ const _pondScratch = {};
 
 function _evalTerrain(x, z, riv, pond) {
   // 1. EXACT original Monet hillside formula from hillsideTerrain.js
-  const crest = Math.exp(-Math.pow((z - 0.05) * 0.22, 2)) * 1.22;
+  const crest = Math.exp(-Math.pow((z - 0.05) * 0.17, 2)) * 2.3;
   const frontSlope = -Math.max(0, z - 0.35) * 0.21;
   const backSlope = -Math.max(0, -z - 0.45) * 0.25;
   const roll =

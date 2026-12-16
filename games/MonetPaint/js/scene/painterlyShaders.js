@@ -18,51 +18,53 @@ float monetMistNoise(vec2 p) {
   );
 }
 
-float monetMistFbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.809, 0.588, -0.588, 0.809);
-  for (int i = 0; i < 3; i++) {
-    v += a * monetMistNoise(p);
-    p = rot * p * 2.03 + vec2(13.7, -9.2);
-    a *= 0.5;
-  }
-  return v;
+// Two rotated octaves: broad drifting banks broken up by smaller wisps.
+float monetMistBank(vec2 p) {
+  float n = monetMistNoise(p) * 0.64;
+  p = mat2(0.809, 0.588, -0.588, 0.809) * p * 2.17 + vec2(13.7, -9.2);
+  return n + monetMistNoise(p) * 0.36;
 }
 
+// Local mist density at a point INSIDE the air volume (not on a surface): a ground-hugging layer
+// thinning exponentially with altitude, modulated by wind-drifted banks.
+float monetMistDensity(vec3 p, vec2 flow, float falloff, float layerBase, float patchAmt) {
+  float bank = monetMistBank(p.xz * 0.030 - flow + p.y * 0.035);
+  float patchy = mix(1.0, mix(0.30, 1.75, smoothstep(0.30, 0.72, bank)), patchAmt);
+  return exp(-falloff * max(p.y - layerBase, -2.0)) * patchy;
+}
+
+// Volumetric mist: optical depth is integrated ALONG THE VIEW RAY from the eye to the surface,
+// through a world-anchored density field. Fog therefore depends only on the air in front of a
+// surface, never on the surface itself, so an object can no longer be tinted as a fog-coloured
+// cutout while its neighbours stay clear. The three slabs have fixed distance bounds: two
+// surfaces on the same ray share the near slabs, so the farther one is always at least as veiled.
 float evalGroundMistFactor(vec3 worldPos, float fogDist, float fogDens, vec2 windTravel, float time) {
-  vec2 flowA = windTravel * 0.022 + vec2(time * 0.015, -time * 0.010);
-  vec2 flowB = windTravel * 0.036 + vec2(-time * 0.012, time * 0.018);
-  float bankA = monetMistFbm(worldPos.xz * 0.032 - flowA);
-  float wispB = monetMistFbm(worldPos.xz * 0.088 - flowB + vec2(bankA * 1.4, -bankA * 1.1));
-  float mistField = bankA * 0.60 + wispB * 0.40;
-  // Floor scales with mist strength: in real fog banks every surface gets veiled, otherwise a
-  // surface standing in a thick pocket reads as a ghost-shaped cutout against clear neighbours.
-  float unevenFloor = mix(0.05, 0.5, clamp((fogDens - 0.014) / 0.022, 0.0, 1.0));
-  float uneven = mix(unevenFloor, 1.0, smoothstep(0.26, 0.78, mistField));
-  uneven = mix(uneven, 0.82, smoothstep(380.0, 980.0, fogDist));
-
   float mistIntensity = clamp((fogDens - 0.014) / 0.022, 0.0, 1.0);
-  float baseHeight = -0.6 + mistIntensity * 3.8 + (mistField - 0.5) * 2.8;
-  float hAbove = max(0.0, worldPos.y - baseHeight);
-  float falloffRate = mix(0.32, 0.14, mistIntensity);
-  float topEdge = 6.5 + mistIntensity * 8.0;
-  float topFade = 24.0 + mistIntensity * 16.0;
-  float heightMask = exp(-hAbove * falloffRate) * (1.0 - smoothstep(topEdge, topFade, worldPos.y));
-  // Don't let fog stop dead at a hard height: canopies above trunks keep a share of the veil.
-  heightMask = mix(heightMask, 1.0, 0.45 * mistIntensity);
+  float sigma = 0.002 + 0.022 * mistIntensity * sqrt(mistIntensity);
+  float falloff = mix(0.22, 0.10, mistIntensity);
+  float layerBase = -1.0 + 3.5 * mistIntensity;
+  vec2 flow = windTravel * 0.026 + vec2(time * 0.016, -time * 0.011);
 
-  float distRate = fogDens * (1.35 + mistIntensity * 1.45);
-  float distFactor = 1.0 - exp(-distRate * distRate * fogDist * fogDist * 2.4);
-  float nearWisps = smoothstep(5.0, 26.0, fogDist) * mistIntensity * 0.45;
-  float valleyMist = (distFactor + nearWisps) * heightMask * uneven;
-  float distHaze = (1.0 - exp(-fogDens * 0.095 * max(0.0, fogDist - 40.0))) * smoothstep(45.0, 320.0, fogDist) * (0.38 + 0.48 * mistIntensity);
-  // Volumetric mist billboards (weatherVisuals.js) are depth-tested, so any object standing in
-  // front of a patch used to punch a crisp, un-misted silhouette through the veil. Give every
-  // distant surface a height/noise-independent veil matching the patch opacity so objects in
-  // front of a patch blend with the surrounding mist instead of cutting a hole in it.
-  float patchVeil = (0.07 + 0.55 * mistIntensity) * smoothstep(20.0, 110.0, fogDist);
-  return clamp(max(max(valleyMist, distHaze), patchVeil), 0.0, 0.94);
+  vec3 ray = worldPos - cameraPosition;
+  float rayLen = max(length(ray), 1e-3);
+  vec3 dir = ray / rayLen;
+
+  float len0 = min(rayLen, 18.0);
+  float len1 = clamp(rayLen - 18.0, 0.0, 42.0);
+  float len2 = max(rayLen - 60.0, 0.0);
+  float od = len0 * monetMistDensity(cameraPosition + dir * (len0 * 0.5), flow, falloff, layerBase, 1.0);
+  if (len1 > 0.0) {
+    od += len1 * monetMistDensity(cameraPosition + dir * (18.0 + len1 * 0.5), flow, falloff, layerBase, 1.0);
+  }
+  if (len2 > 0.0) {
+    // Far slab: banks blur into an even veil with distance; altitude is taken at the true midpoint.
+    vec3 pFar = cameraPosition + dir * (60.0 + min(len2, 150.0) * 0.5);
+    pFar.y = cameraPosition.y + dir.y * (60.0 + len2 * 0.5);
+    od += len2 * monetMistDensity(pFar, flow, falloff, layerBase, 1.0 - smoothstep(90.0, 420.0, len2));
+  }
+  // Ground layer + a thin altitude-independent aerial haze
+  od = sigma * (0.84 * od + 0.16 * rayLen);
+  return clamp(1.0 - exp(-od), 0.0, 0.94);
 }
 `;
 
@@ -1068,8 +1070,10 @@ function applyImpressionistShading(material, shared, options = {}) {
             float alongW = dot(wp, uWindDir);
             float acrossW = wp.x * (-uWindDir.y) + wp.y * uWindDir.x;
             float wPhase = uTime * 1.2 + uWindPhase * 0.31;
-            float mWave = sin(alongW * 0.55 - wPhase + sin(acrossW * 0.38) * 1.15) * 0.65
-                        + sin(alongW * 1.25 - wPhase * 1.32 + acrossW * 0.72) * 0.35;
+            // Noise-warped phase: straight, evenly spaced wave fronts read as ruled stripes on far hills
+            float waveWarp = impNoise(wp * 0.038 + vec2(5.3, 1.9)) * 8.0;
+            float mWave = sin(alongW * 0.55 - wPhase + sin(acrossW * 0.38) * 1.15 + waveWarp) * 0.65
+                        + sin(alongW * 1.25 - wPhase * 1.32 + acrossW * 0.72 - waveWarp * 1.7) * 0.35;
             float waveCrest = clamp(mWave * 0.5 + 0.5, 0.0, 1.0);
 
             // 2. Multi-scale wind-swept Impressionist grass-blade tuft texture (strengthens as 3D grass fades out!)
@@ -1152,6 +1156,28 @@ function applyImpressionistShading(material, shared, options = {}) {
       `
     );
 
+    if (meadowTerrain) {
+      // The meadow brush texture tiles every 2.25m, which shows as a grid of identical squares from
+      // any distance. Sample it twice with offsets picked per region by low-frequency noise and
+      // cross-fade between them, so no two neighbouring patches of ground show the same strokes.
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <map_fragment>",
+        /* glsl */ `
+        #ifdef USE_MAP
+          {
+            float tileIdx = impNoise(vImpWorldPos.xz * 0.06 + vec2(11.7, 4.3)) * 8.0;
+            float tileA = floor(tileIdx);
+            float tileF = tileIdx - tileA;
+            vec4 layA = texture2D(map, vMapUv + sin(vec2(3.0, 7.0) * tileA));
+            vec4 layB = texture2D(map, vMapUv + sin(vec2(3.0, 7.0) * (tileA + 1.0)));
+            vec3 layDiff = layA.rgb - layB.rgb;
+            diffuseColor *= mix(layA, layB, smoothstep(0.2, 0.8, tileF - 0.1 * (layDiff.r + layDiff.g + layDiff.b)));
+          }
+        #endif
+        `
+      );
+    }
+
     shader.fragmentShader = replaceFogChunk(shader.fragmentShader, "vImpWorldPos");
   };
   return material;
@@ -1201,6 +1227,23 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
       varying float vBladeTip;
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
+      varying float vPatchLight;
+
+      float grassVHash(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float grassVNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(grassVHash(i), grassVHash(i + vec2(1.0, 0.0)), u.x),
+          mix(grassVHash(i + vec2(0.0, 1.0)), grassVHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
     ` + shader.vertexShader;
 
     shader.vertexShader = shader.vertexShader.replace(
@@ -1215,9 +1258,18 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
         float along = dot(instOrigin.xz, uWindDir);
         float across = instOrigin.x * (-uWindDir.y) + instOrigin.z * uWindDir.x;
 
+        // Aperiodic per-clump terms (evaluated once per vertex from the clump origin):
+        //  - waveWarp bends the wind-wave fronts so they roll through as uneven gust lines instead
+        //    of evenly spaced parallel stripes
+        //  - vPatchLight is the sunlit/shaded tuft mottling (noise patches + per-clump jitter)
+        float waveWarp = grassVNoise(instOrigin.xz * 0.05 + vec2(3.1, 7.7)) * 8.0;
+        vPatchLight = clamp(
+          grassVNoise(instOrigin.xz * 0.62 + vec2(19.4, -6.2)) * 0.78 + grassVHash(instOrigin.xz * 7.31) * 0.34 - 0.06,
+          0.0, 1.0);
+
         float phase = uTime * 1.2 + uWindPhase * 0.31;
-        float wave1 = sin(along * 1.6 - phase + sin(across * 1.30) * 1.15);
-        float wave2 = sin(along * 3.2 - phase * 1.38 + across * 1.28);
+        float wave1 = sin(along * 1.6 - phase + sin(across * 1.30) * 1.15 + waveWarp);
+        float wave2 = sin(along * 3.2 - phase * 1.38 + across * 1.28 - waveWarp * 1.6);
         float microFlutter = sin(instOrigin.x * 4.8 + instOrigin.z * 4.1 - phase * 2.3);
 
         vWaveCrest = clamp(wave1 * 0.5 + 0.5, 0.0, 1.0);
@@ -1279,6 +1331,7 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
       varying float vBladeTip;
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
+      varying float vPatchLight;
 
       float grassHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -1337,7 +1390,7 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
       /* glsl */ `
         {
           vec2 p = vGrassWorld.xz;
-          float patchLight = 0.5 + 0.24 * sin(p.x * 3.7 + p.y * 2.5) + 0.26 * sin(p.y * 6.5 - p.x * 2.3);
+          float patchLight = vPatchLight;
           float cloudVal = grassNoise(p * 0.024 - uWindTravel * 0.0085);
           float cloudDim = mix(1.0, 0.72, smoothstep(0.44 - uCloudCover * 0.22, 0.80, cloudVal) * (0.10 + uCloudCover * 0.58));
           float sunVis = (1.0 - uCloudCover * 0.68) * cloudDim * max(uDaylight, uGoldenFactor * 0.92);

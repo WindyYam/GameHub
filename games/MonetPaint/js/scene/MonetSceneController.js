@@ -296,7 +296,16 @@ class MonetSceneController {
 
     // Post-processing Impressionist Kuwahara brushwork & linen canvas pass
     if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
+      // EffectComposer renders into its own offscreen targets, which do not inherit the canvas
+      // `antialias` flag. Give them MSAA explicitly so edges are resolved before the Kuwahara pass.
+      const msaaSamples = Math.min(4, this.renderer.capabilities.maxSamples || 0);
+      const composerTarget = new THREE.WebGLRenderTarget(
+        Math.max(1, Math.round(width * this.renderer.getPixelRatio())),
+        Math.max(1, Math.round(height * this.renderer.getPixelRatio())),
+        { type: THREE.HalfFloatType, samples: msaaSamples }
+      );
+      composerTarget.texture.name = "MonetComposer.rt1";
+      this.composer = new EffectComposer(this.renderer, composerTarget);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.canvasPass = new ShaderPass(ImpressionistCanvasShader);
       this.canvasPass.uniforms.uResolution.value.set(
@@ -312,6 +321,10 @@ class MonetSceneController {
       this.canvasPass = null;
     }
 
+    // Adaptive internal resolution state (see _adaptRenderScale)
+    this.renderScale = 1;
+    this.minRenderScale = 0.55;
+    this._scaleUpDelay = 8000;
     this._bindEvents();
     this.applySettings(initialSettings);
     this.lastFrameTime = performance.now();
@@ -331,9 +344,7 @@ class MonetSceneController {
       this.fitPortraitFrame();
       this.renderer.setSize(width, height);
       if (this.composer && this.canvasPass) {
-        this.composer.setSize(width, height);
-        const pr = this.renderer.getPixelRatio();
-        this.canvasPass.uniforms.uResolution.value.set(width * pr, height * pr);
+        this._applyRenderScale();
       }
     };
 
@@ -601,6 +612,60 @@ class MonetSceneController {
     this.hasStartedExploring = false;
     this.setCameraPreset("monet");
     this.emitTelemetry();
+  }
+
+  /** Far-village LOD groups to hide while rendering the water reflection (cached by child count). */
+  _reflectionHideList() {
+    const kids = this.world.group.children;
+    if (this._reflHideCount !== kids.length) {
+      this._reflHideCount = kids.length;
+      this._reflHide = kids.filter((k) => k.name && k.name.startsWith("VillageLod1_"));
+    }
+    return this._reflHide;
+  }
+
+  /** Effective post-processing pixel ratio = device-capped ratio x adaptive scale. */
+  _applyRenderScale() {
+    if (!this.composer || !this.canvasPass) return;
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    const pr = this.renderer.getPixelRatio() * this.renderScale;
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(width, height);
+    this.canvasPass.uniforms.uResolution.value.set(width * pr, height * pr);
+  }
+
+  /**
+   * Dynamic resolution: if frames keep missing the display refresh, render the scene at a lower
+   * internal resolution (the Kuwahara canvas pass upsamples it, which suits the painterly look);
+   * creep back up when there is sustained headroom. Hysteresis avoids oscillating.
+   */
+  _adaptRenderScale(frameTime) {
+    if (!this.composer || this.disposed) return;
+    if (document.hidden || frameTime > 0.5) return; // ignore tab switches / hitches
+    const a = this._frameEma ?? frameTime;
+    this._frameEma = a + (frameTime - a) * 0.06;
+    const now = performance.now();
+    if (now - (this._lastScaleChange ?? 0) < 1500) return;
+    // Display refresh estimate: best frame interval seen recently
+    this._bestFrame = Math.min(this._bestFrame ?? frameTime, frameTime) * 1.0005 + 1e-6;
+    const target = Math.max(1 / 60, this._bestFrame);
+    let next = this.renderScale;
+    if (this._frameEma > target * 1.12) {
+      next = Math.max(this.minRenderScale, this.renderScale - 0.1);
+    } else if (this._frameEma < target * 1.04 && now - (this._lastScaleDown ?? 0) > this._scaleUpDelay) {
+      next = Math.min(1, this.renderScale + 0.05);
+    }
+    if (Math.abs(next - this.renderScale) > 1e-3) {
+      if (next < this.renderScale) {
+        // Penalise going back up if we just came from above (prevents ping-pong)
+        this._scaleUpDelay = now - (this._lastScaleDown ?? 0) < 12000 ? Math.min(60000, this._scaleUpDelay * 2) : 8000;
+        this._lastScaleDown = now;
+      }
+      this.renderScale = next;
+      this._lastScaleChange = now;
+      this._applyRenderScale();
+    }
   }
 
   tick = () => {
@@ -994,9 +1059,19 @@ class MonetSceneController {
 
     // 7. Render Monet Planar Water Reflection Pass (skipping micro-detail Tier 1 grass for max FPS),
     //    then Main Impressionist Canvas Pass!
-    this.foliageCarpet.setReflectionMode(true);
-    this.water.renderReflection(this.renderer, this.scene, this.camera);
-    this.foliageCarpet.setReflectionMode(false);
+    // Profiling showed the planar reflection pass costs ~25% of frame time (CPU draw submission
+    // and GPU). The 512px reflection is soft, so refresh it every other frame and skip the tiny
+    // far-village LOD groups whose reflections are sub-pixel.
+    this._frameIndex = (this._frameIndex || 0) + 1;
+    if (this._frameIndex % 2 === 0 || !this._reflectionPrimed) {
+      this._reflectionPrimed = true;
+      const hidden = this._reflectionHideList();
+      for (let i = 0; i < hidden.length; i++) hidden[i].visible = false;
+      this.foliageCarpet.setReflectionMode(true);
+      this.water.renderReflection(this.renderer, this.scene, this.camera);
+      this.foliageCarpet.setReflectionMode(false);
+      for (let i = 0; i < hidden.length; i++) hidden[i].visible = true;
+    }
 
     if (this.composer && !this.isSoftwareGl) {
       this.composer.render();
@@ -1009,6 +1084,8 @@ class MonetSceneController {
       this.telemetryAccum = 0;
       this.emitTelemetry();
     }
+
+    this._adaptRenderScale(frameTime);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);

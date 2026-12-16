@@ -6,7 +6,7 @@ import {
 } from "./painterlyShaders.js";
 const jeanPosition = { x: -0.66, z: -1.46 };
 function groundHeightAt(x, z) {
-  const crest = Math.exp(-Math.pow((z - 0.05) * 0.22, 2)) * 1.22;
+  const crest = Math.exp(-Math.pow((z - 0.05) * 0.17, 2)) * 2.3;
   const frontSlope = -Math.max(0, z - 0.35) * 0.21;
   const backSlope = -Math.max(0, -z - 0.45) * 0.25;
   const roll = Math.sin(x * 0.14 + 0.5) * 0.24 + Math.cos(x * 0.08 - z * 0.1) * 0.28 + Math.sin(x * 0.36 + z * 0.31) * 0.06;
