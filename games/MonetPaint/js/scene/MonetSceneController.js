@@ -277,7 +277,11 @@ class MonetSceneController {
     this.windVisuals = createWindVisualsSystem();
     this.scene.add(this.windVisuals.group);
 
-    this.weatherVisuals = createWeatherVisualsSystem(this.textures, this.isSoftwareGl);
+    this.weatherVisuals = createWeatherVisualsSystem(
+      this.textures,
+      this.isSoftwareGl,
+      this.sharedUniforms
+    );
     this.scene.add(this.weatherVisuals.group);
 
     // Living countryside details: butterflies, soaring birds, swimming ducks, dragonflies & falling leaves

@@ -36,7 +36,10 @@ float evalGroundMistFactor(vec3 worldPos, float fogDist, float fogDens, vec2 win
   float bankA = monetMistFbm(worldPos.xz * 0.032 - flowA);
   float wispB = monetMistFbm(worldPos.xz * 0.088 - flowB + vec2(bankA * 1.4, -bankA * 1.1));
   float mistField = bankA * 0.60 + wispB * 0.40;
-  float uneven = mix(0.05, 1.0, smoothstep(0.26, 0.78, mistField));
+  // Floor scales with mist strength: in real fog banks every surface gets veiled, otherwise a
+  // surface standing in a thick pocket reads as a ghost-shaped cutout against clear neighbours.
+  float unevenFloor = mix(0.05, 0.5, clamp((fogDens - 0.014) / 0.022, 0.0, 1.0));
+  float uneven = mix(unevenFloor, 1.0, smoothstep(0.26, 0.78, mistField));
   uneven = mix(uneven, 0.82, smoothstep(380.0, 980.0, fogDist));
 
   float mistIntensity = clamp((fogDens - 0.014) / 0.022, 0.0, 1.0);
@@ -46,13 +49,20 @@ float evalGroundMistFactor(vec3 worldPos, float fogDist, float fogDens, vec2 win
   float topEdge = 6.5 + mistIntensity * 8.0;
   float topFade = 24.0 + mistIntensity * 16.0;
   float heightMask = exp(-hAbove * falloffRate) * (1.0 - smoothstep(topEdge, topFade, worldPos.y));
+  // Don't let fog stop dead at a hard height: canopies above trunks keep a share of the veil.
+  heightMask = mix(heightMask, 1.0, 0.45 * mistIntensity);
 
   float distRate = fogDens * (1.35 + mistIntensity * 1.45);
   float distFactor = 1.0 - exp(-distRate * distRate * fogDist * fogDist * 2.4);
   float nearWisps = smoothstep(5.0, 26.0, fogDist) * mistIntensity * 0.45;
   float valleyMist = (distFactor + nearWisps) * heightMask * uneven;
   float distHaze = (1.0 - exp(-fogDens * 0.095 * max(0.0, fogDist - 40.0))) * smoothstep(45.0, 320.0, fogDist) * (0.38 + 0.48 * mistIntensity);
-  return clamp(max(valleyMist, distHaze), 0.0, 0.94);
+  // Volumetric mist billboards (weatherVisuals.js) are depth-tested, so any object standing in
+  // front of a patch used to punch a crisp, un-misted silhouette through the veil. Give every
+  // distant surface a height/noise-independent veil matching the patch opacity so objects in
+  // front of a patch blend with the surrounding mist instead of cutting a hole in it.
+  float patchVeil = (0.07 + 0.55 * mistIntensity) * smoothstep(20.0, 110.0, fogDist);
+  return clamp(max(max(valleyMist, distHaze), patchVeil), 0.0, 0.94);
 }
 `;
 

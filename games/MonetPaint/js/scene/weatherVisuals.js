@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WATER_LEVEL, walkableHeightAt } from "../world/worldGen.js";
+import { WATER_LEVEL, baseTerrainHeightAt, walkableHeightAt } from "../world/worldGen.js";
 
 /**
  * High-detail Impressionist Weather Visuals:
@@ -8,7 +8,7 @@ import { WATER_LEVEL, walkableHeightAt } from "../world/worldGen.js";
  * 3. Layered drifting Monet river-valley mist ribbons during fog & rain
  * 4. Sunlit golden atmospheric dust/light motes during golden hour & sunbreaks
  */
-export function createWeatherVisualsSystem(textures, softwareGl = false) {
+export function createWeatherVisualsSystem(textures, softwareGl = false, shared = null) {
   const group = new THREE.Group();
   group.name = "ImpressionistWeatherVisuals";
   const disposables = [];
@@ -106,66 +106,164 @@ export function createWeatherVisualsSystem(textures, softwareGl = false) {
   }));
 
   // -------------------------------------------------------------------------
-  // 3. Layered Drifting Monet Ground-Hugging Mist Ribbons (Uneven & Flowing)
+  // 3. Layered 3D Drifting Monet Fog Patches (True Z-Depth Objects Blocking Terrain, Trees & Sky!)
   // -------------------------------------------------------------------------
   const mistCanvas = document.createElement("canvas");
-  mistCanvas.width = 256;
-  mistCanvas.height = 128;
+  mistCanvas.width = 512;
+  mistCanvas.height = 256;
   const mctx = mistCanvas.getContext("2d");
-  // Paint overlapping multi-lobed wispy puffs so each ribbon looks organic & uneven
+  // Paint overlapping soft radial Gaussian cloud lobes kept well inside borders so quad edges never show
   const drawMistLobe = (cx, cy, rx, ry, alpha) => {
     mctx.save();
     mctx.translate(cx, cy);
     mctx.scale(1, ry / rx);
-    const g = mctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
-    g.addColorStop(0, `rgba(246, 248, 252, ${alpha})`);
-    g.addColorStop(0.42, `rgba(228, 236, 245, ${alpha * 0.52})`);
-    g.addColorStop(0.78, `rgba(212, 224, 236, ${alpha * 0.14})`);
-    g.addColorStop(1, "rgba(205, 218, 232, 0.0)");
+    const g = mctx.createRadialGradient(0, 0, rx * 0.06, 0, 0, rx);
+    g.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+    g.addColorStop(0.38, `rgba(246, 249, 253, ${alpha * 0.64})`);
+    g.addColorStop(0.72, `rgba(232, 239, 248, ${alpha * 0.20})`);
+    g.addColorStop(1, "rgba(220, 230, 242, 0.0)");
     mctx.fillStyle = g;
     mctx.beginPath();
     mctx.arc(0, 0, rx, 0, Math.PI * 2);
     mctx.fill();
     mctx.restore();
   };
-  drawMistLobe(92, 66, 74, 34, 0.48);
-  drawMistLobe(158, 60, 78, 36, 0.44);
-  drawMistLobe(56, 76, 46, 24, 0.34);
-  drawMistLobe(198, 72, 48, 25, 0.32);
-  drawMistLobe(126, 78, 64, 26, 0.38);
+  drawMistLobe(185, 128, 138, 72, 0.54);
+  drawMistLobe(320, 122, 142, 74, 0.50);
+  drawMistLobe(120, 148, 92, 54, 0.36);
+  drawMistLobe(388, 142, 94, 56, 0.34);
+  drawMistLobe(254, 150, 130, 62, 0.44);
+  drawMistLobe(256, 102, 108, 52, 0.32);
   const mistTex = new THREE.CanvasTexture(mistCanvas);
   mistTex.colorSpace = THREE.SRGBColorSpace;
   disposables.push(mistTex);
 
-  const mistCount = softwareGl ? 22 : 44;
-  // Low, elongated wisps hugging the valley & grass rather than tall vertical walls
-  const mistGeo = new THREE.PlaneGeometry(15, 2.2);
-  const mistMat = new THREE.MeshBasicMaterial({
-    map: mistTex,
-    color: new THREE.Color("#dfe7ee"),
+  const nearMistCount = softwareGl ? 16 : 26;
+  const farMistCount = softwareGl ? 18 : 30;
+  const mistCount = nearMistCount + farMistCount;
+  const NEAR_MIST_SPAN = 145;
+  const FAR_MIST_SPAN = 740;
+
+  const mistGeo = new THREE.PlaneGeometry(1, 1);
+  const mistFogCol = new THREE.Color("#dfe7ee");
+  const mistOpacityUniform = { value: 0.0 };
+  const mistColorUniform = { value: mistFogCol };
+  const mistMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uMistTex: { value: mistTex },
+      uFogColor: mistColorUniform,
+      uOpacity: mistOpacityUniform,
+      uTime: shared?.uTime || { value: 0 },
+      uWindTravel: shared?.uWindTravel || { value: new THREE.Vector2() },
+      uSunDirection: shared?.uSunDirection || { value: new THREE.Vector3(0.3, 0.3, -1).normalize() },
+      uDaylight: shared?.uDaylight || { value: 1 },
+      uGoldenFactor: shared?.uGoldenFactor || { value: 0 },
+      uNightFactor: shared?.uNightFactor || { value: 0 },
+      uMoonIntensity: shared?.uMoonIntensity || { value: 0 },
+      uCloudCover: shared?.uCloudCover || { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 aMistParam; // x: alphaMul, y: wispPhase, z: wispScale, w: tier (0=near, 1=far)
+      varying vec2 vUv;
+      varying vec4 vParam;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vParam = aMistParam;
+        vec4 worldPos = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          worldPos = instanceMatrix * worldPos;
+        #endif
+        worldPos = modelMatrix * worldPos;
+        vWorldPos = worldPos.xyz;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMistTex;
+      uniform vec3 uFogColor;
+      uniform float uOpacity;
+      uniform float uTime;
+      uniform vec2 uWindTravel;
+      uniform vec3 uSunDirection;
+      uniform float uDaylight;
+      uniform float uGoldenFactor;
+      uniform float uNightFactor;
+      uniform float uMoonIntensity;
+      uniform float uCloudCover;
+      varying vec2 vUv;
+      varying vec4 vParam;
+      varying vec3 vWorldPos;
+
+      void main() {
+        float baseAlpha = texture2D(uMistTex, vUv).a;
+        if (baseAlpha < 0.004) discard;
+
+        // Second animated texture sample breaks up silhouette cleanly with negligible ALU cost
+        vec2 nUv = fract(vUv * vec2(1.45, 1.18) + vec2(vParam.y * 0.17 - uWindTravel.x * 0.0018, uTime * 0.012));
+        float wispMod = smoothstep(0.08, 0.72, texture2D(uMistTex, nUv).a + 0.18);
+
+        // Soft edge fade along bottom/top/sides so terrain intersections & boundaries stay feathery
+        float edgeX = smoothstep(0.0, 0.20, vUv.x) * smoothstep(1.0, 0.80, vUv.x);
+        float edgeY = smoothstep(0.0, 0.30, vUv.y) * smoothstep(1.0, 0.70, vUv.y);
+        float alpha = baseAlpha * (0.58 + 0.42 * wispMod) * edgeX * edgeY * vParam.x * uOpacity;
+        if (alpha < 0.004) discard;
+
+        // Directional Henyey-Greenstein sun & moon glow through fog patches
+        vec3 viewDir = normalize(vWorldPos - cameraPosition);
+        float mu = dot(viewDir, normalize(uSunDirection));
+        float g = 0.66;
+        float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1e-3), 1.5);
+        float sunDrive = max(uDaylight, uGoldenFactor * 0.88) * (1.0 - uCloudCover * 0.58);
+        vec3 sunGlowTint = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.62, 0.30), uGoldenFactor);
+
+        vec3 col = uFogColor;
+        col += sunGlowTint * sunDrive * (hg * 0.095 + 0.07 * max(mu, 0.0));
+        col += vec3(0.075, 0.125, 0.21) * (0.45 + 0.55 * uMoonIntensity) * uNightFactor;
+
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
     transparent: true,
-    opacity: 0.0,
+    depthTest: true,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
   disposables.push(mistGeo, mistMat);
 
+  const mistParamArr = new Float32Array(mistCount * 4);
+  const mistParamAttr = new THREE.InstancedBufferAttribute(mistParamArr, 4);
+  mistParamAttr.setUsage(THREE.DynamicDrawUsage);
+  mistGeo.setAttribute("aMistParam", mistParamAttr);
+
   const mistMesh = new THREE.InstancedMesh(mistGeo, mistMat, mistCount);
+  mistMesh.name = "VolumetricMistPatches";
   mistMesh.frustumCulled = false;
   mistMesh.renderOrder = 3;
   mistMesh.visible = false;
   group.add(mistMesh);
 
-  const MIST_SPAN = 105;
-  const mistBanks = Array.from({ length: mistCount }, () => ({
-    x: (Math.random() - 0.5) * MIST_SPAN,
-    z: (Math.random() - 0.5) * MIST_SPAN,
-    hOffset: 0.22 + Math.random() * 0.72,
-    scaleX: 0.75 + Math.random() * 1.25,
-    scaleY: 0.7 + Math.random() * 0.75,
-    speedMul: 0.75 + Math.random() * 0.65,
-    phase: Math.random() * Math.PI * 2,
-  }));
+  const mistBanks = Array.from({ length: mistCount }, (_, i) => {
+    const isFar = i >= nearMistCount;
+    const span = isFar ? FAR_MIST_SPAN : NEAR_MIST_SPAN;
+    return {
+      isFar,
+      span,
+      x: (Math.random() - 0.5) * span,
+      z: (Math.random() - 0.5) * span,
+      hOffset: isFar ? 6.0 + Math.random() * 20.0 : 1.8 + Math.random() * 5.8,
+      scaleX: isFar ? 68 + Math.random() * 78 : 16 + Math.random() * 20,
+      scaleY: isFar ? 18 + Math.random() * 22 : 5.2 + Math.random() * 7.5,
+      speedMul: isFar ? 0.5 + Math.random() * 0.5 : 0.75 + Math.random() * 0.65,
+      phase: Math.random() * Math.PI * 2,
+      alphaBias: 0.72 + Math.random() * 0.36,
+      groundY: WATER_LEVEL,
+      lastSampleX: 999999,
+      lastSampleZ: 999999,
+    };
+  });
 
   // -------------------------------------------------------------------------
   // 4. Clear-Night Impressionist Meadow Fireflies
@@ -330,46 +428,69 @@ export function createWeatherVisualsSystem(textures, softwareGl = false) {
     }
 
     // -----------------------------------------------------------------------
-    // Update Drifting Monet Ground-Hugging Valley Mist Ribbons
+    // Update Layered 3D Monet Fog Patches (block objects & sky behind them in Z!)
     // -----------------------------------------------------------------------
-    const mistStrength = THREE.MathUtils.clamp((weather.fogDensity - 0.012) / 0.017, 0, 1);
+    const mistStrength = THREE.MathUtils.clamp((weather.fogDensity - 0.0135) / 0.021, 0, 1);
     if (mistStrength > 0.03) {
       mistMesh.visible = true;
-      mistMat.opacity = mistStrength * 0.40;
-      mistMat.color.copy(weather.fogColor).lerp(new THREE.Color("#f6f4ef"), 0.28);
+      // Keep gentle wisps on clear mornings (~0.20), rich fog banks on mist/rain/storm (~0.68)
+      mistOpacityUniform.value = 0.09 + mistStrength * 0.59;
+      mistColorUniform.value.copy(weather.fogColor).lerp(
+        new THREE.Color(weather.nightFactor > 0.5 ? "#30486c" : "#f6f4ef"),
+        weather.nightFactor > 0.5 ? 0.14 : 0.22
+      );
 
       const baseDriftX = _windDir2.x * Math.max(1.15, wind.currentSpeed * 0.28);
       const baseDriftZ = _windDir2.y * Math.max(1.15, wind.currentSpeed * 0.28);
       const t = wind.elapsedTime;
-      const camYaw = Math.atan2(
-        camera.position.x - playerPos.x,
-        camera.position.z - playerPos.z
-      );
+      const anchorX = camera.position.x;
+      const anchorZ = camera.position.z;
+      let activeIdx = 0;
 
       for (let i = 0; i < mistCount; i++) {
         const m = mistBanks[i];
-        // Uneven meandering flow velocity per mist ribbon
         const swirl = Math.sin(t * 0.35 + m.phase) * 0.35;
         m.x += (baseDriftX * m.speedMul - _windDir2.y * swirl) * clampedDt;
         m.z += (baseDriftZ * m.speedMul + _windDir2.x * swirl) * clampedDt;
-        m.x = wrapCoord(m.x, playerPos.x, MIST_SPAN);
-        m.z = wrapCoord(m.z, playerPos.z, MIST_SPAN);
+        m.x = wrapCoord(m.x, anchorX, m.span);
+        m.z = wrapCoord(m.z, anchorZ, m.span);
 
-        const groundY = Math.max(walkableHeightAt(m.x, m.z).terrainY, WATER_LEVEL);
-        // Keep mist strictly in low ground & valleys; hilltops (> 0.65m) stay completely clear!
-        const valleyMask = 1.0 - THREE.MathUtils.smoothstep(groundY, -1.6, 0.65);
-        const bob = Math.sin(t * 0.55 + m.phase) * 0.14;
-        const dCam = Math.hypot(m.x - camera.position.x, m.z - camera.position.z);
-        const camFade = THREE.MathUtils.smoothstep(dCam, 5, 16);
-        const visScale = valleyMask * camFade;
+        if (Math.abs(m.x - m.lastSampleX) + Math.abs(m.z - m.lastSampleZ) > 3.5) {
+          m.groundY = Math.max(baseTerrainHeightAt(m.x, m.z), WATER_LEVEL);
+          m.lastSampleX = m.x;
+          m.lastSampleZ = m.z;
+        }
+        const groundY = m.groundY;
+        // Span valleys and rolling hillsides gently up to ~28m (and higher in far mist banks)
+        const hillCeiling = m.isFar ? 24.0 + mistStrength * 18.0 : 12.0 + mistStrength * 12.0;
+        const valleyMask = 1.0 - THREE.MathUtils.smoothstep(groundY, 3.0, hillCeiling);
+        const dx = camera.position.x - m.x;
+        const dz = camera.position.z - m.z;
+        const dCam = Math.hypot(dx, dz);
+        const camFade = m.isFar
+          ? THREE.MathUtils.smoothstep(dCam, 55, 115) * (1.0 - THREE.MathUtils.smoothstep(m.span * 0.38, m.span * 0.49, dCam))
+          : THREE.MathUtils.smoothstep(dCam, 7, 20) * (1.0 - THREE.MathUtils.smoothstep(m.span * 0.36, m.span * 0.49, dCam));
+        const patchAlpha = valleyMask * camFade * m.alphaBias;
+        if (patchAlpha < 0.015) continue;
 
+        const bob = Math.sin(t * 0.45 + m.phase) * (m.isFar ? 0.45 : 0.18);
+        const yaw = Math.atan2(dx, dz);
         _dummy.position.set(m.x, groundY + m.hOffset + bob, m.z);
-        _dummy.rotation.set(-0.38, camYaw, 0, "YXZ");
-        _dummy.scale.set(m.scaleX * visScale, m.scaleY * visScale, 1);
+        _dummy.rotation.set(m.isFar ? -0.14 : -0.24, yaw, 0, "YXZ");
+        _dummy.scale.set(m.scaleX, m.scaleY, 1);
         _dummy.updateMatrix();
-        mistMesh.setMatrixAt(i, _dummy.matrix);
+        mistMesh.setMatrixAt(activeIdx, _dummy.matrix);
+
+        const o = activeIdx * 4;
+        mistParamArr[o] = patchAlpha;
+        mistParamArr[o + 1] = m.phase;
+        mistParamArr[o + 2] = 1.0;
+        mistParamArr[o + 3] = m.isFar ? 1.0 : 0.0;
+        activeIdx++;
       }
+      mistMesh.count = activeIdx;
       mistMesh.instanceMatrix.needsUpdate = true;
+      mistParamAttr.needsUpdate = true;
     } else {
       mistMesh.visible = false;
     }
