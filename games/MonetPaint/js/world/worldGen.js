@@ -56,7 +56,7 @@ function smoothstep(edge0, edge1, x) {
 // ---------------------------------------------------------------------------
 // Winding Seine-inspired River & Tributary Network (carved into low valleys)
 // ---------------------------------------------------------------------------
-const RIVER_PERIOD = 210;
+const RIVER_PERIOD = 340;
 const RIVER_ORIGIN_OFFSET = 28;
 
 export function mainRiverCenterX(z, cellX = 0) {
@@ -84,7 +84,7 @@ export function mainRiverHalfWidth(z, cellX = 0) {
 }
 
 // Secondary meandering brooks curving east-west across the countryside
-const BROOK_PERIOD = 220;
+const BROOK_PERIOD = 360;
 const BROOK_ORIGIN_OFFSET = -78;
 
 export function brookCenterZ(x, cellZ = 0) {
@@ -132,13 +132,13 @@ export function sampleRiverInfo(x, z, out = {}) {
 
   // Smooth union prevents sharp C0 creases or pinched islands where brooks join the main river
   const channel = Math.min(1, mainChannel + brookChannel - mainChannel * brookChannel * 0.62);
-  const bankMain = (1 - smoothstep(0.85, 2.35, mainNorm)) * originSafe;
-  const bankBrook = (1 - smoothstep(0.85, 2.3, brookNorm)) * originSafe;
+  const bankMain = (1 - smoothstep(0.9, 2.85, mainNorm)) * originSafe;
+  const bankBrook = (1 - smoothstep(0.9, 2.75, brookNorm)) * originSafe;
   const bank = Math.min(1, bankMain + bankBrook - bankMain * bankBrook * 0.65);
 
   // Broad valley corridor factor in meters so tall hills taper gently down into river & brook valleys
-  const wideMain = (1 - smoothstep(14, 52, dxMain)) * originSafe;
-  const wideBrook = (1 - smoothstep(14, 50, dzBrook)) * originSafe;
+  const wideMain = (1 - smoothstep(20, 158, dxMain)) * originSafe;
+  const wideBrook = (1 - smoothstep(18, 154, dzBrook)) * originSafe;
   const valleyCorridor = Math.min(1, wideMain + wideBrook - wideMain * wideBrook * 0.5);
 
   const depth = Math.min(
@@ -244,7 +244,7 @@ export function getBridgesNear(x, z, radius = 48) {
   }
 
   // Also include iconic Japanese footbridges spanning Giverny lilypad ponds!
-  const ponds = getPondsNear(x, z, radius + 14);
+  const ponds = getPondsNear(x, z, radius + 36);
   for (let i = 0; i < ponds.length; i++) {
     const b = ponds[i].bridge;
     if (b && Math.abs(b.x - x) <= radius + b.halfSpan && Math.abs(b.z - z) <= radius + b.halfSpan) {
@@ -298,7 +298,7 @@ export function sampleBridgeSurface(x, z) {
 // ---------------------------------------------------------------------------
 // Deterministic Giverny Lilypad Ponds & Japanese Bridges (Nymphéas Water Gardens)
 // ---------------------------------------------------------------------------
-const POND_CELL = 112;
+const POND_CELL = 160;
 const _pondCache = new Map();
 
 export function getPondForCell(px, pz) {
@@ -308,20 +308,20 @@ export function getPondForCell(px, pz) {
   let cx, cz, rx, rz, angle, seed;
 
   if (px === 0 && pz === 0) {
-    // Signature Hero Giverny Water Garden Pond — scenic short walk southwest over the hill,
-    // 100% clear of the opening Argenteuil hilltop terrain & skyline!
-    cx = -38;
-    cz = 22;
-    rx = 14.5;
-    rz = 9.6;
+    // Signature Hero Giverny Water Garden Pond — expansive lake southwest over the hill,
+    // clear of the opening Argenteuil hilltop terrain & skyline!
+    cx = -52;
+    cz = 28;
+    rx = 31.0;
+    rz = 20.5;
     angle = 0.34;
     seed = 189901;
   } else if (px === 1 && pz === 0) {
     // Second guaranteed scenic pond east-southeast past the river village
-    cx = 96;
-    cz = 26;
-    rx = 13.4;
-    rz = 8.8;
+    cx = 114;
+    cz = 34;
+    rx = 28.5;
+    rz = 19.0;
     angle = -0.45;
     seed = 189902;
   } else {
@@ -330,45 +330,45 @@ export function getPondForCell(px, pz) {
       _pondCache.set(key, null);
       return null;
     }
-    const jx = (hash2(px * 17 + 7, pz * 31 + 13) - 0.5) * 52;
-    const jz = (hash2(px * 41 + 19, pz * 23 + 29) - 0.5) * 52;
+    const jx = (hash2(px * 17 + 7, pz * 31 + 13) - 0.5) * 64;
+    const jz = (hash2(px * 41 + 19, pz * 23 + 29) - 0.5) * 64;
     cx = (px + 0.5) * POND_CELL + jx;
     cz = (pz + 0.5) * POND_CELL + jz;
 
     // Keep opening hilltop & iconic Monet sky view behind Camille 100% untouched
-    if (Math.hypot(cx, cz) < 42) {
+    if (Math.hypot(cx, cz) < 68) {
       _pondCache.set(key, null);
       return null;
     }
-    if (cz < 10 && cz > -68 && Math.abs(cx) < 38) {
+    if (cz < 16 && cz > -86 && Math.abs(cx) < 56) {
       _pondCache.set(key, null);
       return null;
     }
 
     // Keep clear of main river & brooks
     const riv = sampleRiverInfo(cx, cz);
-    if (riv.channel > 0.02 || riv.bank > 0.42) {
+    if (riv.channel > 0.02 || riv.bank > 0.25) {
       _pondCache.set(key, null);
       return null;
     }
 
-    // Keep Giverny ponds nestled in gentle meadow valleys rather than atop high mountain peaks
-    if (fbm2(cx * 0.0062 + 7.3, cz * 0.0062 - 4.1, 2) > 0.54) {
+    // Keep Giverny ponds nestled in gentle meadow valleys rather than atop high hill crests
+    if (fbm2(cx * 0.0023 + 7.3, cz * 0.0023 - 4.1, 2) > 0.45) {
       _pondCache.set(key, null);
       return null;
     }
 
     // Keep clear of village hubs
-    const hubs = getVillageHubsNear(cx, cz, 26);
+    const hubs = getVillageHubsNear(cx, cz, 44);
     for (let i = 0; i < hubs.length; i++) {
-      if (Math.hypot(cx - hubs[i].x, cz - hubs[i].z) < hubs[i].radius + 18) {
+      if (Math.hypot(cx - hubs[i].x, cz - hubs[i].z) < hubs[i].radius + 34) {
         _pondCache.set(key, null);
         return null;
       }
     }
 
-    rx = 11.8 + hash2(px * 71 + 3, pz * 43 + 9) * 4.8;
-    rz = 7.6 + hash2(px * 37 + 11, pz * 67 + 5) * 3.0;
+    rx = 24.5 + hash2(px * 71 + 3, pz * 43 + 9) * 10.5;
+    rz = 16.0 + hash2(px * 37 + 11, pz * 67 + 5) * 6.8;
     angle = (hash2(px * 97, pz * 53) - 0.5) * Math.PI;
     seed = (Math.abs((px * 83492791) ^ (pz * 297121507)) % 1000000) + 1899;
   }
@@ -379,9 +379,9 @@ export function getPondForCell(px, pz) {
   const bCos = Math.cos(bridgeAngle);
   const bSin = Math.sin(bridgeAngle);
   const waistHalf = rz * 0.84;
-  const halfSpan = waistHalf + 3.45;
+  const halfSpan = waistHalf + 3.85;
   const baseDeckY = WATER_LEVEL + 0.44;
-  const archRise = 1.72;
+  const archRise = 2.25;
 
   const bridge = {
     key: `pond_${key}`,
@@ -392,7 +392,7 @@ export function getPondForCell(px, pz) {
     cosA: bCos,
     sinA: bSin,
     halfSpan,
-    deckHalfWidth: 1.85,
+    deckHalfWidth: 2.05,
     baseDeckY,
     archRise,
     style: "japanese",
@@ -420,15 +420,15 @@ export function getPondForCell(px, pz) {
 
 export function getPondsNear(x, z, searchRadius = 48) {
   const ponds = [];
-  const minPx = Math.floor((x - searchRadius - 32) / POND_CELL);
-  const maxPx = Math.floor((x + searchRadius + 32) / POND_CELL);
-  const minPz = Math.floor((z - searchRadius - 32) / POND_CELL);
-  const maxPz = Math.floor((z + searchRadius + 32) / POND_CELL);
+  const minPx = Math.floor((x - searchRadius - 56) / POND_CELL);
+  const maxPx = Math.floor((x + searchRadius + 56) / POND_CELL);
+  const minPz = Math.floor((z - searchRadius - 56) / POND_CELL);
+  const maxPz = Math.floor((z + searchRadius + 56) / POND_CELL);
 
   for (let px = minPx; px <= maxPx; px++) {
     for (let pz = minPz; pz <= maxPz; pz++) {
       const pond = getPondForCell(px, pz);
-      if (pond && Math.hypot(pond.x - x, pond.z - z) <= searchRadius + pond.rx + 18) {
+      if (pond && Math.hypot(pond.x - x, pond.z - z) <= searchRadius + pond.rx + 28) {
         ponds.push(pond);
       }
     }
@@ -468,8 +468,8 @@ export function samplePondInfo(x, z, out = {}) {
 
       const normDist = Math.hypot(u / (pond.rx * lobe), v / (pond.rz * waist * lobe));
       const basin = 1 - smoothstep(0.64, 1.03, normDist);
-      const bank = 1 - smoothstep(0.92, 1.78, normDist);
-      const wide = 1 - smoothstep(1.0, 3.65, normDist);
+      const bank = 1 - smoothstep(0.92, 1.95, normDist);
+      const wide = 1 - smoothstep(1.0, 5.2, normDist);
 
       if (basin > maxBasin) maxBasin = basin;
       if (bank > maxBank) {
@@ -636,8 +636,8 @@ export function getVillageHubsNear(x, z, searchRadius = 40) {
 const _rivScratch = {};
 const _pondScratch = {};
 
-export function baseTerrainHeightAt(x, z) {
-  // 1. EXACT original Monet hillside formula from hillsideTerrain.js!
+function _evalTerrain(x, z, riv, pond) {
+  // 1. EXACT original Monet hillside formula from hillsideTerrain.js
   const crest = Math.exp(-Math.pow((z - 0.05) * 0.22, 2)) * 1.22;
   const frontSlope = -Math.max(0, z - 0.35) * 0.21;
   const backSlope = -Math.max(0, -z - 0.45) * 0.25;
@@ -647,44 +647,51 @@ export function baseTerrainHeightAt(x, z) {
     Math.sin(x * 0.36 + z * 0.31) * 0.06;
   const dist = Math.hypot(x, z);
   const near = crest + frontSlope + backSlope + roll * 0.42 - 0.68;
-  if (dist < 6) return near;
+  if (dist < 6) {
+    sampleRiverInfo(x, z, riv);
+    samplePondInfo(x, z, pond);
+    return near;
+  }
 
-  // 2. Original Argenteuil countryside rolling ridges & knolls (exact hillsideTerrain.js rhythm!)
+  // 2. Gentle, wide meadow undulations (low-angle slopes, no steep small-scale bumps)
   const ridges =
-    Math.sin(x * 0.18 + z * 0.12) * 0.91 +
-    Math.cos(z * 0.26 - x * 0.09) * 0.64 +
-    Math.sin(x * 0.07 - z * 0.09) * 1.12 +
-    roll;
+    Math.sin(x * 0.045 + z * 0.032) * 0.34 +
+    Math.cos(z * 0.055 - x * 0.025) * 0.28 +
+    Math.sin(x * 0.022 - z * 0.028) * 0.65 +
+    roll * 0.35;
   const knolls =
-    Math.sin(dist * 0.43 + Math.cos(z * 0.35)) * 0.41 +
-    Math.sin(x * 0.45 - z * 0.36) * 0.22;
-  // Rolling Normandy hills beyond the immediate hillside crest (faithful to original hilly terrain!)
+    Math.sin(dist * 0.12 + Math.cos(z * 0.10)) * 0.10 +
+    Math.sin(x * 0.14 - z * 0.11) * 0.06;
+  // Broad mid-scale rolling hills beginning smoothly beyond the starting hillside
   const hillRise =
-    smoothstep(28, 60, dist) *
-    (1.45 +
-      1.85 * Math.sin(x * 0.055 + z * 0.045) +
-      1.55 * Math.cos(x * 0.038 - z * 0.062) +
-      1.15 * Math.sin(x * 0.11 - z * 0.085));
-  const baseMeadow = ridges + knolls - 1.42;
+    smoothstep(22, 85, dist) *
+    (2.6 +
+      3.2 * Math.sin(x * 0.017 + z * 0.014) +
+      2.8 * Math.cos(x * 0.013 - z * 0.019) +
+      1.6 * Math.sin(x * 0.028 - z * 0.024));
+  const baseMeadow = ridges + knolls - 1.35;
 
-  // 3. Large, sweeping high Normandy hills across the countryside (smooth walkable slopes tapering into river valleys)
-  const farBlend = smoothstep(20, 66, dist);
+  // 3. Vast, sweeping low-angle rolling hills & long ridges across the countryside
+  const farBlend = smoothstep(18, 78, dist);
   const openingSkyMask =
-    1 - (1 - smoothstep(16, 48, Math.abs(x))) * (1 - smoothstep(-6, -70, z)) * smoothstep(-84, -48, z);
-  const macroNoise = fbm2(x * 0.0068 + 7.3, z * 0.0068 - 4.1, 2);
-  const ridgeNoise = fbm2(x * 0.0125 - 12.4, z * 0.0125 + 8.7, 2);
-  const highHill = Math.pow(Math.max(0, (macroNoise - 0.24) / 0.56), 1.18) * 21.0;
-  const rollingSwell = (ridgeNoise - 0.36) * 9.5 + Math.sin(x * 0.017 + z * 0.012) * 3.0;
-  const macroHills = (highHill + rollingSwell) * farBlend * (0.32 + 0.68 * openingSkyMask);
+    1 - (1 - smoothstep(18, 52, Math.abs(x))) * (1 - smoothstep(-6, -86, z)) * smoothstep(-108, -56, z);
+  const macroNoise = fbm2(x * 0.0022 + 7.3, z * 0.0022 - 4.1, 2);
+  const ridgeNoise = fbm2(x * 0.0042 - 12.4, z * 0.0042 + 8.7, 2);
+  const highHill = smoothstep(0.26, 0.78, macroNoise) * 31.0;
+  const broadSwell =
+    Math.sin(x * 0.0064 + z * 0.0045) * 5.6 +
+    Math.cos(x * 0.0040 - z * 0.0074) * 4.5;
+  const rollingSwell = (ridgeNoise - 0.42) * 13.0 + broadSwell;
+  const macroHills = (highHill + rollingSwell) * farBlend * (0.28 + 0.72 * openingSkyMask);
 
-  sampleRiverInfo(x, z, _rivScratch);
-  samplePondInfo(x, z, _pondScratch);
-  const valleyFlatten = Math.max(_rivScratch.valleyCorridor || 0, _pondScratch.wide || 0);
-  const hillScale = 1 - valleyFlatten * 0.96;
+  sampleRiverInfo(x, z, riv);
+  samplePondInfo(x, z, pond);
+  const valleyFlatten = Math.max(riv.valleyCorridor || 0, pond.wide || 0);
+  const hillScale = 1 - valleyFlatten * 0.94;
 
   const extendedCountryside = baseMeadow + (hillRise + macroHills) * hillScale;
 
-  let h = THREE.MathUtils.lerp(near, extendedCountryside, smoothstep(6, 22, dist));
+  let h = THREE.MathUtils.lerp(near, extendedCountryside, smoothstep(8, 28, dist));
 
   // Keep dry valleys & meadow troughs smoothly above the water table so rivers and ponds
   // always carve into natural valley basins rather than floating above dry -4m pits.
@@ -694,26 +701,37 @@ export function baseTerrainHeightAt(x, z) {
   h = dryFloor + 0.5 * (floorDelta + Math.sqrt(floorDelta * floorDelta + floorSoftness * floorSoftness));
 
   // 4. Carve winding Seine river & tributary brooks gracefully into the low valley troughs
-  if (_rivScratch.bank > 0.001) {
+  if (riv.bank > 0.001) {
     const valleyFloor = WATER_LEVEL + 0.68 + roll * 0.32;
-    h = h + (valleyFloor - h) * smoothstep(0.0, 0.86, _rivScratch.bank);
+    h = h + (valleyFloor - h) * smoothstep(0.0, 0.86, riv.bank);
   }
-  if (_rivScratch.channel > 0.001) {
-    const bedTarget = WATER_LEVEL - _rivScratch.depth;
-    h = h + (bedTarget - h) * smoothstep(0.0, 0.92, _rivScratch.channel);
+  if (riv.channel > 0.001) {
+    const bedTarget = WATER_LEVEL - riv.depth;
+    h = h + (bedTarget - h) * smoothstep(0.0, 0.92, riv.channel);
   }
 
   // 5. Carve sheltered Giverny Lilypad Pond basins & gentle garden banks
-  if (_pondScratch.bank > 0.001) {
+  if (pond.bank > 0.001) {
     const gardenFloor = WATER_LEVEL + 0.48 + roll * 0.14;
-    h = h + (gardenFloor - h) * smoothstep(0.0, 0.82, _pondScratch.bank);
+    h = h + (gardenFloor - h) * smoothstep(0.0, 0.82, pond.bank);
   }
-  if (_pondScratch.basin > 0.001) {
-    const pondBed = WATER_LEVEL - _pondScratch.depth;
-    h = h + (pondBed - h) * smoothstep(0.0, 0.9, _pondScratch.basin);
+  if (pond.basin > 0.001) {
+    const pondBed = WATER_LEVEL - pond.depth;
+    h = h + (pondBed - h) * smoothstep(0.0, 0.9, pond.basin);
   }
 
   return h;
+}
+
+export function baseTerrainInfoAt(x, z, out = {}) {
+  const riv = out.riv || (out.riv = {});
+  const pond = out.pond || (out.pond = {});
+  out.y = _evalTerrain(x, z, riv, pond);
+  return out;
+}
+
+export function baseTerrainHeightAt(x, z) {
+  return _evalTerrain(x, z, _rivScratch, _pondScratch);
 }
 
 export function sampleWaterMask(x, z) {
@@ -759,25 +777,48 @@ export function sampleSurfaceNormal(x, z, out = new THREE.Vector3()) {
   return out;
 }
 
-export function sampleBiome(x, z, out = {}) {
-  const distOrigin = Math.hypot(x, z);
-  const riv = sampleRiverInfo(x, z, {});
-  const pond = samplePondInfo(x, z, {});
-  const y = baseTerrainHeightAt(x, z);
+const _biomeRivScratch = {};
+const _biomePondScratch = {};
 
-  const fNoise = fbm2(x * 0.015 + 31.7, z * 0.015 - 19.4, 3);
+export function sampleBiome(x, z, out = {}, precomputed = null) {
+  const distOrigin = Math.hypot(x, z);
+  const riv = precomputed?.riv ?? sampleRiverInfo(x, z, _biomeRivScratch);
+  const pond = precomputed?.pond ?? samplePondInfo(x, z, _biomePondScratch);
+  const y = precomputed?.y !== undefined ? precomputed.y : baseTerrainHeightAt(x, z);
+
+  // Large cohesive forest tracts separated by vast open meadows
+  const fMacro = fbm2(x * 0.0046 + 31.7, z * 0.0046 - 19.4, 3);
+  const fDetail = fbm2(x * 0.014 - 8.2, z * 0.014 + 14.1, 2);
+  const fNoise = fMacro * 0.8 + fDetail * 0.2 + smoothstep(3.5, 16.0, y) * 0.03;
   const forestWeight =
-    smoothstep(0.46, 0.67, fNoise) *
-    smoothstep(24, 42, distOrigin) *
+    smoothstep(0.465, 0.565, fNoise) *
+    smoothstep(26, 46, distOrigin) *
     (1 - smoothstep(0.12, 0.55, riv.channel)) *
     (1 - smoothstep(0.05, 0.55, pond.bank));
 
   let villageWeight = 0;
-  const hubs = getVillageHubsNear(x, z, 34);
-  for (let i = 0; i < hubs.length; i++) {
-    const d = Math.hypot(x - hubs[i].x, z - hubs[i].z);
-    const w = 1 - smoothstep(hubs[i].radius * 0.65, hubs[i].radius * 1.45, d);
-    if (w > villageWeight) villageWeight = w;
+  if (precomputed?.hubs) {
+    const hubs = precomputed.hubs;
+    for (let i = 0; i < hubs.length; i++) {
+      const hub = hubs[i];
+      const d = Math.hypot(x - hub.x, z - hub.z);
+      const w = 1 - smoothstep(hub.radius * 0.65, hub.radius * 1.45, d);
+      if (w > villageWeight) villageWeight = w;
+    }
+  } else {
+    const minVx = Math.floor((x - 64) / VILLAGE_CELL);
+    const maxVx = Math.floor((x + 64) / VILLAGE_CELL);
+    const minVz = Math.floor((z - 64) / VILLAGE_CELL);
+    const maxVz = Math.floor((z + 64) / VILLAGE_CELL);
+    for (let vx = minVx; vx <= maxVx; vx++) {
+      for (let vz = minVz; vz <= maxVz; vz++) {
+        const hub = getVillageHubForCell(vx, vz);
+        if (!hub) continue;
+        const d = Math.hypot(x - hub.x, z - hub.z);
+        const w = 1 - smoothstep(hub.radius * 0.65, hub.radius * 1.45, d);
+        if (w > villageWeight) villageWeight = w;
+      }
+    }
   }
 
   const meadowWeight = Math.max(0, 1 - forestWeight * 0.85 - riv.channel - pond.basin);
@@ -810,5 +851,34 @@ export function sampleBiome(x, z, out = {}) {
   out.pondBank = pond.bank;
   out.height = y;
   out.label = label;
+  return out;
+}
+
+/**
+ * Deterministic sunlit wildflower superbloom meadow sampler.
+ * Produces rich, broad Monet floral fields across open meadows & gentle slopes.
+ */
+export function sampleFlowerField(x, z, biome, out = {}) {
+  const distOrigin = Math.hypot(x, z);
+  const macro = fbm2(x * 0.0085 - 17.2, z * 0.0085 + 29.4, 3);
+  const detail = fbm2(x * 0.024 + 5.1, z * 0.024 - 8.3, 2);
+  const patchVal = macro * 0.72 + detail * 0.28;
+  const proceduralBloom = smoothstep(0.545, 0.675, patchVal);
+
+  // Guaranteed scenic Monet wildflower hillside nearby (~38m-82m south-southwest) + clear meadows
+  const heroFieldDist = Math.hypot(x + 12, z - 44);
+  const heroBloom = 1 - smoothstep(14, 34, heroFieldDist);
+
+  const openMask =
+    (1 - smoothstep(0.24, 0.58, biome?.forest ?? 0)) *
+    (1 - smoothstep(0.05, 0.32, biome?.river ?? 0)) *
+    (1 - smoothstep(0.05, 0.32, biome?.pond ?? 0)) *
+    (1 - smoothstep(0.32, 0.75, biome?.village ?? 0)) *
+    smoothstep(9, 20, distOrigin);
+
+  const density = Math.min(1, Math.max(proceduralBloom, heroBloom)) * openMask;
+  const style = fbm2(x * 0.0068 + 41.3, z * 0.0068 + 13.7, 2);
+  out.density = density;
+  out.style = heroBloom > proceduralBloom ? 0.18 : style;
   return out;
 }

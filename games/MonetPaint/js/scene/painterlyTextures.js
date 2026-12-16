@@ -8,9 +8,9 @@ function seededRandom(seed) {
   };
 }
 function paintOilStroke(ctx, x, y, len, width, angle, color, alpha, rand, curve = 0) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  ctx.transform(cos, sin, -sin, cos, x, y);
   ctx.globalAlpha = alpha;
   ctx.fillStyle = color;
   ctx.beginPath();
@@ -20,7 +20,7 @@ function paintOilStroke(ctx, x, y, len, width, angle, color, alpha, rand, curve 
   ctx.quadraticCurveTo(0, width * 0.55 + curve, -len * 0.5, width * 0.24);
   ctx.quadraticCurveTo(-len * 0.56, 0, -len * 0.5, -width * 0.25);
   ctx.fill();
-  const bristles = 3 + Math.floor(rand() * 3);
+  const bristles = width < 4 || len < 14 ? 2 : 3 + Math.floor(rand() * 2);
   ctx.strokeStyle = color;
   ctx.lineCap = "round";
   for (let b = 0; b < bristles; b++) {
@@ -32,7 +32,8 @@ function paintOilStroke(ctx, x, y, len, width, angle, color, alpha, rand, curve 
     ctx.quadraticCurveTo(0, offset + curve * 0.9, len * (0.42 + rand() * 0.14), offset * 0.85);
     ctx.stroke();
   }
-  ctx.restore();
+  ctx.globalAlpha = 1;
+  ctx.transform(cos, -sin, sin, cos, -(x * cos + y * sin), x * sin - y * cos);
 }
 function paintCamilleFeatures(ctx, cx, cy, cheekRose, rand, wash) {
   const eyeY = cy - 5;
@@ -129,58 +130,63 @@ function createPainterlyTextures(maxAnisotropy) {
     tex.needsUpdate = true;
     return tex;
   };
+  const skyW = 2048;
+  const skyH = 512;
   const skyCanvas = document.createElement("canvas");
-  skyCanvas.width = 4096;
-  skyCanvas.height = 1024;
+  skyCanvas.width = skyW;
+  skyCanvas.height = skyH;
   const skyCtx = skyCanvas.getContext("2d");
-  const skyGrad = skyCtx.createLinearGradient(0, 0, 0, skyCanvas.height);
+  const skyGrad = skyCtx.createLinearGradient(0, 0, 0, skyH);
   skyGrad.addColorStop(0, "#376da5");
   skyGrad.addColorStop(0.35, "#558fc1");
   skyGrad.addColorStop(0.68, "#81b3d3");
   skyGrad.addColorStop(0.9, "#b8d2dc");
   skyGrad.addColorStop(1, "#f1dfbf");
   skyCtx.fillStyle = skyGrad;
-  skyCtx.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
+  skyCtx.fillRect(0, 0, skyW, skyH);
   const rSky = seededRandom(18751);
   const skyBlues = ["#427ab3", "#518ec4", "#82c0de", "#96cadb", "#b6d1dc", "#6b9ec7"];
   const cloudWarm = ["#fff6e4", "#ffedce", "#fffaf2", "#ffe4c5", "#f9f3e9"];
   const cloudCool = ["#ceddeb", "#a9bfd5", "#ede5e4", "#9eb5cc", "#c2c5d5"];
   const skyDab = (x, y, size, angle, palette, opacity) => {
     const color = palette[Math.floor(rSky() * palette.length)];
-    const width = size * (0.14 + rSky() * 0.35);
-    const curve = (rSky() - 0.5) * size * 0.38;
-    const sx = THREE.MathUtils.euclideanModulo(x, skyCanvas.width);
-    paintOilStroke(skyCtx, sx, y, size, width, angle, color, opacity, rSky, curve);
-    if (sx < size || sx > skyCanvas.width - size) {
-      paintOilStroke(skyCtx, sx + (sx < size ? 4096 : -4096), y, size, width, angle, color, opacity, rSky, curve);
+    const hx = x * 0.5;
+    const hy = y * 0.5;
+    const hSize = size * 0.5;
+    const width = hSize * (0.16 + rSky() * 0.36);
+    const curve = (rSky() - 0.5) * hSize * 0.38;
+    const sx = THREE.MathUtils.euclideanModulo(hx, skyW);
+    paintOilStroke(skyCtx, sx, hy, hSize, width, angle, color, opacity, rSky, curve);
+    if (sx < hSize || sx > skyW - hSize) {
+      paintOilStroke(skyCtx, sx + (sx < hSize ? skyW : -skyW), hy, hSize, width, angle, color, opacity, rSky, curve);
     }
   };
-  for (let i = 0; i < 6200; i++) {
+  for (let i = 0; i < 2600; i++) {
     const x = rSky() * 4096;
     const y = rSky() * 1024;
     const angle = -0.35 + Math.sin(x * 9e-3 + y * 8e-3) * 0.56 + (rSky() - 0.5) * 0.56;
-    skyDab(x, y, 16 + rSky() * 90, angle, skyBlues, 0.08 + rSky() * 0.24);
+    skyDab(x, y, 22 + rSky() * 96, angle, skyBlues, 0.11 + rSky() * 0.25);
   }
   const cloudBank = (x, y, span, height) => {
-    for (let lobe = 0; lobe < 9; lobe++) {
-      const t = lobe / 8;
+    for (let lobe = 0; lobe < 7; lobe++) {
+      const t = lobe / 6;
       const cx = x + span * (t - 0.5);
       const cy = y - height * (t * 0.42 + rSky() * 0.32);
       const h = height * (0.22 + rSky() * 0.65) * (0.54 + Math.sin(t * Math.PI) * 0.46);
-      for (let i = 0; i < 62; i++) {
+      for (let i = 0; i < 32; i++) {
         const angle = rSky() * Math.PI * 2;
         const radius = Math.sqrt(rSky());
         const dx = Math.cos(angle) * radius;
         const dy = Math.sin(angle) * radius;
         const sunlit = dy < -0.38 + dx * 0.26 + rSky() * 0.68;
-        const size = (12 + span * 0.12) * (0.32 + rSky()) * (i < 12 ? 1.62 : 0.8);
+        const size = (15 + span * 0.13) * (0.36 + rSky()) * (i < 7 ? 1.62 : 0.85);
         skyDab(
           cx + dx * span * 0.18,
           cy + dy * h,
           size,
           -0.2 + dx * 0.42 + (rSky() - 0.5) * 0.52,
           sunlit ? cloudWarm : cloudCool,
-          (0.35 + rSky() * 0.52) * (1.16 - radius * 0.45)
+          (0.38 + rSky() * 0.52) * (1.16 - radius * 0.45)
         );
       }
     }
@@ -194,14 +200,14 @@ function createPainterlyTextures(maxAnisotropy) {
   cloudBank(1790, 715, 530, 220);
   cloudBank(1920, 568, 350, 130);
   cloudBank(2630, 580, 390, 125);
-  for (let i = 0; i < 1400; i++) {
+  for (let i = 0; i < 650; i++) {
     skyDab(
       rSky() * 4096,
       280 + rSky() * 710,
-      12 + rSky() * 54,
+      16 + rSky() * 58,
       -0.19 + (rSky() - 0.5) * 0.5,
       i % 3 ? cloudCool : cloudWarm,
-      0.12 + rSky() * 0.36
+      0.16 + rSky() * 0.36
     );
   }
   const skyOilPainting = cfgColor(skyCanvas, 1, 1);
@@ -1545,7 +1551,7 @@ function createPainterlyTextures(maxAnisotropy) {
   }
   const oakBrushAlbedo = cfgColor(oakCanvas, 1, 1, true);
 
-  // Giverny Weeping Willow (cascading painterly Monet brushstrokes hanging over riverbanks)
+  // Giverny Weeping Willow (cascading airy painterly Monet brushstrokes hanging over riverbanks)
   const wilCanvas = document.createElement("canvas");
   wilCanvas.width = 512;
   wilCanvas.height = 512;
@@ -1554,30 +1560,30 @@ function createPainterlyTextures(maxAnisotropy) {
   const rWil = seededRandom(6841);
   wlCtx.strokeStyle = "#5c5043";
   wlCtx.lineCap = "round";
-  wlCtx.lineWidth = 24;
+  wlCtx.lineWidth = 16;
   wlCtx.beginPath();
   wlCtx.moveTo(256, 512);
   wlCtx.quadraticCurveTo(266, 385, 258, 255);
   wlCtx.stroke();
-  const wilCols = ["#2c5a4d", "#3e7452", "#5d8e52", "#86a955", "#b2c15d", "#d9d672"];
-  for (let i = 0; i < 980; i++) {
+  const wilCols = ["#244d42", "#35684b", "#4e814e", "#769c52", "#9eb358", "#c2c768"];
+  for (let i = 0; i < 560; i++) {
     const u = rWil() * 2 - 1;
-    const archTop = 78 + u * u * 115;
-    const drapeLen = 195 + (1 - Math.abs(u) * 0.45) * 165;
+    const archTop = 82 + u * u * 118;
+    const drapeLen = 190 + (1 - Math.abs(u) * 0.45) * 165;
     const v = rWil();
-    const px = 256 + u * (192 + v * 22) + Math.sin(v * 7 + u * 5) * 9;
+    const px = 256 + u * (186 + v * 20) + Math.sin(v * 7 + u * 5) * 9;
     const py = archTop + v * drapeLen;
-    const light = 2.7 + u * 1.15 + (1 - v) * 1.6 + (rWil() - 0.5) * 1.8;
+    const light = 2.6 + u * 1.15 + (1 - v) * 1.5 + (rWil() - 0.5) * 1.8;
     const shade = wilCols[THREE.MathUtils.clamp(Math.round(light), 0, wilCols.length - 1)];
     paintOilStroke(
       wlCtx,
       px,
       py,
-      26 + rWil() * 48,
-      7 + rWil() * 12,
+      24 + rWil() * 44,
+      4 + rWil() * 6,
       Math.PI * 0.5 + u * 0.18 + (rWil() - 0.5) * 0.25,
       shade,
-      0.82 + rWil() * 0.18,
+      0.78 + rWil() * 0.20,
       rWil,
       u * 7
     );
@@ -1822,7 +1828,7 @@ function createPainterlyTextures(maxAnisotropy) {
 
   const leafSprayAtlas = cfgColor(leafCanvas, 1, 1, true);
 
-  // High-detail 1024x1024 Giverny garden cascading weeping-willow frond curtain (feathered irregular Monet tendrils!)
+  // High-detail 1024x1024 Giverny garden cascading weeping-willow frond curtain (airy, slender Monet tendrils!)
   const frondCanvas = document.createElement("canvas");
   frondCanvas.width = 1024;
   frondCanvas.height = 1024;
@@ -1830,48 +1836,48 @@ function createPainterlyTextures(maxAnisotropy) {
   frCtx.clearRect(0, 0, 1024, 1024);
   const rFr = seededRandom(8147);
   const frondShadowCols = ["#153833", "#1e4a40", "#2a5e46", "#39724a"];
-  const frondLitCols = ["#4a864b", "#6ba24f", "#92ba55", "#bed05f", "#dee072", "#efe78b"];
+  const frondLitCols = ["#437c47", "#62974d", "#86ae54", "#adc15c", "#ced26b"];
   for (let pass = 0; pass < 2; pass++) {
     const isShadowPass = pass === 0;
-    const strandCount = isShadowPass ? 30 : 42;
+    const strandCount = isShadowPass ? 16 : 22;
     for (let s = 0; s < strandCount; s++) {
       const u = s / (strandCount - 1);
-      const sx = 54 + u * 916 + (rFr() - 0.5) * 32;
+      const sx = 64 + u * 896 + (rFr() - 0.5) * 34;
       const archEdge = Math.abs(u - 0.5) * 2;
-      const topY = 12 + archEdge * archEdge * 116 + rFr() * 44;
+      const topY = 14 + archEdge * archEdge * 124 + rFr() * 46;
       // Irregular wispy bottom lengths so willow curtains taper naturally with zero flat horizontal bottom!
-      const wispVar = 0.52 + 0.48 * Math.sin(s * 2.15 + pass * 1.3 + 0.7) * Math.sin(s * 2.15 + pass * 1.3 + 0.7);
-      const len = (420 + (1 - archEdge * 0.72) * 520) * (0.64 + 0.36 * wispVar) + rFr() * 56;
-      const sway = (rFr() - 0.5) * 72;
-      frCtx.strokeStyle = isShadowPass ? "#2d4c39" : "#678548";
-      frCtx.lineWidth = isShadowPass ? 3.2 : 2.2;
+      const wispVar = 0.45 + 0.55 * Math.sin(s * 2.15 + pass * 1.3 + 0.7) * Math.sin(s * 2.15 + pass * 1.3 + 0.7);
+      const len = (400 + (1 - archEdge * 0.72) * 530) * (0.60 + 0.40 * wispVar) + rFr() * 56;
+      const sway = (rFr() - 0.5) * 68;
+      frCtx.strokeStyle = isShadowPass ? "#2d4c39" : "#5e7c44";
+      frCtx.lineWidth = isShadowPass ? 2.4 : 1.8;
       frCtx.beginPath();
       frCtx.moveTo(sx, topY);
       frCtx.quadraticCurveTo(sx + sway * 0.45, topY + len * 0.52, sx + sway, Math.min(1008, topY + len));
       frCtx.stroke();
-      const leaves = 22 + Math.floor((len / 880) * 24);
+      const leaves = 16 + Math.floor((len / 880) * 16);
       for (let k = 0; k < leaves; k++) {
         const t = k / leaves;
-        const px = sx + sway * t * t + (rFr() - 0.5) * (18 * (1 - t * 0.45));
+        const px = sx + sway * t * t + (rFr() - 0.5) * (12 * (1 - t * 0.45));
         const py = topY + len * t;
         if (py > 1008) break;
-        const tipFade = 1 - Math.max(0, (t - 0.74) / 0.26) * 0.52;
+        const tipFade = 1 - Math.max(0, (t - 0.72) / 0.28) * 0.58;
         const pal = isShadowPass ? frondShadowCols : frondLitCols;
         const lightVal = isShadowPass
-          ? 0.8 + (1 - t * 0.5) * 1.8 + (rFr() - 0.5) * 1.6
-          : 1.4 + (1 - t * 0.45) * 2.2 + (t > 0.65 ? 1.1 : 0) + (rFr() - 0.5) * 2.2;
+          ? 0.8 + (1 - t * 0.5) * 1.8 + (rFr() - 0.5) * 1.5
+          : 1.2 + (1 - t * 0.45) * 2.1 + (t > 0.65 ? 0.9 : 0) + (rFr() - 0.5) * 2.0;
         const col = pal[THREE.MathUtils.clamp(Math.round(lightVal), 0, pal.length - 1)];
         paintOilStroke(
           frCtx,
           px,
           py,
-          (34 + rFr() * 42) * tipFade,
-          (7 + rFr() * 7) * tipFade,
-          Math.PI * 0.5 + (k % 2 ? 0.22 : -0.22) + (rFr() - 0.5) * 0.16,
+          (26 + rFr() * 34) * tipFade,
+          (3.6 + rFr() * 4.2) * tipFade,
+          Math.PI * 0.5 + (k % 2 ? 0.20 : -0.20) + (rFr() - 0.5) * 0.14,
           col,
-          isShadowPass ? 0.88 : 0.92,
+          isShadowPass ? 0.86 : 0.90,
           rFr,
-          (k % 2 ? 5 : -5)
+          (k % 2 ? 4 : -4)
         );
       }
     }
@@ -1943,6 +1949,7 @@ function createPainterlyTextures(maxAnisotropy) {
     paintOilStroke(rsCtx, rx, ry, rSz * 0.45, rSz * 0.45, rRs(), "#ffe4ec", 0.95, rRs);
   }
   const climbingRoseAtlas = cfgColor(roseCanvas, 1, 1, true);
+  const { structureBillboardAtlas, structureBillboardEmissive } = buildStructureBillboardAtlases(cfgColor);
 
   return {
     skyOilPainting,
@@ -1962,6 +1969,8 @@ function createPainterlyTextures(maxAnisotropy) {
     willowFrondAtlas,
     wisteriaAtlas,
     climbingRoseAtlas,
+    structureBillboardAtlas,
+    structureBillboardEmissive,
     grassBrushAtlas,
     flowerSprayAtlas,
     smockAlbedo,
@@ -2005,6 +2014,8 @@ function createPainterlyTextures(maxAnisotropy) {
       willowFrondAtlas.dispose();
       wisteriaAtlas.dispose();
       climbingRoseAtlas.dispose();
+      structureBillboardAtlas.dispose();
+      structureBillboardEmissive.dispose();
       grassBrushAtlas.dispose();
       flowerSprayAtlas.dispose();
       smockAlbedo.dispose();
@@ -2032,6 +2043,305 @@ function createPainterlyTextures(maxAnisotropy) {
       reedAtlas.dispose();
     }
   };
+}
+
+function buildStructureBillboardAtlases(cfgColor) {
+  const tile = 128;
+  const cols = 8;
+  const size = tile * cols; // 1024x1024
+  const atlasCanvas = document.createElement("canvas");
+  atlasCanvas.width = size;
+  atlasCanvas.height = size;
+  const ctx = atlasCanvas.getContext("2d");
+
+  const emCanvas = document.createElement("canvas");
+  emCanvas.width = size;
+  emCanvas.height = size;
+  const emCtx = emCanvas.getContext("2d");
+  emCtx.fillStyle = "#000000";
+  emCtx.fillRect(0, 0, size, size);
+
+  const rand = seededRandom(18799);
+  const plasterPalette = ["#f5e4c6", "#ebc6b6", "#ebd0a4", "#efe9dc", "#f2cfb0", "#e2d6c2"];
+  const roofPalette = ["#b85437", "#c47148", "#53657b", "#9e4b3c", "#645e78"];
+  const slateRoof = "#4a5d75";
+
+  const shadeHex = (hex, mul) => {
+    const c = new THREE.Color(hex).multiplyScalar(mul);
+    return `rgb(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)})`;
+  };
+
+  const paintRectDabs = (x, y, w, h, baseHex, count = 14) => {
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(x, y, w, h);
+    const lightHex = shadeHex(baseHex, 1.09);
+    const darkHex = shadeHex(baseHex, 0.86);
+    for (let i = 0; i < count; i++) {
+      const dx = x + rand() * Math.max(1, w - 4);
+      const dy = y + rand() * Math.max(1, h - 4);
+      paintOilStroke(
+        ctx,
+        dx,
+        dy,
+        4 + rand() * Math.min(14, Math.max(w, h) * 0.45),
+        2.5 + rand() * 4,
+        (rand() - 0.5) * 0.8,
+        rand() < 0.5 ? lightHex : darkHex,
+        0.55,
+        rand
+      );
+    }
+  };
+
+  const drawWindow = (wx, wy, ww, wh) => {
+    ctx.fillStyle = "#3a4552";
+    ctx.fillRect(wx, wy, ww, wh);
+    ctx.fillStyle = "#f2ebda";
+    ctx.fillRect(wx + 1, wy + 1, Math.max(1, ww - 2), 1.5);
+    emCtx.fillStyle = "#ffbe5c";
+    emCtx.fillRect(wx + 0.5, wy + 0.5, Math.max(1, ww - 1), Math.max(1, wh - 1));
+  };
+
+  // Rows 0..4, Cols 0..5: Normandy / Giverny Country Houses (plaster x roof)
+  for (let r = 0; r < roofPalette.length; r++) {
+    for (let p = 0; p < plasterPalette.length; p++) {
+      const ox = p * tile;
+      const oy = r * tile;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox + 2, oy + 2, tile - 4, tile - 4);
+      ctx.clip();
+
+      const plaster = plasterPalette[p];
+      const plasterShadow = shadeHex(plaster, 0.80);
+      const roof = roofPalette[r];
+      const roofDark = shadeHex(roof, 0.78);
+
+      // Stone plinth & walls (3/4 view: front wall + shaded gable side)
+      paintRectDabs(ox + 16, oy + 110, 96, 14, "#cfc7b6", 10);
+      paintRectDabs(ox + 18, oy + 62, 66, 52, plaster, 24);
+      paintRectDabs(ox + 84, oy + 62, 26, 52, plasterShadow, 12);
+
+      // Gable triangle on right side
+      ctx.fillStyle = plasterShadow;
+      ctx.beginPath();
+      ctx.moveTo(ox + 84, oy + 62);
+      ctx.lineTo(ox + 97, oy + 32);
+      ctx.lineTo(ox + 110, oy + 62);
+      ctx.closePath();
+      ctx.fill();
+
+      // Chimney & terracotta pots
+      paintRectDabs(ox + 28, oy + 16, 10, 26, "#c9896b", 6);
+      ctx.fillStyle = "#c46847";
+      ctx.fillRect(ox + 29, oy + 12, 3, 4);
+      ctx.fillRect(ox + 34, oy + 12, 3, 4);
+
+      // Pitched overhanging roof
+      ctx.fillStyle = roof;
+      ctx.beginPath();
+      ctx.moveTo(ox + 13, oy + 64);
+      ctx.lineTo(ox + 28, oy + 30);
+      ctx.lineTo(ox + 97, oy + 30);
+      ctx.lineTo(ox + 84, oy + 64);
+      ctx.closePath();
+      ctx.fill();
+      for (let i = 0; i < 24; i++) {
+        paintOilStroke(
+          ctx,
+          ox + 20 + rand() * 72,
+          oy + 34 + rand() * 26,
+          6 + rand() * 10,
+          3 + rand() * 3,
+          0.08 + (rand() - 0.5) * 0.2,
+          rand() < 0.5 ? shadeHex(roof, 1.12) : roofDark,
+          0.6,
+          rand
+        );
+      }
+      ctx.fillStyle = roofDark;
+      ctx.beginPath();
+      ctx.moveTo(ox + 84, oy + 64);
+      ctx.lineTo(ox + 97, oy + 30);
+      ctx.lineTo(ox + 114, oy + 64);
+      ctx.lineTo(ox + 110, oy + 64);
+      ctx.lineTo(ox + 97, oy + 35);
+      ctx.lineTo(ox + 86, oy + 64);
+      ctx.closePath();
+      ctx.fill();
+
+      // French windows + shutters + door
+      for (const wx of [26, 46, 66]) {
+        drawWindow(ox + wx, oy + 70, 8, 13);
+        ctx.fillStyle = "#568a6d";
+        ctx.fillRect(ox + wx - 3, oy + 70, 2.5, 13);
+        ctx.fillRect(ox + wx + 8.5, oy + 70, 2.5, 13);
+        if (wx !== 46) {
+          drawWindow(ox + wx, oy + 92, 8, 13);
+        } else {
+          ctx.fillStyle = "#6e4d3a";
+          ctx.fillRect(ox + wx, oy + 91, 9, 19);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // Row 5, Cols 0..5: Vétheuil Village Church (plaster x tall slate spire)
+  for (let p = 0; p < plasterPalette.length; p++) {
+    const ox = p * tile;
+    const oy = 5 * tile;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox + 2, oy + 2, tile - 4, tile - 4);
+    ctx.clip();
+
+    const plaster = plasterPalette[p];
+    const stone = "#e4dccb";
+    // Nave body + buttresses
+    paintRectDabs(ox + 14, oy + 112, 98, 12, "#cfc7b6", 8);
+    paintRectDabs(ox + 16, oy + 76, 64, 40, plaster, 20);
+    // Nave slate roof
+    ctx.fillStyle = slateRoof;
+    ctx.beginPath();
+    ctx.moveTo(ox + 13, oy + 78);
+    ctx.lineTo(ox + 26, oy + 54);
+    ctx.lineTo(ox + 78, oy + 54);
+    ctx.lineTo(ox + 82, oy + 78);
+    ctx.closePath();
+    ctx.fill();
+    // Lancet windows
+    for (const wx of [26, 42, 58]) {
+      drawWindow(ox + wx, oy + 85, 6, 16);
+    }
+    // Soaring stone belltower + spire
+    paintRectDabs(ox + 76, oy + 44, 28, 76, stone, 18);
+    ctx.fillStyle = "#485566";
+    ctx.fillRect(ox + 86, oy + 50, 8, 14);
+    ctx.fillStyle = slateRoof;
+    ctx.beginPath();
+    ctx.moveTo(ox + 74, oy + 44);
+    ctx.lineTo(ox + 90, oy + 10);
+    ctx.lineTo(ox + 106, oy + 44);
+    ctx.closePath();
+    ctx.fill();
+    // Spire cross finial
+    ctx.fillStyle = "#2b3442";
+    ctx.fillRect(ox + 89, oy + 4, 2, 7);
+    ctx.fillRect(ox + 86, oy + 6, 8, 2);
+
+    ctx.restore();
+  }
+
+  // Row 6, Col 0: Monet Haystack (Meules de Giverny)
+  {
+    const ox = 0;
+    const oy = 6 * tile;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox + 2, oy + 2, tile - 4, tile - 4);
+    ctx.clip();
+    ctx.fillStyle = "#c8a454";
+    ctx.beginPath();
+    ctx.moveTo(ox + 16, oy + 122);
+    ctx.lineTo(ox + 22, oy + 78);
+    ctx.lineTo(ox + 64, oy + 20);
+    ctx.lineTo(ox + 106, oy + 78);
+    ctx.lineTo(ox + 112, oy + 122);
+    ctx.closePath();
+    ctx.fill();
+    const hayCols = ["#a57c42", "#c8a150", "#e0be68", "#f0d47c", "#8f6f46"];
+    for (let i = 0; i < 160; i++) {
+      const t = rand();
+      const y = oy + 26 + t * 94;
+      const halfW = t < 0.55 ? 4 + (t / 0.55) * 42 : 46;
+      const u = (rand() * 2 - 1) * halfW;
+      const col = u > 0 ? hayCols[Math.min(3, 2 + Math.floor(rand() * 2))] : hayCols[rand() < 0.5 ? 0 : 4];
+      paintOilStroke(ctx, ox + 64 + u, y, 8 + rand() * 14, 3 + rand() * 4, (rand() - 0.5) * 0.5, col, 0.85, rand);
+    }
+    ctx.restore();
+  }
+
+  // Row 6, Col 1: Giverny Japanese Arched Bridge
+  {
+    const ox = tile;
+    const oy = 6 * tile;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox + 2, oy + 2, tile - 4, tile - 4);
+    ctx.clip();
+    ctx.fillStyle = "#cfC7b6";
+    ctx.fillRect(ox + 6, oy + 104, 14, 20);
+    ctx.fillRect(ox + 108, oy + 104, 14, 20);
+    const drawArchStroke = (yOff, width, col) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let i = 0; i <= 20; i++) {
+        const t = (i / 20) * 2 - 1;
+        const px = ox + 64 + t * 54;
+        const py = oy + yOff - Math.cos(t * Math.PI * 0.5) ** 2 * 36;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    };
+    drawArchStroke(108, 9, "#7bb89f");
+    drawArchStroke(88, 4, "#7bb89f");
+    drawArchStroke(74, 5, "#8cc4ab");
+    ctx.fillStyle = "#6da890";
+    for (let i = 0; i <= 8; i++) {
+      const t = (i / 8) * 2 - 1;
+      const px = ox + 64 + t * 52;
+      const py = oy + 108 - Math.cos(t * Math.PI * 0.5) ** 2 * 36;
+      ctx.fillRect(px - 2, py - 35, 4, 36);
+    }
+    ctx.restore();
+  }
+
+  // Row 6, Col 2: Normandy Cut-Stone Arch Bridge
+  {
+    const ox = 2 * tile;
+    const oy = 6 * tile;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox + 2, oy + 2, tile - 4, tile - 4);
+    ctx.clip();
+    ctx.fillStyle = "#d8d0be";
+    ctx.beginPath();
+    ctx.moveTo(ox + 8, oy + 124);
+    ctx.lineTo(ox + 8, oy + 96);
+    for (let i = 0; i <= 20; i++) {
+      const t = (i / 20) * 2 - 1;
+      ctx.lineTo(ox + 64 + t * 56, oy + 96 - Math.cos(t * Math.PI * 0.5) ** 2 * 32);
+    }
+    ctx.lineTo(ox + 120, oy + 124);
+    ctx.lineTo(ox + 96, oy + 124);
+    for (let i = 20; i >= 0; i--) {
+      const t = (i / 20) * 2 - 1;
+      ctx.lineTo(ox + 64 + t * 34, oy + 124 - Math.cos(t * Math.PI * 0.5) ** 2 * 38);
+    }
+    ctx.closePath();
+    ctx.fill();
+    for (let i = 0; i < 40; i++) {
+      paintOilStroke(
+        ctx,
+        ox + 16 + rand() * 96,
+        oy + 76 + rand() * 40,
+        8 + rand() * 10,
+        3 + rand() * 3,
+        0,
+        rand() < 0.5 ? "#efe8d8" : "#bdb5a2",
+        0.55,
+        rand
+      );
+    }
+    ctx.restore();
+  }
+
+  const structureBillboardAtlas = cfgColor(atlasCanvas, 1, 1, true);
+  const structureBillboardEmissive = cfgColor(emCanvas, 1, 1, true);
+  return { structureBillboardAtlas, structureBillboardEmissive };
 }
 export {
   createPainterlyTextures,

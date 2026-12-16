@@ -3,12 +3,12 @@ import {
   WATER_LEVEL,
   JEAN_POSITION,
   baseTerrainHeightAt,
+  baseTerrainInfoAt,
   sampleBridgeSurface,
-  sampleWaterMask,
   sampleBiome,
+  sampleFlowerField,
   getVillageHubsNear,
   seededRand,
-  hash2,
 } from "../world/worldGen.js";
 import { createPainterlyFoliageMaterial } from "./painterlyShaders.js";
 
@@ -63,6 +63,9 @@ const COL_BUTTERCUP_B = new THREE.Color("#e8c738");
 const COL_CREAM_DAISY = new THREE.Color("#fbf7e8");
 const COL_CORNFLOWER = new THREE.Color("#8da2ee");
 const COL_POPPY_RED = new THREE.Color("#eb5438");
+const COL_LAVENDER_ROSE = new THREE.Color("#dd8ec6");
+const COL_GOLDEN_MARIGOLD = new THREE.Color("#f49d35");
+const _flowerFieldScratch = { density: 0, style: 0 };
 
 function mod(n, m) {
   return ((n % m) + m) % m;
@@ -103,8 +106,15 @@ class ToroidalFoliageRing {
     this._dummy = new THREE.Object3D();
     this._tmpCol = new THREE.Color();
     this._biome = {};
+    this._info = { y: 0, riv: {}, pond: {} };
+    this._pre = { y: 0, riv: this._info.riv, pond: this._info.pond, hubs: null };
     this._zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
-    this._pendingCells = [];
+    this._pSlot = new Int32Array(this.totalCells);
+    this._pGx = new Int32Array(this.totalCells);
+    this._pGz = new Int32Array(this.totalCells);
+    this._pDistSq = new Int32Array(this.totalCells);
+    this._pOrder = new Int32Array(this.totalCells);
+    this._localHouses = [];
   }
 
   _populateCell(slotIdx, gx, gz, nearbyHubs) {
@@ -113,8 +123,9 @@ class ToroidalFoliageRing {
     const cellCenterZ = (gz + 0.5) * this.cellSize;
 
     // Fast skip only if cell is well inside deep riverbed/pond (never clip shorelines on large cells)
-    const centerY = baseTerrainHeightAt(cellCenterX, cellCenterZ);
-    if (centerY < WATER_LEVEL - 1.7 && sampleWaterMask(cellCenterX, cellCenterZ) > 0.65) {
+    const info = this._info;
+    baseTerrainInfoAt(cellCenterX, cellCenterZ, info);
+    if (info.y < WATER_LEVEL - 1.7 && Math.max(info.riv.channel, info.pond.basin) > 0.65) {
       for (let k = 0; k < this.perCell; k++) {
         this.mesh.setMatrixAt(baseIdx + k, this._zeroMat);
       }
@@ -126,9 +137,12 @@ class ToroidalFoliageRing {
     const rand = seededRand(seed);
     const dummy = this._dummy;
     const biome = this._biome;
+    const pre = this._pre;
+    pre.hubs = nearbyHubs;
 
     // Filter village houses close to this cell once
-    const localHouses = [];
+    const localHouses = this._localHouses;
+    localHouses.length = 0;
     for (let h = 0; h < nearbyHubs.length; h++) {
       const houses = nearbyHubs[h].houses;
       for (let j = 0; j < houses.length; j++) {
@@ -144,11 +158,13 @@ class ToroidalFoliageRing {
       const idx = baseIdx + k;
       const wx = gx * this.cellSize + rand() * this.cellSize;
       const wz = gz * this.cellSize + rand() * this.cellSize;
-      const y = baseTerrainHeightAt(wx, wz);
+      baseTerrainInfoAt(wx, wz, info);
+      const y = info.y;
+      const wMask = Math.max(info.riv.channel, info.pond.basin);
 
       // Keep off actual riverbed & pond water surface (while letting deep dry hilly valleys stay lush!)
       const minY = this.isFlower ? WATER_LEVEL + 0.28 : WATER_LEVEL + 0.08;
-      if (y < minY && sampleWaterMask(wx, wz) > 0.04) {
+      if (y < minY && wMask > 0.04) {
         this.mesh.setMatrixAt(idx, this._zeroMat);
         continue;
       }
@@ -184,7 +200,8 @@ class ToroidalFoliageRing {
         continue;
       }
 
-      sampleBiome(wx, wz, biome);
+      pre.y = y;
+      sampleBiome(wx, wz, biome, pre);
       // Slightly trim density on cobbled village lanes for crisp footpaths
       if (biome.village > 0.62 && rand() < 0.58) {
         this.mesh.setMatrixAt(idx, this._zeroMat);
@@ -211,27 +228,64 @@ class ToroidalFoliageRing {
         }
         this.mesh.setColorAt(idx, this._tmpCol);
       } else {
-        // Wildflowers thrive in sunlit meadows, sparser in dense woodland shade
+        // Wildflowers thrive in sunlit meadows; sparse outside superblooms, lush carpets inside them!
         if (biome.forest > 0.55 && rand() < 0.65) {
           this.mesh.setMatrixAt(idx, this._zeroMat);
           continue;
         }
+        sampleFlowerField(wx, wz, biome, _flowerFieldScratch);
+        const fDensity = _flowerFieldScratch.density;
+        const fStyle = _flowerFieldScratch.style;
+
+        // Keep standard airy flower density (~28% of elevated pool) outside dense fields,
+        // and ramp all the way up to 100% lush saturation inside high-dense flower areas!
+        const keepProb = 0.28 + fDensity * 0.72;
+        if (rand() > keepProb) {
+          this.mesh.setMatrixAt(idx, this._zeroMat);
+          continue;
+        }
+
         const drift = Math.sin(wx * 3.3 - wz * 2.2) + Math.sin(wz * 5.0 + wx * 1.4);
-        const sc = (0.76 + rand() * 0.54 + drift * 0.14) * camilleFactor * this.scaleBoostW;
+        const bloomBoost = 1.0 + fDensity * 0.28;
+        const sc = (0.76 + rand() * 0.54 + drift * 0.14) * camilleFactor * this.scaleBoostW * bloomBoost;
         dummy.position.set(wx, y - 0.032, wz);
         dummy.rotation.set((rand() - 0.5) * 0.16, rand() * Math.PI * 2, (rand() - 0.5) * 0.16);
-        dummy.scale.set(sc, sc * (0.92 + rand() * 0.34) * this.scaleBoostH, sc);
+        dummy.scale.set(sc, sc * (0.92 + rand() * 0.34) * this.scaleBoostH * (1.0 + fDensity * 0.16), sc);
         dummy.updateMatrix();
         this.mesh.setMatrixAt(idx, dummy.matrix);
 
         // Preserve Monet's signature scarlet poppy drift in the foreground of the starting hillside,
-        // plus occasional poetic poppy patches across the extended Argenteuil meadows!
+        // plus varied Monet floral palettes across high-density wildflower fields!
         const inHeroPoppyPatch = wx > 1.0 && wx < 2.8 && wz > 1.2 && wz < 3.0;
         const meadowPoppyPatch =
           Math.sin(wx * 0.11 + wz * 0.08) * Math.cos(wz * 0.13 - wx * 0.07) > 0.68;
         const pick = rand();
         let fCol;
-        if ((inHeroPoppyPatch && pick < 0.52) || (meadowPoppyPatch && pick > 0.78) || pick > 0.968) {
+        if (inHeroPoppyPatch && pick < 0.52) {
+          fCol = COL_POPPY_RED;
+        } else if (fDensity > 0.28) {
+          // Cohesive superbloom meadow palette keyed by fStyle
+          if (fStyle < 0.38) {
+            // Argenteuil Coquelicot Poppy & Marigold-Buttercup Field
+            fCol = pick < 0.44 ? COL_POPPY_RED
+              : pick < 0.66 ? COL_GOLDEN_MARIGOLD
+              : pick < 0.84 ? COL_BUTTERCUP_A
+              : COL_CREAM_DAISY;
+          } else if (fStyle < 0.66) {
+            // Giverny Cornflower, Lavender-Rose & Daisy Tapestry
+            fCol = pick < 0.34 ? COL_CORNFLOWER
+              : pick < 0.58 ? COL_LAVENDER_ROSE
+              : pick < 0.84 ? COL_CREAM_DAISY
+              : COL_BUTTERCUP_B;
+          } else {
+            // Polychrome Impressionist Wildflower Sea
+            fCol = pick < 0.24 ? COL_POPPY_RED
+              : pick < 0.46 ? COL_BUTTERCUP_A
+              : pick < 0.66 ? COL_CORNFLOWER
+              : pick < 0.84 ? COL_LAVENDER_ROSE
+              : COL_CREAM_DAISY;
+          }
+        } else if ((meadowPoppyPatch && pick > 0.78) || pick > 0.968) {
           fCol = COL_POPPY_RED;
         } else if (pick < 0.58) {
           fCol = pick < 0.3 ? COL_BUTTERCUP_A : COL_BUTTERCUP_B;
@@ -255,8 +309,7 @@ class ToroidalFoliageRing {
 
     let dirty = false;
     const minCellDistSq = (this.minRadius / this.cellSize) ** 2;
-    const pending = this._pendingCells;
-    pending.length = 0;
+    let pCount = 0;
 
     for (let dz = -this.halfGrid; dz <= this.halfGrid; dz++) {
       for (let dx = -this.halfGrid; dx <= this.halfGrid; dx++) {
@@ -287,23 +340,49 @@ class ToroidalFoliageRing {
           continue;
         }
 
-        pending.push({ slotIdx, gx, gz, distSq });
+        this._pSlot[pCount] = slotIdx;
+        this._pGx[pCount] = gx;
+        this._pGz[pCount] = gz;
+        this._pDistSq[pCount] = distSq;
+        this._pOrder[pCount] = pCount;
+        pCount++;
       }
     }
 
-    if (pending.length > 0) {
-      if (pending.length > cellBudget) {
-        pending.sort((a, b) => a.distSq - b.distSq);
+    let populated = 0;
+    if (pCount > 0 && cellBudget > 0) {
+      const count = Math.min(pCount, cellBudget);
+      if (pCount > cellBudget) {
+        // Partial selection sort for the `count` closest cells (O(N * count), zero allocations)
+        for (let i = 0; i < count; i++) {
+          let best = i;
+          let bestD = this._pDistSq[this._pOrder[i]];
+          for (let j = i + 1; j < pCount; j++) {
+            const d = this._pDistSq[this._pOrder[j]];
+            if (d < bestD) {
+              bestD = d;
+              best = j;
+            }
+          }
+          if (best !== i) {
+            const tmp = this._pOrder[i];
+            this._pOrder[i] = this._pOrder[best];
+            this._pOrder[best] = tmp;
+          }
+        }
       }
-      const count = Math.min(pending.length, cellBudget);
-      const nearbyHubs = getVillageHubsNear(centerX, centerZ, this.halfGrid * this.cellSize + 18);
+      const nearbyHubs = getVillageHubsNear(centerX, centerZ, this.halfGrid * this.cellSize + 36);
       for (let i = 0; i < count; i++) {
-        const item = pending[i];
-        this._populateCell(item.slotIdx, item.gx, item.gz, nearbyHubs);
-        this.slotGx[item.slotIdx] = item.gx;
-        this.slotGz[item.slotIdx] = item.gz;
-        this.slotState[item.slotIdx] = 2;
+        const idx = this._pOrder[i];
+        const slotIdx = this._pSlot[idx];
+        const gx = this._pGx[idx];
+        const gz = this._pGz[idx];
+        this._populateCell(slotIdx, gx, gz, nearbyHubs);
+        this.slotGx[slotIdx] = gx;
+        this.slotGz[slotIdx] = gz;
+        this.slotState[slotIdx] = 2;
         dirty = true;
+        populated++;
       }
     }
 
@@ -311,6 +390,7 @@ class ToroidalFoliageRing {
       this.mesh.instanceMatrix.needsUpdate = true;
       if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     }
+    return populated;
   }
 
   dispose() {
@@ -329,45 +409,64 @@ export function createMonetFoliageCarpet(textures, shared, softwareGl = false) {
   group.name = "MonetFoliageCarpet";
   const disposables = [];
 
-  // 3 progressive LOD geometries (full detail near Camille -> broad tufts far)
+  // 3 progressive LOD geometries (consistent blade proportions across all distances!)
   const grassGeoNear = createCurvedClusterGeo(0.50, 0.40, 0.055, true, softwareGl ? 2 : 4);
-  const grassGeoMid = createCurvedClusterGeo(0.88, 0.46, 0.045, true, 2);
-  const grassGeoFar = createCurvedClusterGeo(1.42, 0.54, 0.02, true, 1);
+  const grassGeoMid = createCurvedClusterGeo(0.66, 0.42, 0.045, true, 2);
+  const grassGeoFar = createCurvedClusterGeo(0.84, 0.44, 0.03, true, 2);
 
   const flowerGeoNear = createCurvedClusterGeo(0.45, 0.56, 0.04, false, softwareGl ? 2 : 4);
-  const flowerGeoMid = createCurvedClusterGeo(0.72, 0.62, 0.03, false, 2);
+  const flowerGeoMid = createCurvedClusterGeo(0.56, 0.58, 0.03, false, 2);
   disposables.push(grassGeoNear, grassGeoMid, grassGeoFar, flowerGeoNear, flowerGeoMid);
 
-  // Materials with smooth shader-side radial edge feathering strictly inscribed inside each grid!
-  // (fadeEnd <= halfGrid * cellSize - 1.0 guarantees zero square grid boundaries!)
+  // Complementary radial IGN cross-fading strictly inside populated grid margins (zero popping!)
+  const nearOutA = softwareGl ? 8.5 : 11.5;
+  const nearOutB = softwareGl ? 11.8 : 16.0;
+  const midOutA = softwareGl ? 21.5 : 29.0;
+  const midOutB = softwareGl ? 28.5 : 38.0;
+  const farOutA = softwareGl ? 38.0 : 54.0;
+  const farOutB = softwareGl ? 50.0 : 70.0;
+
   const matGrassNear = createPainterlyFoliageMaterial(shared, textures.grassBrushAtlas, false, {
     cacheSuffix: "near",
-    fadeStart: softwareGl ? 9.5 : 12.5,
-    fadeEnd: softwareGl ? 13.0 : 17.0,
+    fadeStart: nearOutA,
+    fadeEnd: nearOutB,
   });
   const matGrassMid = createPainterlyFoliageMaterial(shared, textures.grassBrushAtlas, false, {
     cacheSuffix: "mid",
-    fadeStart: softwareGl ? 20.0 : 30.0,
-    fadeEnd: softwareGl ? 26.5 : 38.5,
+    fadeInStart: nearOutA,
+    fadeInEnd: nearOutB,
+    fadeStart: midOutA,
+    fadeEnd: midOutB,
   });
   const matGrassFar = createPainterlyFoliageMaterial(shared, textures.grassBrushAtlas, false, {
     cacheSuffix: "far",
-    fadeStart: softwareGl ? 38.0 : 54.0,
-    fadeEnd: softwareGl ? 52.0 : 75.0,
+    fadeInStart: midOutA,
+    fadeInEnd: midOutB,
+    fadeStart: farOutA,
+    fadeEnd: farOutB,
   });
   const matFlowerNear = createPainterlyFoliageMaterial(shared, textures.flowerSprayAtlas, true, {
     cacheSuffix: "near",
-    fadeStart: softwareGl ? 9.5 : 12.5,
-    fadeEnd: softwareGl ? 13.0 : 17.0,
+    fadeStart: nearOutA,
+    fadeEnd: nearOutB,
   });
   const matFlowerMid = createPainterlyFoliageMaterial(shared, textures.flowerSprayAtlas, true, {
     cacheSuffix: "mid",
-    fadeStart: softwareGl ? 19.5 : 29.5,
-    fadeEnd: softwareGl ? 26.0 : 38.0,
+    fadeInStart: nearOutA,
+    fadeInEnd: nearOutB,
+    fadeStart: midOutA,
+    fadeEnd: midOutB,
   });
-  disposables.push(matGrassNear, matGrassMid, matGrassFar, matFlowerNear, matFlowerMid);
+  const matFlowerFar = createPainterlyFoliageMaterial(shared, textures.flowerSprayAtlas, true, {
+    cacheSuffix: "far",
+    fadeInStart: midOutA,
+    fadeInEnd: midOutB,
+    fadeStart: farOutA,
+    fadeEnd: farOutB,
+  });
+  disposables.push(matGrassNear, matGrassMid, matGrassFar, matFlowerNear, matFlowerMid, matFlowerFar);
 
-  // Tier 1: Ultra-dense knee-deep Monet carpet around Camille (~17m radius, 2m cells)
+  // Tier 1: Ultra-dense knee-deep Monet carpet around Camille (~16m radius, 2m cells)
   const ringGrassNear = new ToroidalFoliageRing({
     name: "GrassTier1Near",
     geometry: grassGeoNear,
@@ -386,22 +485,22 @@ export function createMonetFoliageCarpet(textures, shared, softwareGl = false) {
     material: matFlowerNear,
     cellSize: 2.0,
     gridDim: softwareGl ? 15 : 19,
-    perCell: softwareGl ? 6 : 11,
+    perCell: softwareGl ? 18 : 28,
     isFlower: true,
     seedSalt: 187519,
     receiveShadow: true,
   });
 
-  // Tier 2: Dense mid-field lush meadow ring (~11m..38.5m radius, 4m cells, broader tufts)
+  // Tier 2: Dense mid-field meadow ring (populated from 6m..40m, cross-fades 11.5..16m and 29..38m)
   const ringGrassMid = new ToroidalFoliageRing({
     name: "GrassTier2Mid",
     geometry: grassGeoMid,
     material: matGrassMid,
     cellSize: 4.0,
-    gridDim: softwareGl ? 15 : 21,
-    perCell: softwareGl ? 20 : 40,
-    minRadius: softwareGl ? 8.0 : 11.0,
-    scaleBoostW: 1.16,
+    gridDim: softwareGl ? 19 : 23,
+    perCell: softwareGl ? 24 : 46,
+    minRadius: softwareGl ? 4.0 : 6.0,
+    scaleBoostW: 1.04,
     scaleBoostH: 1.02,
     isFlower: false,
     seedSalt: 187529,
@@ -413,31 +512,46 @@ export function createMonetFoliageCarpet(textures, shared, softwareGl = false) {
     geometry: flowerGeoMid,
     material: matFlowerMid,
     cellSize: 4.0,
-    gridDim: softwareGl ? 15 : 21,
-    perCell: softwareGl ? 5 : 9,
-    minRadius: softwareGl ? 8.0 : 11.0,
+    gridDim: softwareGl ? 19 : 23,
+    perCell: softwareGl ? 14 : 22,
+    minRadius: softwareGl ? 4.0 : 6.0,
     isFlower: true,
     seedSalt: 187539,
     receiveShadow: false,
   });
 
-  // Tier 3: Soft distant horizon meadow fuzz (~28m..75m, 6m cells, 1-segment ultra-light tufts)
+  // Tier 3: Seamless distant meadow tufts & superbloom carpets (populated from 20m..72m)
   const ringGrassFar = new ToroidalFoliageRing({
     name: "GrassTier3Far",
     geometry: grassGeoFar,
     material: matGrassFar,
     cellSize: 6.0,
-    gridDim: softwareGl ? 19 : 27,
-    perCell: softwareGl ? 14 : 28,
-    minRadius: softwareGl ? 19.0 : 28.0,
-    scaleBoostW: 1.32,
-    scaleBoostH: 1.05,
+    gridDim: softwareGl ? 21 : 27,
+    perCell: softwareGl ? 18 : 40,
+    minRadius: softwareGl ? 13.0 : 20.0,
+    scaleBoostW: 1.08,
+    scaleBoostH: 1.02,
     isFlower: false,
     seedSalt: 187549,
     receiveShadow: false,
   });
 
-  const rings = [ringGrassNear, ringFlowerNear, ringGrassMid, ringFlowerMid, ringGrassFar];
+  const ringFlowerFar = new ToroidalFoliageRing({
+    name: "FlowerTier3Far",
+    geometry: flowerGeoMid,
+    material: matFlowerFar,
+    cellSize: 6.0,
+    gridDim: softwareGl ? 19 : 25,
+    perCell: softwareGl ? 10 : 18,
+    minRadius: softwareGl ? 13.0 : 20.0,
+    scaleBoostW: 1.15,
+    scaleBoostH: 1.08,
+    isFlower: true,
+    seedSalt: 187559,
+    receiveShadow: false,
+  });
+
+  const rings = [ringGrassNear, ringFlowerNear, ringGrassMid, ringFlowerMid, ringGrassFar, ringFlowerFar];
   for (const r of rings) {
     group.add(r.mesh);
   }
@@ -448,13 +562,19 @@ export function createMonetFoliageCarpet(textures, shared, softwareGl = false) {
   }
 
   function update(centerX, centerZ, immediate = false) {
-    // Incremental closest-first cell updates — keeps walking/running locked at 60 FPS with zero holes!
-    const mul = immediate ? 999 : 1;
-    ringGrassNear.update(centerX, centerZ, 44 * mul);
-    ringFlowerNear.update(centerX, centerZ, 44 * mul);
-    ringGrassMid.update(centerX, centerZ, 34 * mul);
-    ringFlowerMid.update(centerX, centerZ, 34 * mul);
-    ringGrassFar.update(centerX, centerZ, 28 * mul);
+    if (immediate) {
+      for (const r of rings) r.update(centerX, centerZ, 9999);
+      return;
+    }
+    // Share a tight per-frame instance budget across all rings (Near priority -> Mid -> Far)
+    // so moving never spikes above ~1.5ms while still staying well ahead of the fade bands.
+    let instanceBudget = softwareGl ? 180 : 320;
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      const maxCells = instanceBudget > 0 ? Math.max(1, Math.floor(instanceBudget / r.perCell)) : 0;
+      const doneCells = r.update(centerX, centerZ, maxCells);
+      instanceBudget = Math.max(0, instanceBudget - doneCells * r.perCell);
+    }
   }
 
   /**
@@ -465,6 +585,10 @@ export function createMonetFoliageCarpet(textures, shared, softwareGl = false) {
   function setReflectionMode(inReflection) {
     ringGrassNear.mesh.visible = !inReflection;
     ringFlowerNear.mesh.visible = !inReflection;
+    ringGrassMid.mesh.visible = !inReflection;
+    ringFlowerMid.mesh.visible = !inReflection;
+    ringGrassFar.mesh.visible = !inReflection;
+    ringFlowerFar.mesh.visible = !inReflection;
   }
 
   function dispose() {

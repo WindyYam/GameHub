@@ -5,7 +5,7 @@ export const WEATHER_STATES = {
     id: "clear",
     label: "Clear Sky",
     rainIntensity: 0.0,
-    fogDensity: 0.0145,
+    fogDensity: 0.0175,
     cloudCover: 0.0,
     windBoost: 0.0,
     turbulenceBoost: 0.0,
@@ -15,7 +15,7 @@ export const WEATHER_STATES = {
     id: "breezy",
     label: "Drifting Clouds",
     rainIntensity: 0.0,
-    fogDensity: 0.0155,
+    fogDensity: 0.0190,
     cloudCover: 0.34,
     windBoost: 2.0,
     turbulenceBoost: 0.14,
@@ -25,7 +25,7 @@ export const WEATHER_STATES = {
     id: "mist",
     label: "Seine Mist",
     rainIntensity: 0.0,
-    fogDensity: 0.0305,
+    fogDensity: 0.0365,
     cloudCover: 0.42,
     windBoost: -2.1,
     turbulenceBoost: -0.14,
@@ -35,7 +35,7 @@ export const WEATHER_STATES = {
     id: "rain",
     label: "Rain Shower",
     rainIntensity: 0.72,
-    fogDensity: 0.0215,
+    fogDensity: 0.0260,
     cloudCover: 0.80,
     windBoost: 3.4,
     turbulenceBoost: 0.24,
@@ -45,7 +45,7 @@ export const WEATHER_STATES = {
     id: "storm",
     label: "Summer Storm",
     rainIntensity: 0.98,
-    fogDensity: 0.0255,
+    fogDensity: 0.0310,
     cloudCover: 0.95,
     windBoost: 6.4,
     turbulenceBoost: 0.42,
@@ -295,12 +295,12 @@ export class WeatherEngine {
     const moonY = this.moonDirection.y;
 
     // Phase weights (smooth continuous blends across all 24 hours)
-    this.daylight = smoothstep(-0.07, 0.17, sunY);
+    this.daylight = smoothstep(-0.085, 0.16, sunY);
     this.nightFactor = 1.0 - smoothstep(-0.14, 0.07, sunY);
 
-    // Breathtaking Golden Hour peaks dramatically when sun grazes the horizon (+0.02 .. +0.20)!
-    const goldRise = smoothstep(-0.04, 0.065, sunY) * (1.0 - smoothstep(0.14, 0.28, sunY));
-    this.goldenFactor = Math.pow(Math.max(0, goldRise), 0.72);
+    // Breathtaking Golden Hour peaks dramatically when sun grazes the horizon (+0.00 .. +0.20)!
+    const goldRise = smoothstep(-0.065, 0.05, sunY) * (1.0 - smoothstep(0.14, 0.30, sunY));
+    this.goldenFactor = Math.pow(Math.max(0, goldRise), 0.68);
 
     // Velvety Blue Hour / Twilight right after sunset & before dawn
     const twi = smoothstep(-0.16, -0.02, sunY) * (1.0 - smoothstep(0.01, 0.12, sunY));
@@ -334,7 +334,8 @@ export class WeatherEngine {
     this._cTmp.setRGB(0.84, 0.89, 0.96);
     this.sunColor.lerp(this._cTmp, this.cloudCover * 0.48);
 
-    const sunPower = (2.95 + this.goldenFactor * 0.75) * this.daylight * (1.0 - this.cloudCover * 0.66);
+    const duskDrive = Math.max(this.daylight, this.goldenFactor * 0.88);
+    const sunPower = (2.95 + this.goldenFactor * 2.25) * duskDrive * (1.0 - this.cloudCover * 0.62);
     // Clear Moonlit Night directional power — luminous silver-blue moonlight casting live crisp shadows!
     const moonPower = (1.78 * this.moonIntensity) + (0.28 * this.nightFactor * this.cloudCover);
 
@@ -376,7 +377,7 @@ export class WeatherEngine {
     this.hemiGroundColor.lerp(new THREE.Color("#22344d"), this.nightFactor * 0.92);
 
     const dayHemiInt = 1.35 * (1.0 - this.cloudCover * 0.14);
-    const goldHemiInt = 1.24;
+    const goldHemiInt = 1.32;
     const nightHemiInt = THREE.MathUtils.lerp(0.76, 0.34, this.cloudCover); // Luminous clear moonlight!
     this.hemiIntensity = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(dayHemiInt, goldHemiInt, this.goldenFactor),

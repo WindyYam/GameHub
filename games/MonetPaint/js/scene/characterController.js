@@ -132,7 +132,7 @@ export class CamilleCharacterController {
 
     // 4. Horizontal locomotion forces (walk / run / slope / water drag / wind)
     this.isRunning = hasMoveInput && input.run && (!this.inWater || rawWaterDepth < 0.45);
-    const baseMaxSpeed = this.isRunning ? 5.95 : 2.75;
+    const baseMaxSpeed = this.isRunning ? 5.65 : 1.65;
     const waterSlow = this.inWater ? THREE.MathUtils.lerp(0.88, 0.48, Math.min(1, rawWaterDepth / 0.85)) : 1.0;
 
     // Slope speed modulation: uphill is slightly harder, downhill gives natural cadence
@@ -144,8 +144,8 @@ export class CamilleCharacterController {
     }
     const targetSpeed = baseMaxSpeed * waterSlow * slopeFactor;
 
-    const accel = this.grounded ? (this.inWater ? 10.0 : 18.5) : 6.2;
-    const friction = this.grounded ? (this.inWater ? 9.5 : 13.5) : 1.45;
+    const accel = this.grounded ? (this.inWater ? 9.5 : this.isRunning ? 18.5 : 13.0) : 6.2;
+    const friction = this.grounded ? (this.inWater ? 9.0 : this.isRunning ? 13.5 : 10.5) : 1.45;
 
     if (hasMoveInput) {
       const targetVx = this._moveDir.x * targetSpeed;
@@ -274,7 +274,7 @@ export class CamilleCharacterController {
     if (hasMoveInput && this.speedXZ > 0.12) {
       const targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
       const diff = Math.atan2(Math.sin(targetYaw - this.facingYaw), Math.cos(targetYaw - this.facingYaw));
-      const turnRate = this.grounded ? 9.5 : 4.2;
+      const turnRate = this.grounded ? (this.isRunning ? 9.5 : 6.5) : 4.2;
       this.facingYaw += diff * (1 - Math.exp(-turnRate * clampedDt));
     }
 
@@ -282,12 +282,12 @@ export class CamilleCharacterController {
     const targetBank = THREE.MathUtils.clamp(-yawRate * this.speedXZ * 0.012, -0.14, 0.14);
     this.bankRoll = THREE.MathUtils.damp(this.bankRoll, targetBank, 8.5, clampedDt);
 
-    // Forward lean proportional to running speed + headwind + uphill
-    const speedFrac = THREE.MathUtils.clamp(this.speedXZ / 5.95, 0, 1);
+    // Forward lean proportional to running speed + headwind + uphill (upright, poised when walking)
+    const speedFrac = THREE.MathUtils.clamp(this.speedXZ / 5.65, 0, 1);
     const targetForwardLean = this.grounded
-      ? speedFrac * (this.isRunning ? 0.16 : 0.065)
+      ? speedFrac * (this.isRunning ? 0.15 : 0.032)
       : this.isGliding
-        ? -0.06
+        ? -0.05
         : 0.08;
     this.forwardLean = THREE.MathUtils.damp(this.forwardLean, targetForwardLean, 7.5, clampedDt);
 
@@ -295,12 +295,12 @@ export class CamilleCharacterController {
     this.landingSquash = THREE.MathUtils.damp(this.landingSquash, 0, 9.5, clampedDt);
     this.airborneBlend = THREE.MathUtils.damp(this.airborneBlend, this.grounded ? 0 : 1, 8.0, clampedDt);
 
-    // Stride cadence
-    const targetStrideAmp = this.grounded ? THREE.MathUtils.clamp(this.speedXZ / 2.6, 0, 1.35) : 0.12;
-    this.strideAmp = THREE.MathUtils.damp(this.strideAmp, targetStrideAmp, 9.0, clampedDt);
+    // Stride cadence: slow, unhurried promenade step when walking; brisk when running
+    const targetStrideAmp = this.grounded ? THREE.MathUtils.clamp(this.speedXZ / 2.9, 0, 1.25) : 0.12;
+    this.strideAmp = THREE.MathUtils.damp(this.strideAmp, targetStrideAmp, 7.5, clampedDt);
 
-    if (this.grounded && this.speedXZ > 0.18) {
-      const freq = this.isRunning ? 10.6 : 6.8 + speedFrac * 2.2;
+    if (this.grounded && this.speedXZ > 0.14) {
+      const freq = this.isRunning ? 10.2 : 4.2 + speedFrac * 1.8;
       this.stridePhase += clampedDt * freq;
       const halfCycle = Math.floor(this.stridePhase / Math.PI);
       if (halfCycle !== this.lastStepHalfCycle) {

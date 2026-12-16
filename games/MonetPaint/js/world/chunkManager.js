@@ -4,16 +4,19 @@ import {
   WATER_LEVEL,
   JEAN_POSITION,
   baseTerrainHeightAt,
+  baseTerrainInfoAt,
   sampleBridgeSurface,
   sampleRiverInfo,
   samplePondInfo,
   sampleWaterMask,
   sampleBiome,
+  sampleFlowerField,
   getVillageHubsNear,
   getBridgesNear,
   getPondsNear,
   seededRand,
   hash2,
+  fbm2,
 } from "./worldGen.js";
 import {
   applyImpressionistShading,
@@ -535,11 +538,11 @@ function createHighDetailTreeGeometries() {
         new THREE.Vector3(0.24, 1.85, 0.02),
         new THREE.Vector3(wilCx, 2.5, 0),
       ],
-      0.46,
-      0.25,
+      0.34,
+      0.17,
       8,
       8,
-      { fluteAmp: 0.16, fluteFreq: 6, baseDark: 0.54, topBright: 0.96, uvScale: 3.0 }
+      { fluteAmp: 0.14, fluteFreq: 6, baseDark: 0.54, topBright: 0.96, uvScale: 3.0 }
     ),
   ];
   // 5 gnarled surface buttress roots gripping the pond or riverbank
@@ -591,50 +594,45 @@ function createHighDetailTreeGeometries() {
 
   const wilCards = [];
   // [ring radius, strip count, hem height min, hem height max, ao, width]
+  // Keep strips airy & separated so slender weeping tendrils and inner boughs read cleanly!
   const frondRings = [
-    [2.72, 26, 0.7, 1.35, 1.06, 0.98],
-    [2.08, 18, 1.45, 2.25, 0.94, 0.95],
-    [1.38, 11, 2.55, 3.25, 0.8, 0.92],
-    [0.62, 5, 3.6, 4.2, 0.74, 0.95],
+    [2.62, 14, 0.85, 1.65, 1.04, 0.90],
+    [1.92, 10, 1.55, 2.40, 0.92, 0.86],
+    [1.18, 6, 2.60, 3.35, 0.80, 0.84],
   ];
   for (let ri = 0; ri < frondRings.length; ri++) {
     const [ringR, count, hemMin, hemMax, ao, baseW] = frondRings[ri];
     const ringPhase = rand() * Math.PI * 2;
     for (let k = 0; k < count; k++) {
-      const theta = ringPhase + (k / count) * Math.PI * 2 + (rand() - 0.5) * (1.6 / count);
+      const theta = ringPhase + (k / count) * Math.PI * 2 + (rand() - 0.5) * (1.4 / count);
       const r = ringR * (0.94 + rand() * 0.1);
-      // Top edge tucked slightly into the dome so the canopy reads continuous from below.
-      const top = domeY(r) + 0.28 + rand() * 0.18;
-      // Scalloped hem: a few long trailing lobes and shorter gaps break the cylinder outline.
+      const top = domeY(r) + 0.24 + rand() * 0.16;
       const lobe = 0.5 + 0.5 * Math.sin(theta * 3 + ringPhase) * Math.sin(theta * 5 - 0.7);
       const hem = hemMin + (hemMax - hemMin) * (0.65 * rand() + 0.35 * lobe);
-      const h = Math.max(0.9, top - hem);
+      const h = Math.max(0.95, top - hem);
       const sunTop = ri === 0 && rand() < 0.35;
       wilCards.push({
         x: wilCx + Math.cos(theta) * r,
         y: top - h * 0.5,
         z: Math.sin(theta) * r,
-        w: baseW * (0.85 + rand() * 0.3),
+        w: baseW * (0.85 + rand() * 0.26),
         h,
-        rx: -0.07 + (rand() - 0.5) * 0.08, // hem flares slightly outward
+        rx: -0.08 + (rand() - 0.5) * 0.08,
         ry: Math.PI * 0.5 - theta + (rand() - 0.5) * 0.35,
         rz: (rand() - 0.5) * 0.06,
-        // Per-strip value & hue variation (cool viridian shadows vs warm sunlit chartreuse).
-        ao: ao * (0.8 + rand() * 0.26),
-        tintR: (sunTop ? 1.06 : 0.86) + rand() * 0.12,
-        tintG: (sunTop ? 1.04 : 0.95) + rand() * 0.08,
-        tintB: (sunTop ? 0.82 : 0.95) + rand() * 0.12,
+        ao: ao * (0.82 + rand() * 0.24),
+        tintR: (sunTop ? 1.02 : 0.84) + rand() * 0.12,
+        tintG: (sunTop ? 1.02 : 0.94) + rand() * 0.08,
+        tintB: (sunTop ? 0.82 : 0.94) + rand() * 0.10,
       });
     }
   }
   const willowTrunkGeo = mergeSimpleGeometries(wilTrunkParts);
-  // Domed cap: frond cards laid along the canopy surface (tilted to the dome slope) so
-  // the crown reads as one rounded umbrella with branchlets arching over the top.
+  // Airy domed cap (14 cards instead of 42 so sky light filters naturally through top)
   const capRings = [
-    [0.0, 3, 1.5],
-    [0.85, 8, 1.55],
-    [1.65, 13, 1.5],
-    [2.35, 18, 1.35],
+    [0.0, 2, 1.35],
+    [0.95, 5, 1.35],
+    [1.85, 7, 1.25],
   ];
   for (const [capR, count, cardH] of capRings) {
     const phase = rand() * Math.PI * 2;
@@ -812,8 +810,200 @@ function batchStaticGroup(group) {
   return group;
 }
 
+function createLowPolyTreeGeometries() {
+  const bakeCrownColors = (geom, crownCenter, crownRadii, tintMul = [1, 1, 1]) => {
+    const pos = geom.attributes.position;
+    const nrm = geom.attributes.normal;
+    const colors = new Float32Array(pos.count * 3);
+    const v = new THREE.Vector3();
+    const radialN = new THREE.Vector3();
+    const localN = new THREE.Vector3();
+    const cx = crownCenter.x;
+    const cy = crownCenter.y;
+    const cz = crownCenter.z;
+
+    for (let i = 0; i < pos.count; i++) {
+      v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+      const dx = (v.x - cx) / crownRadii.rx;
+      const dy = (v.y - cy) / crownRadii.ry;
+      const dz = (v.z - cz) / crownRadii.rx;
+      radialN.set(v.x - cx, (v.y - cy) * 0.92 + 0.52, v.z - cz).normalize();
+      localN.set(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
+      if (localN.dot(radialN) < 0) localN.negate();
+      radialN.lerp(localN, 0.35).normalize();
+      nrm.setXYZ(i, radialN.x, radialN.y, radialN.z);
+
+      const shellDist = THREE.MathUtils.clamp(Math.sqrt(dx * dx + dy * dy * 0.85 + dz * dz), 0, 1.35);
+      const heightGrad = THREE.MathUtils.clamp(dy * 0.52 + 0.54, 0, 1);
+      const innerAO = THREE.MathUtils.lerp(0.56, 1.04, THREE.MathUtils.smoothstep(shellDist, 0.14, 0.96));
+      const topSun = THREE.MathUtils.lerp(0.68, 1.18, Math.pow(heightGrad, 0.95));
+      const shade = THREE.MathUtils.clamp(innerAO * topSun, 0.36, 1.24);
+      const shadowCool = 1 - THREE.MathUtils.clamp((shade - 0.38) / 0.55, 0, 1);
+      const sunWarm = THREE.MathUtils.clamp((shade - 0.84) / 0.36, 0, 1);
+      colors[i * 3] = THREE.MathUtils.clamp(shade * tintMul[0] * (1 - shadowCool * 0.20 + sunWarm * 0.10), 0.24, 1.28);
+      colors[i * 3 + 1] = THREE.MathUtils.clamp(shade * tintMul[1] * (1 - shadowCool * 0.05 + sunWarm * 0.04), 0.30, 1.26);
+      colors[i * 3 + 2] = THREE.MathUtils.clamp(shade * tintMul[2] * (1 + shadowCool * 0.16 - sunWarm * 0.12), 0.24, 1.22);
+    }
+    geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    return geom;
+  };
+
+  // 1. Low-Poly Normandy Oak
+  const oakTrunkParts = [
+    createTaperedBranchGeo(
+      [new THREE.Vector3(0, -0.32, 0), new THREE.Vector3(0.03, 1.85, 0.02), new THREE.Vector3(0, 3.6, 0)],
+      0.36,
+      0.11,
+      3,
+      4,
+      { baseDark: 0.58, topBright: 0.96 }
+    ),
+  ];
+  for (let b = 0; b < 3; b++) {
+    const a = (b / 3) * Math.PI * 2 + 0.35;
+    oakTrunkParts.push(
+      createTaperedBranchGeo(
+        [new THREE.Vector3(0, 2.25, 0), new THREE.Vector3(Math.cos(a) * 1.35, 3.45, Math.sin(a) * 1.35)],
+        0.13,
+        0.04,
+        2,
+        4,
+        { baseDark: 0.66, topBright: 0.92 }
+      )
+    );
+  }
+  const oakTrunkLod1Geo = mergeSimpleGeometries(oakTrunkParts);
+
+  const oakLobes = [
+    [0, 4.05, 0, 1.72, 1.08, 0.94, 1.08],
+    [1.32, 3.45, 0.55, 1.26, 1.05, 0.90, 1.05],
+    [-1.25, 3.55, 0.68, 1.24, 1.05, 0.92, 1.05],
+    [-0.18, 3.42, -1.32, 1.28, 1.06, 0.90, 1.06],
+    [0.12, 4.88, -0.08, 1.22, 1.08, 0.88, 1.08],
+  ];
+  const oakCrownParts = oakLobes.map(([x, y, z, r, sx, sy, sz]) => {
+    const g = new THREE.IcosahedronGeometry(r, 0);
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    return g;
+  });
+  const oakCrownLod1Geo = bakeCrownColors(
+    mergeSimpleGeometries(oakCrownParts),
+    new THREE.Vector3(0, 3.85, 0),
+    { rx: 2.55, ry: 2.15 },
+    [0.98, 1.0, 0.95]
+  );
+
+  // 2. Low-Poly Argenteuil Poplar
+  const poplarTrunkLod1Geo = createTaperedBranchGeo(
+    [new THREE.Vector3(0, -0.3, 0), new THREE.Vector3(0, 3.1, 0), new THREE.Vector3(0, 6.2, 0)],
+    0.26,
+    0.045,
+    3,
+    4,
+    { baseDark: 0.58, topBright: 0.96 }
+  );
+  const popPlumes = [
+    [0, 2.7, 0, 0.96, 1.0, 1.48, 1.0],
+    [0.08, 4.4, -0.06, 1.15, 1.02, 1.62, 1.02],
+    [-0.06, 6.05, 0.05, 0.98, 0.96, 1.54, 0.96],
+    [0.02, 7.25, 0, 0.64, 0.85, 1.38, 0.85],
+  ];
+  const popCrownParts = popPlumes.map(([x, y, z, r, sx, sy, sz]) => {
+    const g = new THREE.IcosahedronGeometry(r, 0);
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    return g;
+  });
+  const poplarCrownLod1Geo = bakeCrownColors(
+    mergeSimpleGeometries(popCrownParts),
+    new THREE.Vector3(0, 4.45, 0),
+    { rx: 1.38, ry: 3.1 },
+    [0.98, 1.02, 0.94]
+  );
+
+  // 3. Low-Poly Giverny Weeping Willow (slender leaning trunk + 12-card airy frond umbrella matching LOD0!)
+  const wilCx = 0.3;
+  const willowTrunkLod1Geo = createTaperedBranchGeo(
+    [new THREE.Vector3(0, -0.38, 0), new THREE.Vector3(0.18, 1.2, 0.03), new THREE.Vector3(wilCx, 2.5, 0)],
+    0.34,
+    0.16,
+    3,
+    4,
+    { baseDark: 0.54, topBright: 0.94 }
+  );
+  const wilLod1Cards = [];
+  const domeTop = 5.6;
+  const domeFall = 0.24;
+  const domeY = (r) => domeTop - domeFall * r * r;
+  for (let k = 0; k < 8; k++) {
+    const theta = (k / 8) * Math.PI * 2 + 0.25;
+    const r = 2.48;
+    const top = domeY(r) + 0.22;
+    const hem = 1.15 + (k % 2) * 0.48;
+    const h = top - hem;
+    wilLod1Cards.push({
+      x: wilCx + Math.cos(theta) * r,
+      y: top - h * 0.5,
+      z: Math.sin(theta) * r,
+      w: 1.32,
+      h,
+      rx: -0.09,
+      ry: Math.PI * 0.5 - theta,
+      rz: 0,
+      ao: k % 2 === 0 ? 1.0 : 0.86,
+      tintR: 0.92,
+      tintG: 0.97,
+      tintB: 0.90,
+    });
+  }
+  for (let k = 0; k < 3; k++) {
+    const theta = (k / 3) * Math.PI;
+    wilLod1Cards.push({
+      x: wilCx,
+      y: 3.55,
+      z: 0,
+      w: 3.9,
+      h: 4.15,
+      rx: 0,
+      ry: theta,
+      rz: 0,
+      ao: 0.92,
+      tintR: 0.96,
+      tintG: 0.99,
+      tintB: 0.88,
+    });
+  }
+  const willowCrownLod1Geo = createVolumetricFoliageCrown(
+    wilLod1Cards,
+    new THREE.Vector3(wilCx, 3.5, 0),
+    0.1,
+    { rx: 2.85, ry: 2.4 },
+    1,
+    1
+  );
+
+  return {
+    oakTrunkLod1Geo,
+    oakCrownLod1Geo,
+    poplarTrunkLod1Geo,
+    poplarCrownLod1Geo,
+    willowTrunkLod1Geo,
+    willowCrownLod1Geo,
+    dispose: () => {
+      oakTrunkLod1Geo.dispose();
+      oakCrownLod1Geo.dispose();
+      poplarTrunkLod1Geo.dispose();
+      poplarCrownLod1Geo.dispose();
+      willowTrunkLod1Geo.dispose();
+      willowCrownLod1Geo.dispose();
+    },
+  };
+}
+
 function createSharedPropGeometries() {
   const trees = createHighDetailTreeGeometries();
+  const treesLod1 = createLowPolyTreeGeometries();
 
   // Monet Haystack (Meules de Giverny)
   const hayBase = new THREE.CylinderGeometry(1.45, 1.62, 1.35, 14);
@@ -821,6 +1011,13 @@ function createSharedPropGeometries() {
   const hayCone = new THREE.ConeGeometry(1.65, 1.75, 14);
   hayCone.translate(0, 2.2, 0);
   const haystackGeo = mergeSimpleGeometries([hayBase, hayCone]);
+
+  // Low-poly Haystack LOD1
+  const hayBaseLod1 = new THREE.CylinderGeometry(1.45, 1.62, 1.35, 6);
+  hayBaseLod1.translate(0, 0.67, 0);
+  const hayConeLod1 = new THREE.ConeGeometry(1.65, 1.75, 6);
+  hayConeLod1.translate(0, 2.2, 0);
+  const haystackLod1Geo = mergeSimpleGeometries([hayBaseLod1, hayConeLod1]);
 
   // Mossy Riverbank / Woodland Boulder
   const rockGeo = new THREE.DodecahedronGeometry(1, 1);
@@ -834,11 +1031,15 @@ function createSharedPropGeometries() {
 
   return {
     ...trees,
+    ...treesLod1,
     haystackGeo,
+    haystackLod1Geo,
     rockGeo,
     dispose: () => {
       trees.dispose();
+      treesLod1.dispose();
       haystackGeo.dispose();
+      haystackLod1Geo.dispose();
       rockGeo.dispose();
     },
   };
@@ -1757,6 +1958,544 @@ function buildArchedBridge(spec, materials) {
  * - Lush Giverny pond-bank irises & tall water sedges
  * - Mossy garden stones nestled along the shores
  */
+const LOD_PLASTER_PALETTE = ["#f5e4c6", "#ebc6b6", "#ebd0a4", "#efe9dc", "#f2cfb0", "#e2d6c2"];
+const LOD_ROOF_PALETTE = ["#b85437", "#c47148", "#53657b", "#9e4b3c", "#645e78"];
+const LOD_TMP_COLOR = new THREE.Color();
+const LOD_TMP_MAT = new THREE.Matrix4();
+const LOD_TMP_POS = new THREE.Vector3();
+const LOD_TMP_QUAT = new THREE.Quaternion();
+const LOD_TMP_EULER = new THREE.Euler();
+const LOD_TMP_SCALE = new THREE.Vector3();
+
+function paintGeometryColor(geo, hexColor) {
+  LOD_TMP_COLOR.set(hexColor);
+  const count = geo.attributes.position.count;
+  const cols = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    cols[i * 3] = LOD_TMP_COLOR.r;
+    cols[i * 3 + 1] = LOD_TMP_COLOR.g;
+    cols[i * 3 + 2] = LOD_TMP_COLOR.b;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+  for (const attr of Object.keys(geo.attributes)) {
+    if (attr !== "position" && attr !== "normal" && attr !== "uv" && attr !== "color") {
+      geo.deleteAttribute(attr);
+    }
+  }
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  if (!geo.attributes.uv) {
+    geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  return geo;
+}
+
+function buildVillageLod1Group(hub, materials) {
+  const group = new THREE.Group();
+  group.name = `VillageLod1_${hub.key}`;
+  const structParts = [];
+  const winParts = [];
+
+  const pushBox = (list, bw, bh, bd, lx, ly, lz, hex, houseMat, rx = 0) => {
+    const g = new THREE.BoxGeometry(bw, bh, bd);
+    if (rx !== 0) g.rotateX(rx);
+    g.translate(lx, ly, lz);
+    g.applyMatrix4(houseMat);
+    paintGeometryColor(g, hex);
+    list.push(g);
+  };
+
+  for (const house of hub.houses) {
+    const baseY = baseTerrainHeightAt(house.x, house.z);
+    LOD_TMP_EULER.set(0, house.angle, 0);
+    LOD_TMP_QUAT.setFromEuler(LOD_TMP_EULER);
+    LOD_TMP_POS.set(house.x, baseY, house.z);
+    LOD_TMP_SCALE.set(1, 1, 1);
+    const houseMat = LOD_TMP_MAT.compose(LOD_TMP_POS, LOD_TMP_QUAT, LOD_TMP_SCALE).clone();
+
+    const s = house.scale;
+    const isChurch = house.isChurch;
+    const stories = house.stories ?? 2;
+    const w = 1.92 * s;
+    const d = 1.32 * s;
+    const wallH = (isChurch ? 1.48 : stories === 2 ? 1.42 : 1.04) * s;
+    const roofH = (isChurch ? 0.92 : 0.78) * s;
+    const plinthH = 0.62;
+    const plasterHex = LOD_PLASTER_PALETTE[house.plasterIdx % LOD_PLASTER_PALETTE.length];
+    const roofHex = isChurch ? "#4a5d75" : LOD_ROOF_PALETTE[house.roofIdx % LOD_ROOF_PALETTE.length];
+
+    // Plinth & main walls
+    pushBox(structParts, w + 0.18, plinthH + 3.0, d + 0.18, 0, (plinthH - 3.0) * 0.5, 0, "#e4dccb", houseMat);
+    const mainWallH = wallH - plinthH;
+    pushBox(structParts, w, mainWallH + 0.08, d, 0, plinthH + mainWallH * 0.5, 0, plasterHex, houseMat);
+
+    // Gable end prism
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(-d * 0.5, 0);
+    roofShape.lineTo(0, roofH);
+    roofShape.lineTo(d * 0.5, 0);
+    roofShape.closePath();
+    const gableGeo = new THREE.ExtrudeGeometry(roofShape, { depth: w, bevelEnabled: false });
+    gableGeo.rotateY(Math.PI * 0.5);
+    gableGeo.translate(-w * 0.5, wallH, 0);
+    gableGeo.applyMatrix4(houseMat);
+    paintGeometryColor(gableGeo, plasterHex);
+    structParts.push(gableGeo);
+
+    // Overhanging pitched roof panels
+    const overhangX = 0.44;
+    const overhangZ = 0.36;
+    const slopeLen = Math.hypot(d * 0.5 + overhangZ, roofH + 0.14);
+    const slopeAngle = Math.atan2(roofH, d * 0.5);
+    for (const side of [-1, 1]) {
+      pushBox(
+        structParts,
+        w + overhangX * 2,
+        0.16,
+        slopeLen,
+        0,
+        wallH + roofH * 0.5 + 0.02,
+        side * (d * 0.25 + overhangZ * 0.45),
+        roofHex,
+        houseMat,
+        side * slopeAngle
+      );
+    }
+
+    if (isChurch) {
+      const towerW = 0.64 * s;
+      const towerH = 2.55 * s;
+      const towerX = w * 0.38;
+      pushBox(structParts, towerW, towerH + 3.0, towerW, towerX, (towerH - 3.0) * 0.5, 0, "#e4dccb", houseMat);
+      pushBox(structParts, towerW + 0.06, towerH * 0.18, towerW + 0.06, towerX, towerH * 0.83, 0, "#485566", houseMat);
+      const spireH = 1.95 * s;
+      const spireGeo = new THREE.ConeGeometry(towerW * 0.74, spireH, 4);
+      spireGeo.rotateY(Math.PI * 0.25);
+      spireGeo.translate(towerX, towerH + spireH * 0.5, 0);
+      spireGeo.applyMatrix4(houseMat);
+      paintGeometryColor(spireGeo, "#4a5d75");
+      structParts.push(spireGeo);
+    } else {
+      const chimW = Math.max(0.68, 0.17 * s);
+      const chimH = roofH + 1.05;
+      pushBox(structParts, chimW, chimH, chimW, -w * 0.32, wallH + chimH * 0.42, -d * 0.12, "#c9896b", houseMat);
+    }
+
+    // Discrete French casement windows & entry door matching LOD0 facade bays
+    if (isChurch) {
+      for (const side of [-1, 1]) {
+        for (const u of [-0.28, 0, 0.28]) {
+          if (side === 1 && u === 0) {
+            pushBox(structParts, 1.68, 2.65, 0.14, 0, plinthH + 1.325, side * (d * 0.5 + 0.04), "#6e4d3a", houseMat);
+            continue;
+          }
+          const wg = new THREE.PlaneGeometry(0.72, 2.35);
+          if (side < 0) wg.rotateY(Math.PI);
+          wg.translate(u * w, plinthH + mainWallH * 0.54, side * (d * 0.5 + 0.04));
+          wg.applyMatrix4(houseMat);
+          winParts.push(wg);
+        }
+      }
+    } else {
+      const winW = Math.min(1.08, 0.24 * s);
+      const winH = Math.min(1.62, 0.38 * s);
+      const groundWinY = plinthH + (stories === 2 ? mainWallH * 0.25 : mainWallH * 0.52);
+      const upperWinY = plinthH + mainWallH * 0.75;
+      for (const side of [-1, 1]) {
+        for (const u of [-0.31, 0, 0.31]) {
+          if (side === 1 && u === 0) {
+            const doorW = Math.min(1.22, w * 0.18);
+            const doorH = Math.min(2.25, mainWallH * (stories === 2 ? 0.44 : 0.74));
+            pushBox(structParts, doorW, doorH, 0.1, 0, plinthH + doorH * 0.5, side * (d * 0.5 + 0.03), "#6e4d3a", houseMat);
+          } else {
+            const wg = new THREE.PlaneGeometry(winW, winH);
+            if (side < 0) wg.rotateY(Math.PI);
+            wg.translate(u * w, groundWinY, side * (d * 0.5 + 0.04));
+            wg.applyMatrix4(houseMat);
+            winParts.push(wg);
+          }
+          if (stories === 2) {
+            const wg2 = new THREE.PlaneGeometry(winW * 0.96, winH * 1.04);
+            if (side < 0) wg2.rotateY(Math.PI);
+            wg2.translate(u * w, upperWinY, side * (d * 0.5 + 0.04));
+            wg2.applyMatrix4(houseMat);
+            winParts.push(wg2);
+          }
+        }
+      }
+    }
+  }
+
+  if (structParts.length > 0) {
+    const mergedStruct = mergeSimpleGeometries(structParts);
+    mergedStruct.computeBoundingSphere();
+    const structMesh = new THREE.Mesh(mergedStruct, materials.lodStructureMat);
+    structMesh.castShadow = false;
+    structMesh.receiveShadow = true;
+    structMesh.matrixAutoUpdate = false;
+    group.add(structMesh);
+  }
+  if (winParts.length > 0) {
+    const mergedWins = mergeSimpleGeometries(winParts);
+    mergedWins.computeBoundingSphere();
+    const winMesh = new THREE.Mesh(mergedWins, materials.windowMatLod1);
+    winMesh.castShadow = false;
+    winMesh.receiveShadow = false;
+    winMesh.matrixAutoUpdate = false;
+    group.add(winMesh);
+  }
+  return group;
+}
+
+function buildArchedBridgeLod1Mesh(spec, materials) {
+  const isJapanese = spec.style === "japanese" || spec.style === "giverny";
+  const parts = [];
+  const deckW = spec.deckHalfWidth * 2;
+  const deckHex = isJapanese ? "#d8ccb8" : "#e4dccb";
+  const railHex = isJapanese ? "#9ec8b2" : "#efe8d8";
+
+  const deckGeo = createCurvedBridgeRibbonGeo(spec.halfSpan, spec.baseDeckY, spec.archRise, 0.0, -0.32, deckW, 8);
+  paintGeometryColor(deckGeo, deckHex);
+  parts.push(deckGeo);
+
+  for (const side of [-1, 1]) {
+    const zSide = side * (spec.deckHalfWidth - 0.1);
+    const railGeo = createCurvedBridgeRibbonGeo(
+      spec.halfSpan + 0.15,
+      spec.baseDeckY,
+      spec.archRise,
+      0.98,
+      0.16,
+      isJapanese ? 0.14 : 0.3,
+      8
+    );
+    railGeo.translate(0, 0, zSide);
+    paintGeometryColor(railGeo, railHex);
+    parts.push(railGeo);
+  }
+
+  for (const endSign of [-1, 1]) {
+    const abut = new THREE.BoxGeometry(1.1, 1.85, deckW + 0.55);
+    abut.translate(endSign * (spec.halfSpan + 0.32), spec.baseDeckY - 0.92, 0);
+    paintGeometryColor(abut, "#e4dccb");
+    parts.push(abut);
+  }
+
+  const merged = mergeSimpleGeometries(parts);
+  merged.computeBoundingSphere();
+  const mesh = new THREE.Mesh(merged, materials.lodStructureMat);
+  mesh.position.set(spec.x, 0, spec.z);
+  mesh.rotation.y = -spec.angle;
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  mesh.updateMatrixWorld();
+  return mesh;
+}
+
+function getPondWillows(pond, randOverride = null) {
+  const rand = randOverride ?? seededRand(pond.seed + 711);
+  const b = pond.bridge;
+  const nearBridgePath = (wx, wz, padU = 1.6, padV = 1.5) => {
+    const dx = wx - b.x;
+    const dz = wz - b.z;
+    const u = dx * b.cosA + dz * b.sinA;
+    const v = -dx * b.sinA + dz * b.cosA;
+    return Math.abs(u) < b.halfSpan + padU && Math.abs(v) < b.deckHalfWidth + padV;
+  };
+
+  const willows = [];
+  const willowCount = 10;
+  for (let i = 0; i < willowCount; i++) {
+    const theta = (i / willowCount) * Math.PI * 2 + 0.36 + (rand() - 0.5) * 0.26;
+    const radScale = 1.18 + rand() * 0.24;
+    const lu = Math.cos(theta) * pond.rx * radScale;
+    const lv = Math.sin(theta) * pond.rz * radScale;
+    const wx = pond.x + lu * pond.cosA - lv * pond.sinA;
+    const wz = pond.z + lu * pond.sinA + lv * pond.cosA;
+
+    if (nearBridgePath(wx, wz, 2.2, 2.5)) continue;
+    const y = baseTerrainHeightAt(wx, wz);
+    if (y < WATER_LEVEL + 0.08) continue;
+
+    const toPondYaw = Math.atan2(pond.z - wz, pond.x - wx);
+    const sc = 1.02 + rand() * 0.38;
+    const sy = sc * (0.94 + rand() * 0.22);
+    willows.push({
+      x: wx,
+      y: y - 0.16,
+      z: wz,
+      yaw: -toPondYaw + (rand() - 0.5) * 0.55,
+      tiltZ: 0,
+      sx: sc,
+      sy,
+      sz: sc,
+      r: 0.86 + rand() * 0.18,
+      g: 0.92 + rand() * 0.14,
+      b: 0.84 + rand() * 0.14,
+    });
+  }
+  return willows;
+}
+
+const _featInfo = { y: 0, riv: {}, pond: {} };
+const _featBiome = {};
+const _featPre = { y: 0, riv: _featInfo.riv, pond: _featInfo.pond, hubs: null };
+
+function computeChunkFeatures(cx, cz) {
+  const originX = cx * CHUNK_SIZE;
+  const originZ = cz * CHUNK_SIZE;
+  const seed = Math.abs(Math.imul(cx + 97, 73856093) ^ Math.imul(cz + 131, 19349663)) + 1875;
+  const rand = seededRand(seed);
+
+  const nearbyHubs = getVillageHubsNear(originX, originZ, CHUNK_SIZE * 0.85 + 36);
+  const nearBridges = getBridgesNear(originX, originZ, CHUNK_SIZE * 0.85 + 12);
+  _featPre.hubs = nearbyHubs;
+  const nearAnyHouse = (wx, wz, pad = 2.6) => {
+    for (let hIdx = 0; hIdx < nearbyHubs.length; hIdx++) {
+      const houses = nearbyHubs[hIdx].houses;
+      for (let j = 0; j < houses.length; j++) {
+        const house = houses[j];
+        const r = house.radius + pad;
+        if ((house.x - wx) ** 2 + (house.z - wz) ** 2 < r * r) return true;
+      }
+    }
+    return false;
+  };
+
+  const oaks = [];
+  const poplars = [];
+  const willows = [];
+  const haystacks = [];
+  const rocks = [];
+  const colliders = [];
+  const placedTrees = [];
+
+  for (let i = 0; i < 54; i++) {
+    const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
+    const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
+    const distOrigin = Math.hypot(wx, wz);
+
+    if (distOrigin < 22) continue;
+    if (wz < 6 && wz > -56 && Math.abs(wx) < 28) continue;
+
+    baseTerrainInfoAt(wx, wz, _featInfo);
+    const y = _featInfo.y;
+    const riv = _featInfo.riv;
+    const pond = _featInfo.pond;
+    const wMask = Math.max(riv.channel, pond.basin);
+    if (y < WATER_LEVEL + 0.14 && wMask > 0.04) continue;
+    if (nearAnyHouse(wx, wz, 2.8)) continue;
+
+    _featPre.y = y;
+    sampleBiome(wx, wz, _featBiome, _featPre);
+    if (_featBiome.pondBank > 0.22 || _featBiome.pond > 0.05) continue;
+
+    let blocksBridge = false;
+    for (let bIdx = 0; bIdx < nearBridges.length; bIdx++) {
+      const b = nearBridges[bIdx];
+      if (Math.hypot(wx - b.x, wz - b.z) < b.halfSpan + 2.8) {
+        blocksBridge = true;
+        break;
+      }
+    }
+    if (blocksBridge) continue;
+
+    let tooClose = false;
+    for (let tIdx = 0; tIdx < placedTrees.length; tIdx++) {
+      const pt = placedTrees[tIdx];
+      const dx = wx - pt.x;
+      const dz = wz - pt.z;
+      if (dx * dx + dz * dz < pt.rSq) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose) {
+      for (let hIdx = 0; hIdx < haystacks.length; hIdx++) {
+        const hs = haystacks[hIdx];
+        const dx = wx - hs.x;
+        const dz = wz - hs.z;
+        if (dx * dx + dz * dz < 4.2 * 4.2) {
+          tooClose = true;
+          break;
+        }
+      }
+    }
+
+    const warmAccent = rand() < 0.22 ? 0.12 : 0.0;
+    const cr = 0.78 + rand() * 0.26 + warmAccent;
+    const cg = 0.84 + rand() * 0.20 + warmAccent * 0.35;
+    const cb = 0.80 + rand() * 0.18 - warmAccent * 0.45;
+
+    const inOpeningRightEdge = wz < 4 && wz > -48 && wx > 18 && wx < 44;
+    const willowGrove = Math.sin(wx * 0.045 + wz * 0.038) > 0.58;
+    if (!tooClose && riv.bank > 0.38 && y < WATER_LEVEL + 1.6 && willowGrove && rand() < (inOpeningRightEdge ? 0.03 : 0.10)) {
+      const sc = 0.78 + rand() * 0.36;
+      willows.push({
+        x: wx,
+        y: y - 0.14,
+        z: wz,
+        yaw: rand() * Math.PI * 2,
+        tiltZ: (rand() - 0.5) * 0.08,
+        sx: sc,
+        sy: sc * (0.92 + rand() * 0.22),
+        sz: sc,
+        r: cr,
+        g: cg,
+        b: cb,
+      });
+      placedTrees.push({ x: wx, z: wz, rSq: 3.2 * 3.2 });
+      colliders.push({ type: "circle", x: wx, z: wz, r: 0.46 * sc });
+      continue;
+    }
+
+    // Gather trees densely inside forests while keeping open meadows very sparse
+    const forestProb = _featBiome.forest > 0.24 ? Math.min(0.98, _featBiome.forest * 1.15) : 0;
+    const sparseSingleProb = _featBiome.meadow * 0.0018;
+    const spawnProb = forestProb + sparseSingleProb;
+    if (!tooClose && rand() < spawnProb) {
+      const isPoplar = riv.bank > 0.25 ? rand() < 0.62 : rand() < 0.42;
+      if (isPoplar) {
+        const sc = 0.82 + rand() * 0.56;
+        poplars.push({
+          x: wx,
+          y: y - 0.12,
+          z: wz,
+          yaw: rand() * Math.PI * 2,
+          tiltZ: (rand() - 0.5) * 0.06,
+          sx: sc,
+          sy: sc * (0.92 + rand() * 0.28),
+          sz: sc,
+          r: cr,
+          g: cg,
+          b: cb,
+        });
+        placedTrees.push({ x: wx, z: wz, rSq: 2.5 * 2.5 });
+        colliders.push({ type: "circle", x: wx, z: wz, r: 0.32 * sc });
+      } else {
+        const sc = 0.85 + rand() * 0.52;
+        oaks.push({
+          x: wx,
+          y: y - 0.12,
+          z: wz,
+          yaw: rand() * Math.PI * 2,
+          tiltZ: (rand() - 0.5) * 0.06,
+          sx: sc,
+          sy: sc * (0.9 + rand() * 0.24),
+          sz: sc,
+          r: cr,
+          g: cg,
+          b: cb,
+        });
+        placedTrees.push({ x: wx, z: wz, rSq: 3.3 * 3.3 });
+        colliders.push({ type: "circle", x: wx, z: wz, r: 0.45 * sc });
+      }
+    } else if (!tooClose && _featBiome.meadow > 0.72 && _featBiome.village < 0.2 && distOrigin > 32 && rand() < 0.022) {
+      let nearTree = false;
+      for (let tIdx = 0; tIdx < placedTrees.length; tIdx++) {
+        const pt = placedTrees[tIdx];
+        const dx = wx - pt.x;
+        const dz = wz - pt.z;
+        if (dx * dx + dz * dz < 4.2 * 4.2) {
+          nearTree = true;
+          break;
+        }
+      }
+      if (!nearTree) {
+        const sc = 0.85 + rand() * 0.42;
+        haystacks.push({
+          x: wx,
+          y: y - 0.1,
+          z: wz,
+          yaw: rand() * Math.PI * 2,
+          tiltZ: 0,
+          sx: sc,
+          sy: sc * (0.9 + rand() * 0.2),
+          sz: sc,
+        });
+        colliders.push({ type: "circle", x: wx, z: wz, r: 1.5 * sc });
+      }
+    }
+  }
+
+  for (let i = 0; i < 5; i++) {
+    const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
+    const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
+    if (Math.hypot(wx, wz) < 16) continue;
+    baseTerrainInfoAt(wx, wz, _featInfo);
+    const y = _featInfo.y;
+    if (_featInfo.riv.bank > 0.38 || rand() < 0.18) {
+      if (y < WATER_LEVEL - 0.35 || nearAnyHouse(wx, wz, 2.2)) continue;
+      const sc = 0.32 + rand() * 0.62;
+      rocks.push({
+        x: wx,
+        y: y - 0.12 * sc,
+        z: wz,
+        rx: rand() * 0.4,
+        ry: rand() * Math.PI * 2,
+        rz: rand() * 0.4,
+        sx: sc * 1.25,
+        sy: sc * 0.72,
+        sz: sc,
+      });
+      if (sc > 0.55) colliders.push({ type: "circle", x: wx, z: wz, r: sc * 0.82 });
+    }
+  }
+
+  return { cx, cz, oaks, poplars, willows, haystacks, rocks, colliders, randState: rand };
+}
+
+function writeTreeMatrix4(arr, off, item) {
+  const cY = Math.cos(item.yaw);
+  const sY = Math.sin(item.yaw);
+  const cZ = Math.cos(item.tiltZ);
+  const sZ = Math.sin(item.tiltZ);
+  arr[off + 0] = cY * cZ * item.sx;
+  arr[off + 1] = sZ * item.sx;
+  arr[off + 2] = -sY * cZ * item.sx;
+  arr[off + 3] = 0;
+  arr[off + 4] = -cY * sZ * item.sy;
+  arr[off + 5] = cZ * item.sy;
+  arr[off + 6] = sY * sZ * item.sy;
+  arr[off + 7] = 0;
+  arr[off + 8] = sY * item.sz;
+  arr[off + 9] = 0;
+  arr[off + 10] = cY * item.sz;
+  arr[off + 11] = 0;
+  arr[off + 12] = item.x;
+  arr[off + 13] = item.y;
+  arr[off + 14] = item.z;
+  arr[off + 15] = 1;
+}
+
+function writeBillboardMatrix4(arr, off, wx, wy, wz, w, h) {
+  arr[off + 0] = w;
+  arr[off + 1] = 0;
+  arr[off + 2] = 0;
+  arr[off + 3] = 0;
+  arr[off + 4] = 0;
+  arr[off + 5] = h;
+  arr[off + 6] = 0;
+  arr[off + 7] = 0;
+  arr[off + 8] = 0;
+  arr[off + 9] = 0;
+  arr[off + 10] = w;
+  arr[off + 11] = 0;
+  arr[off + 12] = wx;
+  arr[off + 13] = wy;
+  arr[off + 14] = wz;
+  arr[off + 15] = 1;
+}
+
+function writeStructureTileUv(arr, off, col, row) {
+  const grid = 8;
+  const pad = 0.025;
+  const span = (1 - pad * 2) / grid;
+  arr[off + 0] = (col + pad) / grid;
+  arr[off + 1] = (grid - 1 - row + pad) / grid;
+  arr[off + 2] = span;
+  arr[off + 3] = span;
+}
+
 function buildGivernyPondDetails(pond, propGeos, reedGeo, irisGeo, lilyGeos, materials, softwareGl) {
   const group = new THREE.Group();
   group.name = `GivernyPond_${pond.key}`;
@@ -1775,37 +2514,17 @@ function buildGivernyPondDetails(pond, propGeos, reedGeo, irisGeo, lilyGeos, mat
   };
 
   // 1. Curated Ring of Garden-Style Weeping Willows framing the pond & Japanese Bridge!
+  const pondWillows = getPondWillows(pond, rand);
   const wilTransforms = [];
   const wilColors = [];
-  const willowCount = 7;
-  for (let i = 0; i < willowCount; i++) {
-    // Place willows gracefully around the pond perimeter, framing the bridge ends without blocking the path
-    const theta = (i / willowCount) * Math.PI * 2 + 0.36 + (rand() - 0.5) * 0.26;
-    const radScale = 1.18 + rand() * 0.24;
-    const lu = Math.cos(theta) * pond.rx * radScale;
-    const lv = Math.sin(theta) * pond.rz * radScale;
-    const wx = pond.x + lu * pond.cosA - lv * pond.sinA;
-    const wz = pond.z + lu * pond.sinA + lv * pond.cosA;
-
-    if (nearBridgePath(wx, wz, 2.2, 2.5)) continue;
-    const y = baseTerrainHeightAt(wx, wz);
-    if (y < WATER_LEVEL + 0.08) continue;
-
-    // Orient willow lean gently inward toward the pond center so fronds drape over the water!
-    const toPondYaw = Math.atan2(pond.z - wz, pond.x - wx);
-    const sc = 1.02 + rand() * 0.38;
-    dummy.position.set(wx, y - 0.16, wz);
-    dummy.rotation.set(0, -toPondYaw + (rand() - 0.5) * 0.55, 0);
-    dummy.scale.set(sc, sc * (0.94 + rand() * 0.22), sc);
+  for (const wItem of pondWillows) {
+    dummy.position.set(wItem.x, wItem.y, wItem.z);
+    dummy.rotation.set(0, wItem.yaw, wItem.tiltZ);
+    dummy.scale.set(wItem.sx, wItem.sy, wItem.sz);
     dummy.updateMatrix();
     wilTransforms.push(dummy.matrix.clone());
-    // Luminous Giverny chartreuse-viridian willow tint
-    wilColors.push(new THREE.Color().setRGB(
-      0.86 + rand() * 0.18,
-      0.92 + rand() * 0.14,
-      0.84 + rand() * 0.14
-    ));
-    colliders.push({ type: "circle", x: wx, z: wz, r: 0.52 * sc });
+    wilColors.push(new THREE.Color(wItem.r, wItem.g, wItem.b));
+    colliders.push({ type: "circle", x: wItem.x, z: wItem.z, r: 0.52 * wItem.sx });
   }
 
   // 2. Dense Monet Nymphéas Lily Pads & Multi-Petal Water Lilies in drifting horizontal bands!
@@ -1831,21 +2550,21 @@ function buildGivernyPondDetails(pond, propGeos, reedGeo, irisGeo, lilyGeos, mat
     new THREE.Color("#ff9db4"), // coral-rose
   ];
 
-  // Create 8-11 natural floating lily clusters across both halves of the pond
-  const clusterCount = softwareGl ? 8 : 12;
+  // Create 14-24 natural floating lily clusters across both halves of the expansive pond
+  const clusterCount = softwareGl ? 14 : 24;
   for (let c = 0; c < clusterCount; c++) {
     // Cluster centers arranged along both basins flanking the Japanese bridge
-    const sideU = (c % 2 === 0 ? 1 : -1) * (0.22 + rand() * 0.62) * pond.rx;
-    const spreadV = (rand() - 0.5) * 1.45 * pond.rz;
+    const sideU = (c % 2 === 0 ? 1 : -1) * (0.18 + rand() * 0.68) * pond.rx;
+    const spreadV = (rand() - 0.5) * 1.52 * pond.rz;
     const cx = pond.x + sideU * pond.cosA - spreadV * pond.sinA;
     const cz = pond.z + sideU * pond.sinA + spreadV * pond.cosA;
     if (WATER_LEVEL - baseTerrainHeightAt(cx, cz) < 0.14) continue;
 
-    const padsInCluster = softwareGl ? 12 + Math.floor(rand() * 8) : 16 + Math.floor(rand() * 14);
+    const padsInCluster = softwareGl ? 14 + Math.floor(rand() * 10) : 20 + Math.floor(rand() * 16);
     for (let k = 0; k < padsInCluster; k++) {
       // Elongated horizontal drift bands mimicking Monet's Giverny compositions
-      const du = (rand() - 0.5) * 4.8;
-      const dv = (rand() - 0.5) * 2.7;
+      const du = (rand() - 0.5) * 7.2;
+      const dv = (rand() - 0.5) * 4.0;
       const lx = cx + du * pond.cosA - dv * pond.sinA;
       const lz = cz + du * pond.sinA + dv * pond.cosA;
       const depth = WATER_LEVEL - baseTerrainHeightAt(lx, lz);
@@ -1876,7 +2595,7 @@ function buildGivernyPondDetails(pond, propGeos, reedGeo, irisGeo, lilyGeos, mat
   const irisMats = [];
   const reedMats = [];
   const rockMats = [];
-  const shoreSamples = softwareGl ? 90 : 175;
+  const shoreSamples = softwareGl ? 150 : 290;
   for (let i = 0; i < shoreSamples; i++) {
     const theta = (i / shoreSamples) * Math.PI * 2 + (rand() - 0.5) * 0.08;
     const radScale = 0.96 + rand() * 0.26;
@@ -1974,42 +2693,75 @@ export class ImpressionistWorldManager {
     this.group.name = "ProceduralImpressionistWorld";
 
     this.chunkRadius = softwareGl ? 3 : 4;
+    this.lod1ChunkRadius = softwareGl ? 9 : 12;
+    this.lod2ChunkRadius = softwareGl ? 24 : 35;
+    this.lod1MinR = softwareGl ? 66 : 96;
+    this.lod1MaxR = softwareGl ? 270 : 380;
+    this.lod2MinR = softwareGl ? 180 : 260;
+    this.lod2MaxR = softwareGl ? 760 : 1120;
+
+    this.lod0Fade = softwareGl ? new THREE.Vector4(0, 0, 72, 90) : new THREE.Vector4(0, 0, 102, 122);
+    this.lod0SmallFade = softwareGl ? new THREE.Vector4(0, 0, 62, 84) : new THREE.Vector4(0, 0, 88, 116);
+    this.lod1Fade = softwareGl ? new THREE.Vector4(72, 90, 230, 260) : new THREE.Vector4(102, 122, 330, 365);
+    this.lod2Fade = softwareGl ? new THREE.Vector4(230, 260, 640, 740) : new THREE.Vector4(330, 365, 960, 1080);
+
     this.chunks = new Map();
+    this.featureCache = new Map();
     this.buildQueue = [];
     this.queuedKeys = new Set();
     this.activeBridges = new Map();
     this.activeVillages = new Map();
     this.activePonds = new Map();
+    this.lod1Bridges = new Map();
+    this.lod1Villages = new Map();
     this.bobbingBoats = [];
 
     this.propGeos = createSharedPropGeometries();
     this.reedGeo = createCurvedFoliageClusterGeometry(0.58, 1.18, 0.09, true, 3);
     this.irisGeo = createCurvedFoliageClusterGeometry(0.68, 1.12, 0.08, true, 3);
     this.lilyGeos = createLilyGeometries();
+    this.billboardGeo = new THREE.PlaneGeometry(1, 1);
+    this.billboardGeo.translate(0, 0.5, 0);
 
     this.materials = this._createSharedMaterials();
 
     this.horizonRing = this._buildDistantHorizonRing();
     this.group.add(this.horizonRing);
 
+    this._initLodPools();
+
     this.lastCenterCx = Number.NaN;
     this.lastCenterCz = Number.NaN;
+    this.lastLod2Cx = Number.NaN;
+    this.lastLod2Cz = Number.NaN;
+    this.lastDistCx = Number.NaN;
+    this.lastDistCz = Number.NaN;
+    this._pendingLod1Sync = false;
+    this._pendingLod2Sync = false;
+    this._lod2WarmQueue = [];
+    this._lod2PendingParams = null;
+    this._bvBuildQueue = [];
+    this._bvQueuedKeys = new Set();
+    this._distStage = null;
+    this._startupStreamingActive = true;
 
     this.update(0.62, 0.14, 0, true);
   }
 
   _createSharedMaterials() {
-    const { textures, shared } = this;
+    const { textures, shared, softwareGl } = this;
+    const lod0Fade = this.lod0Fade;
+    const lod0SmallFade = this.lod0SmallFade;
+    const lod1Fade = this.lod1Fade;
+    const lod2Fade = this.lod2Fade;
 
     // Seamless painterly hillside terrain (shared by active chunks AND real-heightfield distant mountains!)
     const terrainMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.meadowAlbedo,
         bumpMap: textures.impastoBump,
         bumpScale: 0.06,
         vertexColors: true,
-        roughness: 0.94,
-        metalness: 0,
       }),
       shared,
       { cacheKey: "hillside_terrain_v5", shadowChroma: 0.62, rimLight: 0.08, meadowTerrain: true }
@@ -2017,13 +2769,11 @@ export class ImpressionistWorldManager {
 
     // Sculpted 3D furrowed bark + high-detail articulated 3D leaf-spray bouquet crowns (Oak, Poplar, Willow)
     const barkMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.barkAlbedo,
         bumpMap: textures.barkBump,
         bumpScale: 0.095,
         vertexColors: true,
-        roughness: 0.93,
-        metalness: 0,
       }),
       shared,
       {
@@ -2033,6 +2783,7 @@ export class ImpressionistWorldManager {
         leafFlutter: 0.0,
         shadowChroma: 0.56,
         rimLight: 0.14,
+        lodFade: lod0Fade,
       }
     );
 
@@ -2054,34 +2805,99 @@ export class ImpressionistWorldManager {
           translucencyColor: new THREE.Color(transColor),
           shadowChroma: 0.64,
           rimLight: 0.30,
+          lodFade: lod0Fade,
         }
       );
 
     const leafCrownMat = makeLeafMat(textures.leafSprayAtlas, "monet_leaf_hd_v5", 0.24, 0.95, "#a4cc52", 0.34);
     const willowFrondMat = makeLeafMat(textures.willowFrondAtlas, "monet_willow_hd_v5", 0.38, 1.45, "#b8d860", 0.30);
 
+    // LOD1 Low-Poly tree materials
+    const barkMatLod1 = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.barkAlbedo,
+        vertexColors: true,
+      }),
+      shared,
+      {
+        cacheKey: "tree_bark_lod1_v1",
+        treeSway: true,
+        swayAmplitude: 0.11,
+        shadowChroma: 0.56,
+        rimLight: 0.12,
+        lodFade: lod1Fade,
+      }
+    );
+
+    const leafCrownMatLod1 = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.canopyAlbedo,
+        vertexColors: true,
+      }),
+      shared,
+      {
+        cacheKey: "monet_leaf_lod1_v1",
+        treeSway: true,
+        swayAmplitude: 0.24,
+        leafFlutter: 0.25,
+        translucency: 0.20,
+        translucencyColor: new THREE.Color("#a4cc52"),
+        shadowChroma: 0.62,
+        rimLight: 0.24,
+        lodFade: lod1Fade,
+      }
+    );
+
+    const willowCrownMatLod1 = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.willowFrondAtlas,
+        alphaTest: 0.30,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      }),
+      shared,
+      {
+        cacheKey: "monet_willow_lod1_v2",
+        treeSway: true,
+        swayAmplitude: 0.36,
+        leafFlutter: 0.55,
+        translucency: 0.25,
+        translucencyColor: new THREE.Color("#b8d860"),
+        shadowChroma: 0.64,
+        rimLight: 0.28,
+        lodFade: lod1Fade,
+      }
+    );
+
     const haystackMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.strawHatAlbedo,
         bumpMap: textures.impastoBump,
         bumpScale: 0.07,
         color: new THREE.Color("#e8c878"),
-        roughness: 0.92,
       }),
       shared,
-      { cacheKey: "haystack_v3", shadowChroma: 0.62, rimLight: 0.26 }
+      { cacheKey: "haystack_v3", shadowChroma: 0.62, rimLight: 0.26, lodFade: lod0Fade }
+    );
+
+    const haystackMatLod1 = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.strawHatAlbedo,
+        color: new THREE.Color("#e8c878"),
+      }),
+      shared,
+      { cacheKey: "haystack_lod1_v1", shadowChroma: 0.62, rimLight: 0.22, lodFade: lod1Fade }
     );
 
     const rockMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.plasterAlbedo,
         color: new THREE.Color("#8d948a"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.06,
-        roughness: 0.94,
       }),
       shared,
-      { cacheKey: "mossy_rock_v3", shadowChroma: 0.55, rimLight: 0.1 }
+      { cacheKey: "mossy_rock_v3", shadowChroma: 0.55, rimLight: 0.1, lodFade: lod0SmallFade }
     );
 
     // Luminous French Monet stucco & plaster palette (includes iconic Giverny Rose-Pink!)
@@ -2095,15 +2911,14 @@ export class ImpressionistWorldManager {
     ];
     const plasterMats = plasterPalette.map((hex, i) =>
       applyImpressionistShading(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshLambertMaterial({
           map: textures.plasterAlbedo,
           color: new THREE.Color(hex),
           bumpMap: textures.plasterBump,
           bumpScale: 0.055,
-          roughness: 0.92,
         }),
         shared,
-        { cacheKey: `village_plaster_v5_${i}`, shadowChroma: 0.56, rimLight: 0.16 }
+        { cacheKey: `village_plaster_v5_${i}`, shadowChroma: 0.56, rimLight: 0.16, lodFade: lod0Fade }
       )
     );
 
@@ -2116,101 +2931,93 @@ export class ImpressionistWorldManager {
     ];
     const roofMats = roofPalette.map((hex, i) =>
       applyImpressionistShading(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshLambertMaterial({
           map: textures.roofTileAlbedo,
           color: new THREE.Color(hex),
           bumpMap: textures.roofTileBump,
           bumpScale: 0.068,
-          roughness: 0.86,
         }),
         shared,
-        { cacheKey: `village_roof_v5_${i}`, shadowChroma: 0.54, rimLight: 0.18 }
+        { cacheKey: `village_roof_v5_${i}`, shadowChroma: 0.54, rimLight: 0.18, lodFade: lod0Fade }
       )
     );
 
     const slateRoofMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.roofTileAlbedo,
         color: new THREE.Color("#4a5d75"),
         bumpMap: textures.roofTileBump,
         bumpScale: 0.06,
-        roughness: 0.82,
       }),
       shared,
-      { cacheKey: "village_slate_v5", shadowChroma: 0.58, rimLight: 0.2 }
+      { cacheKey: "village_slate_v5", shadowChroma: 0.58, rimLight: 0.2, lodFade: lod0Fade }
     );
 
     const stoneMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.stoneMasonryAlbedo,
         color: new THREE.Color("#e4dccb"),
         bumpMap: textures.stoneMasonryBump,
         bumpScale: 0.072,
-        roughness: 0.92,
       }),
       shared,
-      { cacheKey: "normandy_stone_v5", shadowChroma: 0.56, rimLight: 0.15 }
+      { cacheKey: "normandy_stone_v5", shadowChroma: 0.56, rimLight: 0.15, lodFade: lod0Fade }
     );
 
     const stoneCopingMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.stoneMasonryAlbedo,
         color: new THREE.Color("#efe8d8"),
         bumpMap: textures.stoneMasonryBump,
         bumpScale: 0.055,
-        roughness: 0.88,
       }),
       shared,
-      { cacheKey: "normandy_coping_v5", shadowChroma: 0.52, rimLight: 0.18 }
+      { cacheKey: "normandy_coping_v5", shadowChroma: 0.52, rimLight: 0.18, lodFade: lod0Fade }
     );
 
     const timberMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.timberBeamAlbedo,
         color: new THREE.Color("#88705a"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.055,
-        roughness: 0.88,
       }),
       shared,
-      { cacheKey: "village_timber_v5", shadowChroma: 0.5, rimLight: 0.14 }
+      { cacheKey: "village_timber_v5", shadowChroma: 0.5, rimLight: 0.14, lodFade: lod0Fade }
     );
 
     const doorMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.timberBeamAlbedo,
         color: new THREE.Color("#6e4d3a"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.05,
-        roughness: 0.82,
       }),
       shared,
-      { cacheKey: "french_door_v5", shadowChroma: 0.48, rimLight: 0.16 }
+      { cacheKey: "french_door_v5", shadowChroma: 0.48, rimLight: 0.16, lodFade: lod0Fade }
     );
 
     // Iconic Monet Giverny Japanese Bridge painted verdigris-jade timber!
     const givernyGreenMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.givernyWoodAlbedo,
         color: new THREE.Color("#e8f2ea"),
         bumpMap: textures.givernyWoodBump,
         bumpScale: 0.065,
-        roughness: 0.78,
       }),
       shared,
-      { cacheKey: "giverny_green_v5", shadowChroma: 0.58, rimLight: 0.24 }
+      { cacheKey: "giverny_green_v5", shadowChroma: 0.58, rimLight: 0.24, lodFade: lod0Fade }
     );
 
     const givernyShadowMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.givernyWoodAlbedo,
         color: new THREE.Color("#96c4be"),
         bumpMap: textures.givernyWoodBump,
         bumpScale: 0.055,
-        roughness: 0.82,
       }),
       shared,
-      { cacheKey: "giverny_shadow_v5", shadowChroma: 0.62, rimLight: 0.18 }
+      { cacheKey: "giverny_shadow_v5", shadowChroma: 0.62, rimLight: 0.18, lodFade: lod0Fade }
     );
 
     const givernyFinialMat = applyImpressionistShading(
@@ -2223,31 +3030,29 @@ export class ImpressionistWorldManager {
         metalness: 0.12,
       }),
       shared,
-      { cacheKey: "giverny_finial_v5", shadowChroma: 0.5, rimLight: 0.32 }
+      { cacheKey: "giverny_finial_v5", shadowChroma: 0.5, rimLight: 0.32, lodFade: lod0Fade }
     );
 
     const bridgeWoodMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.bridgePlankAlbedo,
         color: new THREE.Color("#d8ccb8"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.06,
-        roughness: 0.88,
       }),
       shared,
-      { cacheKey: "bridge_wood_v5", shadowChroma: 0.54, rimLight: 0.14 }
+      { cacheKey: "bridge_wood_v5", shadowChroma: 0.54, rimLight: 0.14, lodFade: lod0Fade }
     );
 
     const boatWoodMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.timberBeamAlbedo,
         color: new THREE.Color("#7d5e48"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.045,
-        roughness: 0.82,
       }),
       shared,
-      { cacheKey: "boat_wood_v5", shadowChroma: 0.48, rimLight: 0.16 }
+      { cacheKey: "boat_wood_v5", shadowChroma: 0.48, rimLight: 0.16, lodFade: lod0SmallFade }
     );
 
     // Tall French multi-pane casement windows (cream petits-bois mullions + warm candlelit panes!)
@@ -2261,45 +3066,62 @@ export class ImpressionistWorldManager {
         metalness: 0.08,
       }),
       shared,
-      { cacheKey: "french_window_v5", shadowChroma: 0.38, rimLight: 0.22 }
+      { cacheKey: "french_window_v5", shadowChroma: 0.38, rimLight: 0.22, lodFade: lod0Fade }
+    );
+
+    const windowMatLod1 = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.frenchWindowAlbedo,
+        emissive: new THREE.Color("#ffbe5c"),
+        emissiveMap: textures.frenchWindowEmissive,
+        emissiveIntensity: 0.0,
+      }),
+      shared,
+      { cacheKey: "french_window_lod1_v1", shadowChroma: 0.38, rimLight: 0.16, lodFade: lod1Fade }
+    );
+
+    const lodStructureMat = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.plasterAlbedo,
+        vertexColors: true,
+      }),
+      shared,
+      { cacheKey: "lod1_structure_v1", shadowChroma: 0.55, rimLight: 0.14, lodFade: lod1Fade }
     );
 
     const belfryMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.shutterAlbedo,
         color: new THREE.Color("#485566"),
-        roughness: 0.86,
       }),
       shared,
-      { cacheKey: "belfry_v5", shadowChroma: 0.5, rimLight: 0.12 }
+      { cacheKey: "belfry_v5", shadowChroma: 0.5, rimLight: 0.12, lodFade: lod0Fade }
     );
 
     // French louvered wooden shutters (Giverny green, Provence blue, dusty sage, slate-teal)
     const shutterPalette = ["#568a6d", "#638db0", "#769472", "#517b84"];
     const shutterMats = shutterPalette.map((hex, i) =>
       applyImpressionistShading(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshLambertMaterial({
           map: textures.shutterAlbedo,
           color: new THREE.Color(hex),
           bumpMap: textures.impastoBump,
           bumpScale: 0.04,
-          roughness: 0.82,
         }),
         shared,
-        { cacheKey: `french_shutter_v5_${i}`, shadowChroma: 0.52, rimLight: 0.18 }
+        { cacheKey: `french_shutter_v5_${i}`, shadowChroma: 0.52, rimLight: 0.18, lodFade: lod0Fade }
       )
     );
 
     const chimneyMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.stoneMasonryAlbedo,
         color: new THREE.Color("#c9896b"),
         bumpMap: textures.stoneMasonryBump,
         bumpScale: 0.06,
-        roughness: 0.9,
       }),
       shared,
-      { cacheKey: "french_chimney_v5", shadowChroma: 0.5, rimLight: 0.16 }
+      { cacheKey: "french_chimney_v5", shadowChroma: 0.5, rimLight: 0.16, lodFade: lod0Fade }
     );
 
     const ironMat = applyImpressionistShading(
@@ -2309,49 +3131,45 @@ export class ImpressionistWorldManager {
         metalness: 0.45,
       }),
       shared,
-      { cacheKey: "wrought_iron_v5", shadowChroma: 0.35, rimLight: 0.26 }
+      { cacheKey: "wrought_iron_v5", shadowChroma: 0.35, rimLight: 0.26, lodFade: lod0Fade }
     );
 
     const terracottaMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.plasterAlbedo,
         color: new THREE.Color("#c46847"),
         bumpMap: textures.impastoBump,
         bumpScale: 0.04,
-        roughness: 0.86,
       }),
       shared,
-      { cacheKey: "terracotta_pot_v5", shadowChroma: 0.48, rimLight: 0.2 }
+      { cacheKey: "terracotta_pot_v5", shadowChroma: 0.48, rimLight: 0.2, lodFade: lod0Fade }
     );
 
     const geraniumLeafMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.canopyAlbedo,
         color: new THREE.Color("#568f4c"),
-        roughness: 0.85,
       }),
       shared,
-      { cacheKey: "geranium_leaf_v5", shadowChroma: 0.5, rimLight: 0.2 }
+      { cacheKey: "geranium_leaf_v5", shadowChroma: 0.5, rimLight: 0.2, lodFade: lod0Fade }
     );
 
     const geraniumRedMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.plasterAlbedo,
         color: new THREE.Color("#df4943"),
-        roughness: 0.72,
       }),
       shared,
-      { cacheKey: "geranium_red_v5", shadowChroma: 0.4, rimLight: 0.28 }
+      { cacheKey: "geranium_red_v5", shadowChroma: 0.4, rimLight: 0.28, lodFade: lod0Fade }
     );
 
     const geraniumPinkMat = applyImpressionistShading(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: textures.plasterAlbedo,
         color: new THREE.Color("#f48fa8"),
-        roughness: 0.72,
       }),
       shared,
-      { cacheKey: "geranium_pink_v5", shadowChroma: 0.4, rimLight: 0.28 }
+      { cacheKey: "geranium_pink_v5", shadowChroma: 0.4, rimLight: 0.28, lodFade: lod0Fade }
     );
 
     const wisteriaCurtainMat = applyImpressionistShading(
@@ -2367,6 +3185,7 @@ export class ImpressionistWorldManager {
         translucencyColor: new THREE.Color("#c4b2f0"),
         shadowChroma: 0.48,
         rimLight: 0.3,
+        lodFade: lod0Fade,
       }
     );
 
@@ -2383,15 +3202,20 @@ export class ImpressionistWorldManager {
         translucencyColor: new THREE.Color("#f6a4b8"),
         shadowChroma: 0.48,
         rimLight: 0.25,
+        lodFade: lod0Fade,
       }
     );
 
     const reedMat = createPainterlyFoliageMaterial(shared, textures.reedAtlas, false, {
       cacheSuffix: "reed",
+      fadeStart: softwareGl ? 62 : 88,
+      fadeEnd: softwareGl ? 84 : 116,
     });
 
     const irisMat = createPainterlyFoliageMaterial(shared, textures.irisAtlas, false, {
       cacheSuffix: "giverny_iris",
+      fadeStart: softwareGl ? 62 : 88,
+      fadeEnd: softwareGl ? 84 : 116,
     });
 
     // Oil-painted Giverny floating lily pads & multi-petal water lilies
@@ -2405,7 +3229,7 @@ export class ImpressionistWorldManager {
         side: THREE.DoubleSide,
       }),
       shared,
-      { cacheKey: "lily_pad_v5", shadowChroma: 0.45, rimLight: 0.22 }
+      { cacheKey: "lily_pad_v5", shadowChroma: 0.45, rimLight: 0.22, lodFade: lod0SmallFade }
     );
 
     const lilyFlowerMat = applyImpressionistShading(
@@ -2417,7 +3241,7 @@ export class ImpressionistWorldManager {
         side: THREE.DoubleSide,
       }),
       shared,
-      { cacheKey: "lily_flower_v5", shadowChroma: 0.36, rimLight: 0.36 }
+      { cacheKey: "lily_flower_v5", shadowChroma: 0.36, rimLight: 0.36, lodFade: lod0SmallFade }
     );
 
     const lilyStamenMat = applyImpressionistShading(
@@ -2428,7 +3252,86 @@ export class ImpressionistWorldManager {
         roughness: 0.6,
       }),
       shared,
-      { cacheKey: "lily_stamen_v5", shadowChroma: 0.25, rimLight: 0.3 }
+      { cacheKey: "lily_stamen_v5", shadowChroma: 0.25, rimLight: 0.3, lodFade: lod0SmallFade }
+    );
+
+    // LOD2 Far Billboards (trees + atlas structures)
+    const lod2OakMat = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.oakBrushAlbedo,
+        alphaTest: 0.30,
+        side: THREE.DoubleSide,
+      }),
+      shared,
+      {
+        cacheKey: "lod2_oak_bb_v1",
+        billboard: true,
+        swayAmplitude: 0.18,
+        translucency: 0.14,
+        translucencyColor: new THREE.Color("#a4cc52"),
+        shadowChroma: 0.60,
+        rimLight: 0.20,
+        lodFade: lod2Fade,
+      }
+    );
+
+    const lod2PoplarMat = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.poplarAlbedo,
+        alphaTest: 0.30,
+        side: THREE.DoubleSide,
+      }),
+      shared,
+      {
+        cacheKey: "lod2_poplar_bb_v1",
+        billboard: true,
+        swayAmplitude: 0.22,
+        translucency: 0.14,
+        translucencyColor: new THREE.Color("#a4cc52"),
+        shadowChroma: 0.60,
+        rimLight: 0.20,
+        lodFade: lod2Fade,
+      }
+    );
+
+    const lod2WillowMat = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.willowBrushAlbedo,
+        alphaTest: 0.28,
+        side: THREE.DoubleSide,
+      }),
+      shared,
+      {
+        cacheKey: "lod2_willow_bb_v1",
+        billboard: true,
+        swayAmplitude: 0.26,
+        translucency: 0.16,
+        translucencyColor: new THREE.Color("#b8d860"),
+        shadowChroma: 0.60,
+        rimLight: 0.20,
+        lodFade: lod2Fade,
+      }
+    );
+
+    const lod2StructureMat = applyImpressionistShading(
+      new THREE.MeshLambertMaterial({
+        map: textures.structureBillboardAtlas,
+        emissive: new THREE.Color("#ffbe5c"),
+        emissiveMap: textures.structureBillboardEmissive,
+        emissiveIntensity: 0.0,
+        alphaTest: 0.32,
+        side: THREE.DoubleSide,
+      }),
+      shared,
+      {
+        cacheKey: "lod2_struct_bb_v1",
+        billboard: true,
+        billboardAtlas: true,
+        swayAmplitude: 0.0,
+        shadowChroma: 0.52,
+        rimLight: 0.14,
+        lodFade: lod2Fade,
+      }
     );
 
     return {
@@ -2436,7 +3339,11 @@ export class ImpressionistWorldManager {
       barkMat,
       leafCrownMat,
       willowFrondMat,
+      barkMatLod1,
+      leafCrownMatLod1,
+      willowCrownMatLod1,
       haystackMat,
+      haystackMatLod1,
       rockMat,
       plasterMats,
       roofMats,
@@ -2451,6 +3358,8 @@ export class ImpressionistWorldManager {
       bridgeWoodMat,
       boatWoodMat,
       windowMat,
+      windowMatLod1,
+      lodStructureMat,
       belfryMat,
       shutterMats,
       chimneyMat,
@@ -2466,12 +3375,20 @@ export class ImpressionistWorldManager {
       lilyPadMat,
       lilyFlowerMat,
       lilyStamenMat,
+      lod2OakMat,
+      lod2PoplarMat,
+      lod2WillowMat,
+      lod2StructureMat,
       dispose: () => {
         terrainMat.dispose();
         barkMat.dispose();
         leafCrownMat.dispose();
         willowFrondMat.dispose();
+        barkMatLod1.dispose();
+        leafCrownMatLod1.dispose();
+        willowCrownMatLod1.dispose();
         haystackMat.dispose();
+        haystackMatLod1.dispose();
         rockMat.dispose();
         plasterMats.forEach((m) => m.dispose());
         roofMats.forEach((m) => m.dispose());
@@ -2486,6 +3403,8 @@ export class ImpressionistWorldManager {
         bridgeWoodMat.dispose();
         boatWoodMat.dispose();
         windowMat.dispose();
+        windowMatLod1.dispose();
+        lodStructureMat.dispose();
         belfryMat.dispose();
         shutterMats.forEach((m) => m.dispose());
         chimneyMat.dispose();
@@ -2501,6 +3420,10 @@ export class ImpressionistWorldManager {
         lilyPadMat.dispose();
         lilyFlowerMat.dispose();
         lilyStamenMat.dispose();
+        lod2OakMat.dispose();
+        lod2PoplarMat.dispose();
+        lod2WillowMat.dispose();
+        lod2StructureMat.dispose();
       },
     };
   }
@@ -2533,7 +3456,7 @@ export class ImpressionistWorldManager {
   }
 
   // Shared exact Monet hillside & mountain vertex color sampler (used by BOTH active chunks & distant mountains!)
-  _sampleTerrainColor(wx, wz, y, biome, riv, outCol) {
+  _sampleTerrainColor(wx, wz, y, biome, riv, outCol, precomputed = null) {
     if (!this._tPalette) {
       this._tPalette = {
         cWheat: new THREE.Color("#ecd27c"),
@@ -2543,18 +3466,51 @@ export class ImpressionistWorldManager {
         cBank: new THREE.Color("#c2b282"),
         cRiverBed: new THREE.Color("#264a49"),
         cVillageLane: new THREE.Color("#e8d39f"),
+        cFlowerPoppy: new THREE.Color("#d96342"),
+        cFlowerBlue: new THREE.Color("#7f94cf"),
+        cFlowerGold: new THREE.Color("#e4bd54"),
       };
     }
-    const { cWheat, cMidMeadow, cShadowVirid, cForestFloor, cBank, cRiverBed, cVillageLane } = this._tPalette;
-    sampleBiome(wx, wz, biome);
-    sampleRiverInfo(wx, wz, riv);
+    const {
+      cWheat,
+      cMidMeadow,
+      cShadowVirid,
+      cForestFloor,
+      cBank,
+      cRiverBed,
+      cVillageLane,
+      cFlowerPoppy,
+      cFlowerBlue,
+      cFlowerGold,
+    } = this._tPalette;
+    sampleBiome(wx, wz, biome, precomputed);
+    if (!precomputed?.riv) {
+      sampleRiverInfo(wx, wz, riv);
+    } else {
+      riv = precomputed.riv;
+    }
 
-    const field =
+    const nearDetail = 1 - THREE.MathUtils.smoothstep(Math.hypot(wx, wz), 28, 78);
+    const highFreqField =
       Math.sin(wz * 0.63 + wx * 0.38 + Math.sin(wx * 0.25)) +
       0.55 * Math.sin(wx * 0.81 - wz * 0.4);
+    const broadField =
+      (fbm2(wx * 0.016 + 11.3, wz * 0.016 - 5.7, 2) - 0.5) * 2.4 +
+      Math.sin(wx * 0.028 + wz * 0.019) * 0.35;
+    const field = broadField + highFreqField * (0.24 + 0.76 * nearDetail);
 
-    outCol.copy(cMidMeadow).lerp(cWheat, THREE.MathUtils.smoothstep(field, 0.28, 0.82));
-    outCol.lerp(cShadowVirid, 1 - THREE.MathUtils.smoothstep(field, -1.26, -0.65));
+    outCol.copy(cMidMeadow).lerp(cWheat, THREE.MathUtils.smoothstep(field, 0.24, 0.85));
+    outCol.lerp(cShadowVirid, (1 - THREE.MathUtils.smoothstep(field, -1.32, -0.58)) * (0.36 + 0.54 * nearDetail));
+
+    // Distant & mid-range floral hillside glow in high-density superbloom meadows
+    if (!this._flowerScratch) this._flowerScratch = { density: 0, style: 0 };
+    sampleFlowerField(wx, wz, biome, this._flowerScratch);
+    if (this._flowerScratch.density > 0.05) {
+      const fW = this._flowerScratch.density;
+      const fSt = this._flowerScratch.style;
+      const tintTarget = fSt < 0.38 ? cFlowerPoppy : fSt < 0.66 ? cFlowerBlue : cFlowerGold;
+      outCol.lerp(tintTarget, fW * fW * 0.44);
+    }
 
     outCol.lerp(cForestFloor, biome.forest * 0.48);
     outCol.lerp(cVillageLane, biome.village * 0.42);
@@ -2573,16 +3529,16 @@ export class ImpressionistWorldManager {
     }
   }
 
-  // Real-Heightfield World-Snapped Distant Mountain & Valley Terrain (±540m continuous view distance, ZERO pop-in!)
+  // Real-Heightfield World-Snapped Distant Mountain & Valley Terrain (±1400m vast view distance, ZERO pop-in!)
   _buildDistantHorizonRing() {
-    const segs = this.softwareGl ? 56 : 84;
+    const segs = this.softwareGl ? 64 : 104;
     const geo = new THREE.PlaneGeometry(2, 2, segs, segs);
     geo.rotateX(-Math.PI / 2);
     const vCount = geo.attributes.position.count;
     const baseGrid = new Float32Array(vCount * 2);
     const pos = geo.attributes.position;
-    // Non-linear distribution: denser near active chunk edge (120..220m), smoothly reaching ±540m!
-    const expandDistant = (u) => u * (150 + 390 * u * u);
+    // Non-linear distribution: denser near active chunk edge (140..320m), smoothly reaching ±1400m!
+    const expandDistant = (u) => u * (200 + 1200 * u * u);
     for (let i = 0; i < vCount; i++) {
       baseGrid[i * 2] = expandDistant(pos.getX(i));
       baseGrid[i * 2 + 1] = expandDistant(pos.getZ(i));
@@ -2595,45 +3551,108 @@ export class ImpressionistWorldManager {
     mesh.userData.baseGrid = baseGrid;
     mesh.userData.lastSnapX = 999999;
     mesh.userData.lastSnapZ = 999999;
-    this._updateDistantTerrain(mesh, 0, 0);
+    mesh.userData.lastActiveRadius = -1;
+    mesh.userData.stage = {
+      active: false,
+      cursor: 0,
+      snapX: 0,
+      snapZ: 0,
+      activeRadiusChunks: this.chunkRadius,
+      pos: new Float32Array(vCount * 3),
+      normals: new Float32Array(vCount * 3),
+      uv: new Float32Array(vCount * 2),
+      colors: new Float32Array(vCount * 3),
+    };
     return mesh;
   }
 
-  _updateDistantTerrain(mesh, centerCx, centerCz) {
+  _updateDistantTerrain(mesh, centerCx, centerCz, immediate = false, activeRadiusChunks = this.chunkRadius) {
     const snapX = centerCx * CHUNK_SIZE;
     const snapZ = centerCz * CHUNK_SIZE;
-    if (mesh.userData.lastSnapX === snapX && mesh.userData.lastSnapZ === snapZ) return;
-    mesh.userData.lastSnapX = snapX;
-    mesh.userData.lastSnapZ = snapZ;
+    const st = mesh.userData.stage;
+
+    if (
+      !immediate &&
+      mesh.userData.lastSnapX === snapX &&
+      mesh.userData.lastSnapZ === snapZ &&
+      mesh.userData.lastActiveRadius === activeRadiusChunks &&
+      !st.active
+    ) {
+      return;
+    }
+
+    if (immediate) {
+      st.snapX = snapX;
+      st.snapZ = snapZ;
+      st.activeRadiusChunks = activeRadiusChunks;
+      st.cursor = 0;
+      st.active = true;
+      this._stepDistantTerrain(mesh, Infinity);
+      return;
+    }
+
+    if (!st.active || st.snapX !== snapX || st.snapZ !== snapZ || st.activeRadiusChunks !== activeRadiusChunks) {
+      if (
+        mesh.userData.lastSnapX !== snapX ||
+        mesh.userData.lastSnapZ !== snapZ ||
+        mesh.userData.lastActiveRadius !== activeRadiusChunks
+      ) {
+        st.snapX = snapX;
+        st.snapZ = snapZ;
+        st.activeRadiusChunks = activeRadiusChunks;
+        st.cursor = 0;
+        st.active = true;
+      }
+    }
+  }
+
+  _stepDistantTerrain(mesh, budget = 700) {
+    const st = mesh.userData.stage;
+    if (!st.active) return false;
 
     const geo = mesh.geometry;
-    const pos = geo.attributes.position;
-    const normals = geo.attributes.normal;
-    const uv = geo.attributes.uv;
-    const colors = geo.attributes.color.array;
+    const vCount = geo.attributes.position.count;
     const baseGrid = mesh.userData.baseGrid;
-    const activeHalf = (this.chunkRadius + 0.5) * CHUNK_SIZE;
+    const activeHalf = (st.activeRadiusChunks + 0.5) * CHUNK_SIZE;
     const innerTuck = activeHalf - 18;
-    const tmpCol = new THREE.Color();
-    const biome = {};
-    const riv = {};
+    const snapX = st.snapX;
+    const snapZ = st.snapZ;
 
-    for (let i = 0; i < pos.count; i++) {
+    if (!this._distTmpCol) {
+      this._distTmpCol = new THREE.Color();
+      this._distInfo = { y: 0, riv: {}, pond: {} };
+      this._distBiome = {};
+      this._distPre = { y: 0, riv: this._distInfo.riv, pond: this._distInfo.pond };
+    }
+    const tmpCol = this._distTmpCol;
+    const info = this._distInfo;
+    const biome = this._distBiome;
+    const pre = this._distPre;
+
+    const end = Math.min(vCount, st.cursor + budget);
+    const sPos = st.pos;
+    const sNormals = st.normals;
+    const sUv = st.uv;
+    const sColors = st.colors;
+
+    for (let i = st.cursor; i < end; i++) {
       const lx = baseGrid[i * 2];
       const lz = baseGrid[i * 2 + 1];
       const wx = snapX + lx;
       const wz = snapZ + lz;
-      const rawY = baseTerrainHeightAt(wx, wz);
+      baseTerrainInfoAt(wx, wz, info);
+      const rawY = info.y;
 
-      // Tuck seamlessly underneath active high-res chunks so there is ZERO z-fighting and ZERO pop-in at chunk border!
       const cheb = Math.max(Math.abs(lx), Math.abs(lz));
       const tuckT = 1 - THREE.MathUtils.smoothstep(cheb, innerTuck, activeHalf + 6);
-      const y = rawY - tuckT * 1.15 - 0.06 * (1 - THREE.MathUtils.smoothstep(cheb, activeHalf - 8, activeHalf + 24));
-      pos.setXYZ(i, wx, y, wz);
-      uv.setXY(i, wx / 9, wz / 9);
+      const y = rawY - tuckT * 1.15 - 0.10 * (1 - THREE.MathUtils.smoothstep(cheb, activeHalf - 8, activeHalf + 24));
+      sPos[i * 3] = wx;
+      sPos[i * 3 + 1] = y;
+      sPos[i * 3 + 2] = wz;
+      sUv[i * 2] = wx / 9;
+      sUv[i * 2 + 1] = wz / 9;
 
-      // Scale finite-difference step gently with distance so far mountain normals read cleanly
-      const eps = cheb > 220 ? 2.4 : 1.1;
+      const eps = cheb > 520 ? 4.8 : cheb > 240 ? 2.6 : 1.2;
       const hL = baseTerrainHeightAt(wx - eps, wz);
       const hR = baseTerrainHeightAt(wx + eps, wz);
       const hD = baseTerrainHeightAt(wx, wz - eps);
@@ -2642,19 +3661,417 @@ export class ImpressionistWorldManager {
       const ny = 2 * eps;
       const nz = hD - hU;
       const nLen = Math.hypot(nx, ny, nz) || 1;
-      normals.setXYZ(i, nx / nLen, ny / nLen, nz / nLen);
+      sNormals[i * 3] = nx / nLen;
+      sNormals[i * 3 + 1] = ny / nLen;
+      sNormals[i * 3 + 2] = nz / nLen;
 
-      this._sampleTerrainColor(wx, wz, rawY, biome, riv, tmpCol);
-      colors[i * 3] = tmpCol.r;
-      colors[i * 3 + 1] = tmpCol.g;
-      colors[i * 3 + 2] = tmpCol.b;
+      pre.y = rawY;
+      this._sampleTerrainColor(wx, wz, rawY, biome, info.riv, tmpCol, pre);
+      sColors[i * 3] = tmpCol.r;
+      sColors[i * 3 + 1] = tmpCol.g;
+      sColors[i * 3 + 2] = tmpCol.b;
     }
 
-    pos.needsUpdate = true;
-    normals.needsUpdate = true;
-    uv.needsUpdate = true;
-    geo.attributes.color.needsUpdate = true;
-    mesh.position.set(0, 0, 0);
+    st.cursor = end;
+    if (st.cursor >= vCount) {
+      geo.attributes.position.array.set(sPos);
+      geo.attributes.normal.array.set(sNormals);
+      geo.attributes.uv.array.set(sUv);
+      geo.attributes.color.array.set(sColors);
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.normal.needsUpdate = true;
+      geo.attributes.uv.needsUpdate = true;
+      geo.attributes.color.needsUpdate = true;
+      mesh.position.set(0, 0, 0);
+      mesh.userData.lastSnapX = snapX;
+      mesh.userData.lastSnapZ = snapZ;
+      mesh.userData.lastActiveRadius = st.activeRadiusChunks;
+      st.active = false;
+    }
+    return true;
+  }
+
+  _initLodPools() {
+    const makePool = (geo, mat, capacity, withColor = false, withAtlasUv = false, name = "LodPool") => {
+      const g = withAtlasUv ? geo.clone() : geo;
+      if (withAtlasUv) {
+        const uvAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+        g.setAttribute("aTileUv", uvAttr);
+      }
+      const mesh = new THREE.InstancedMesh(g, mat, capacity);
+      mesh.name = name;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
+      mesh.count = 0;
+      mesh.visible = false;
+      if (withColor) {
+        mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+        mesh.instanceColor.needsUpdate = true;
+      }
+      this.group.add(mesh);
+      return { mesh, geo: g, capacity, withColor, withAtlasUv, mat, name };
+    };
+
+    const sGl = this.softwareGl;
+    this.lodPools = {
+      lod1OakTrunks: makePool(this.propGeos.oakTrunkLod1Geo, this.materials.barkMatLod1, sGl ? 2400 : 5000, false, false, "Lod1OakTrunks"),
+      lod1OakCrowns: makePool(this.propGeos.oakCrownLod1Geo, this.materials.leafCrownMatLod1, sGl ? 2400 : 5000, true, false, "Lod1OakCrowns"),
+      lod1PopTrunks: makePool(this.propGeos.poplarTrunkLod1Geo, this.materials.barkMatLod1, sGl ? 2400 : 5000, false, false, "Lod1PopTrunks"),
+      lod1PopCrowns: makePool(this.propGeos.poplarCrownLod1Geo, this.materials.leafCrownMatLod1, sGl ? 2400 : 5000, true, false, "Lod1PopCrowns"),
+      lod1WilTrunks: makePool(this.propGeos.willowTrunkLod1Geo, this.materials.barkMatLod1, sGl ? 1000 : 2200, false, false, "Lod1WilTrunks"),
+      lod1WilCrowns: makePool(this.propGeos.willowCrownLod1Geo, this.materials.willowCrownMatLod1, sGl ? 1000 : 2200, true, false, "Lod1WilCrowns"),
+      lod1Haystacks: makePool(this.propGeos.haystackLod1Geo, this.materials.haystackMatLod1, sGl ? 300 : 600, false, false, "Lod1Haystacks"),
+
+      lod2Oaks: makePool(this.billboardGeo, this.materials.lod2OakMat, sGl ? 10000 : 22000, true, false, "Lod2OakBillboards"),
+      lod2Poplars: makePool(this.billboardGeo, this.materials.lod2PoplarMat, sGl ? 10000 : 22000, true, false, "Lod2PopBillboards"),
+      lod2Willows: makePool(this.billboardGeo, this.materials.lod2WillowMat, sGl ? 4000 : 9000, true, false, "Lod2WilBillboards"),
+      lod2Structures: makePool(this.billboardGeo, this.materials.lod2StructureMat, sGl ? 1200 : 2800, false, true, "Lod2StructureBillboards"),
+    };
+  }
+
+  _ensurePoolCapacity(poolKey, needed) {
+    const pool = this.lodPools[poolKey];
+    if (needed <= pool.capacity) return pool;
+    const newCap = Math.ceil(needed * 1.35);
+    this.group.remove(pool.mesh);
+    if (pool.withAtlasUv) pool.geo.dispose();
+    pool.mesh.dispose();
+
+    const g = pool.withAtlasUv ? this.billboardGeo.clone() : pool.geo;
+    if (pool.withAtlasUv) {
+      g.setAttribute("aTileUv", new THREE.InstancedBufferAttribute(new Float32Array(newCap * 4), 4));
+    }
+    const mesh = new THREE.InstancedMesh(g, pool.mat, newCap);
+    mesh.name = pool.name;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    mesh.visible = false;
+    if (pool.withColor) {
+      mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+      mesh.instanceColor.needsUpdate = true;
+    }
+    this.group.add(mesh);
+    pool.mesh = mesh;
+    pool.geo = g;
+    pool.capacity = newCap;
+    return pool;
+  }
+
+  _getChunkFeatures(cx, cz) {
+    const key = `${cx},${cz}`;
+    let feat = this.featureCache.get(key);
+    if (!feat) {
+      feat = computeChunkFeatures(cx, cz);
+      this.featureCache.set(key, feat);
+    }
+    return feat;
+  }
+
+  _pruneFeatureCache(cx, cz) {
+    const maxKeep = this.lod2ChunkRadius + 5;
+    for (const [key, feat] of this.featureCache) {
+      if (Math.abs(feat.cx - cx) > maxKeep || Math.abs(feat.cz - cz) > maxKeep) {
+        this.featureCache.delete(key);
+      }
+    }
+  }
+
+  _syncLod1Meshes(cx, cz, px, pz) {
+    const r = this.lod1ChunkRadius;
+    const minBand = this.lod1MinR - 26;
+    const maxBand = this.lod1MaxR + 26;
+    const minBandSq = minBand * minBand;
+    const maxBandSq = maxBand * maxBand;
+
+    const oaks = [];
+    const poplars = [];
+    const willows = [];
+    const haystacks = [];
+
+    for (let dz = -r; dz <= r; dz++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const ncx = cx + dx;
+        const ncz = cz + dz;
+        const cdx = ncx * CHUNK_SIZE - px;
+        const cdz = ncz * CHUNK_SIZE - pz;
+        const dSq = cdx * cdx + cdz * cdz;
+        if (dSq < minBandSq || dSq > maxBandSq) continue;
+        const feat = this._getChunkFeatures(ncx, ncz);
+        for (let i = 0; i < feat.oaks.length; i++) oaks.push(feat.oaks[i]);
+        for (let i = 0; i < feat.poplars.length; i++) poplars.push(feat.poplars[i]);
+        for (let i = 0; i < feat.willows.length; i++) willows.push(feat.willows[i]);
+        for (let i = 0; i < feat.haystacks.length; i++) haystacks.push(feat.haystacks[i]);
+      }
+    }
+
+    const pondMinSq = (this.lod1MinR - 14) ** 2;
+    const pondMaxSq = (this.lod1MaxR + 14) ** 2;
+    const nearPonds = getPondsNear(px, pz, this.lod1MaxR + 20);
+    for (let p = 0; p < nearPonds.length; p++) {
+      const pWils = getPondWillows(nearPonds[p]);
+      for (let i = 0; i < pWils.length; i++) {
+        const w = pWils[i];
+        const dSq = (w.x - px) ** 2 + (w.z - pz) ** 2;
+        if (dSq >= pondMinSq && dSq <= pondMaxSq) willows.push(w);
+      }
+    }
+
+    const fillTreePair = (trunkKey, crownKey, items) => {
+      const tPool = this._ensurePoolCapacity(trunkKey, items.length);
+      const cPool = this._ensurePoolCapacity(crownKey, items.length);
+      const tMesh = tPool.mesh;
+      const cMesh = cPool.mesh;
+      if (items.length === 0) {
+        tMesh.count = 0;
+        tMesh.visible = false;
+        cMesh.count = 0;
+        cMesh.visible = false;
+        return;
+      }
+      const tArr = tMesh.instanceMatrix.array;
+      const cArr = cMesh.instanceMatrix.array;
+      const colArr = cMesh.instanceColor.array;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        writeTreeMatrix4(tArr, i * 16, it);
+        writeTreeMatrix4(cArr, i * 16, it);
+        colArr[i * 3] = it.r;
+        colArr[i * 3 + 1] = it.g;
+        colArr[i * 3 + 2] = it.b;
+      }
+      tMesh.count = items.length;
+      tMesh.visible = true;
+      tMesh.instanceMatrix.needsUpdate = true;
+      cMesh.count = items.length;
+      cMesh.visible = true;
+      cMesh.instanceMatrix.needsUpdate = true;
+      cMesh.instanceColor.needsUpdate = true;
+    };
+
+    fillTreePair("lod1OakTrunks", "lod1OakCrowns", oaks);
+    fillTreePair("lod1PopTrunks", "lod1PopCrowns", poplars);
+    fillTreePair("lod1WilTrunks", "lod1WilCrowns", willows);
+
+    const hPool = this._ensurePoolCapacity("lod1Haystacks", haystacks.length);
+    const hMesh = hPool.mesh;
+    if (haystacks.length === 0) {
+      hMesh.count = 0;
+      hMesh.visible = false;
+    } else {
+      const hArr = hMesh.instanceMatrix.array;
+      for (let i = 0; i < haystacks.length; i++) {
+        writeTreeMatrix4(hArr, i * 16, haystacks[i]);
+      }
+      hMesh.count = haystacks.length;
+      hMesh.visible = true;
+      hMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _syncLod2Meshes(cx, cz, px, pz, immediate = false) {
+    const r = this.lod2ChunkRadius;
+    const minBand = this.lod2MinR - 26;
+    const maxBand = this.lod2MaxR + 26;
+    const minBandSq = minBand * minBand;
+    const maxBandSq = maxBand * maxBand;
+
+    if (!immediate) {
+      this._lod2WarmQueue.length = 0;
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          const ncx = cx + dx;
+          const ncz = cz + dz;
+          const cdx = ncx * CHUNK_SIZE - px;
+          const cdz = ncz * CHUNK_SIZE - pz;
+          const dSq = cdx * cdx + cdz * cdz;
+          if (dSq < minBandSq || dSq > maxBandSq) continue;
+          const key = `${ncx},${ncz}`;
+          if (!this.featureCache.has(key)) {
+            this._lod2WarmQueue.push({ cx: ncx, cz: ncz, key });
+          }
+        }
+      }
+      this._lod2PendingParams = { cx, cz, px, pz };
+      if (this._lod2WarmQueue.length > 0) return;
+    }
+
+    this._commitLod2Meshes(cx, cz, px, pz);
+  }
+
+  _stepLod2Warm(budget = 16) {
+    if (!this._lod2PendingParams) return false;
+    let warmed = 0;
+    while (this._lod2WarmQueue.length > 0 && warmed < budget) {
+      const item = this._lod2WarmQueue.pop();
+      if (!this.featureCache.has(item.key)) {
+        this._getChunkFeatures(item.cx, item.cz);
+        warmed++;
+      }
+    }
+    if (this._lod2WarmQueue.length === 0) {
+      const { cx, cz, px, pz } = this._lod2PendingParams;
+      this._lod2PendingParams = null;
+      this._commitLod2Meshes(cx, cz, px, pz);
+    }
+    return true;
+  }
+
+  _commitLod2Meshes(cx, cz, px, pz) {
+    const r = this.lod2ChunkRadius;
+    const minBand = this.lod2MinR - 26;
+    const maxBand = this.lod2MaxR + 26;
+    const minBandSq = minBand * minBand;
+    const maxBandSq = maxBand * maxBand;
+
+    const oaks = [];
+    const poplars = [];
+    const willows = [];
+    const haystacks = [];
+
+    for (let dz = -r; dz <= r; dz++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const ncx = cx + dx;
+        const ncz = cz + dz;
+        const cdx = ncx * CHUNK_SIZE - px;
+        const cdz = ncz * CHUNK_SIZE - pz;
+        const dSq = cdx * cdx + cdz * cdz;
+        if (dSq < minBandSq || dSq > maxBandSq) continue;
+        const feat = this._getChunkFeatures(ncx, ncz);
+        for (let i = 0; i < feat.oaks.length; i++) oaks.push(feat.oaks[i]);
+        for (let i = 0; i < feat.poplars.length; i++) poplars.push(feat.poplars[i]);
+        for (let i = 0; i < feat.willows.length; i++) willows.push(feat.willows[i]);
+        for (let i = 0; i < feat.haystacks.length; i++) haystacks.push(feat.haystacks[i]);
+      }
+    }
+
+    const pondMinSq = (this.lod2MinR - 14) ** 2;
+    const pondMaxSq = (this.lod2MaxR + 14) ** 2;
+    const nearPonds = getPondsNear(px, pz, this.lod2MaxR + 20);
+    for (let p = 0; p < nearPonds.length; p++) {
+      const pWils = getPondWillows(nearPonds[p]);
+      for (let i = 0; i < pWils.length; i++) {
+        const w = pWils[i];
+        const dSq = (w.x - px) ** 2 + (w.z - pz) ** 2;
+        if (dSq >= pondMinSq && dSq <= pondMaxSq) willows.push(w);
+      }
+    }
+
+    const fillTreeBillboards = (poolKey, items, baseW, baseH) => {
+      const pool = this._ensurePoolCapacity(poolKey, items.length);
+      const mesh = pool.mesh;
+      if (items.length === 0) {
+        mesh.count = 0;
+        mesh.visible = false;
+        return;
+      }
+      const mArr = mesh.instanceMatrix.array;
+      const cArr = mesh.instanceColor.array;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        writeBillboardMatrix4(mArr, i * 16, it.x, it.y, it.z, baseW * it.sx, baseH * it.sy);
+        cArr[i * 3] = it.r;
+        cArr[i * 3 + 1] = it.g;
+        cArr[i * 3 + 2] = it.b;
+      }
+      mesh.count = items.length;
+      mesh.visible = true;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor.needsUpdate = true;
+    };
+
+    fillTreeBillboards("lod2Oaks", oaks, 6.2, 6.4);
+    fillTreeBillboards("lod2Poplars", poplars, 3.5, 8.4);
+    fillTreeBillboards("lod2Willows", willows, 6.5, 6.3);
+
+    // Collect far structure billboards: haystacks, village cottages, churches, bridges
+    const structs = [];
+    for (let i = 0; i < haystacks.length; i++) {
+      const h = haystacks[i];
+      structs.push({ x: h.x, y: h.y, z: h.z, w: 3.6 * h.sx, h: 3.5 * h.sy, col: 0, row: 6 });
+    }
+
+    const structMinSq = (this.lod2MinR - 22) ** 2;
+    const structMaxSq = (this.lod2MaxR + 22) ** 2;
+
+    const farHubs = getVillageHubsNear(px, pz, this.lod2MaxR + 30);
+    for (let hIdx = 0; hIdx < farHubs.length; hIdx++) {
+      const hub = farHubs[hIdx];
+      for (let i = 0; i < hub.houses.length; i++) {
+        const house = hub.houses[i];
+        const dSq = (house.x - px) ** 2 + (house.z - pz) ** 2;
+        if (dSq < structMinSq || dSq > structMaxSq) continue;
+        const baseY = baseTerrainHeightAt(house.x, house.z);
+        const s = house.scale;
+        const w = 1.92 * s;
+        const d = 1.32 * s;
+        if (house.isChurch) {
+          const towerH = 2.55 * s;
+          const spireH = 1.95 * s;
+          structs.push({
+            x: house.x,
+            y: baseY - 0.15,
+            z: house.z,
+            w: w * 1.32,
+            h: (towerH + spireH + 0.6) * 1.08,
+            col: house.plasterIdx % 6,
+            row: 5,
+          });
+        } else {
+          const stories = house.stories ?? 2;
+          const wallH = (stories === 2 ? 1.42 : 1.04) * s;
+          const roofH = 0.78 * s;
+          structs.push({
+            x: house.x,
+            y: baseY - 0.15,
+            z: house.z,
+            w: Math.hypot(w, d) * 1.08,
+            h: (wallH + roofH + 1.1) * 1.14,
+            col: house.plasterIdx % 6,
+            row: house.roofIdx % 5,
+          });
+        }
+      }
+    }
+
+    const farBridges = getBridgesNear(px, pz, this.lod2MaxR + 20);
+    for (let i = 0; i < farBridges.length; i++) {
+      const spec = farBridges[i];
+      const dSq = (spec.x - px) ** 2 + (spec.z - pz) ** 2;
+      if (dSq < structMinSq || dSq > structMaxSq) continue;
+      const isJapanese = spec.style === "japanese" || spec.style === "giverny";
+      structs.push({
+        x: spec.x,
+        y: spec.baseDeckY - 0.65,
+        z: spec.z,
+        w: spec.halfSpan * 2.1,
+        h: (spec.archRise + 2.2) * 1.35,
+        col: isJapanese ? 1 : 2,
+        row: 6,
+      });
+    }
+
+    const sPool = this._ensurePoolCapacity("lod2Structures", structs.length);
+    const sMesh = sPool.mesh;
+    if (structs.length === 0) {
+      sMesh.count = 0;
+      sMesh.visible = false;
+    } else {
+      const mArr = sMesh.instanceMatrix.array;
+      const tileAttr = sMesh.geometry.attributes.aTileUv;
+      const tArr = tileAttr.array;
+      for (let i = 0; i < structs.length; i++) {
+        const st = structs[i];
+        writeBillboardMatrix4(mArr, i * 16, st.x, st.y, st.z, st.w, st.h);
+        writeStructureTileUv(tArr, i * 4, st.col, st.row);
+      }
+      sMesh.count = structs.length;
+      sMesh.visible = true;
+      sMesh.instanceMatrix.needsUpdate = true;
+      tileAttr.needsUpdate = true;
+    }
   }
 
   _buildChunk(cx, cz) {
@@ -2680,35 +4097,63 @@ export class ImpressionistWorldManager {
     const normals = geo.attributes.normal;
     const colors = new Float32Array(pos.count * 3);
 
-    const tmpCol = new THREE.Color();
-    const biome = {};
-    const riv = {};
-    const eps = 0.35;
+    const nearbyHubs = getVillageHubsNear(originX, originZ, CHUNK_SIZE * 0.85 + 36);
+    const tmpCol = this._chunkTmpCol || (this._chunkTmpCol = new THREE.Color());
+    const biome = this._chunkBiome || (this._chunkBiome = {});
+    const info = this._chunkInfo || (this._chunkInfo = { y: 0, riv: {}, pond: {} });
+    const pre = this._chunkPre || (this._chunkPre = { y: 0, riv: info.riv, pond: info.pond, hubs: nearbyHubs });
+    pre.hubs = nearbyHubs;
 
+    const step = CHUNK_SIZE / segs;
+    const gridW = segs + 3;
+    const hGridSize = gridW * gridW;
+    if (!this._chunkHGrid || this._chunkHGrid.length < hGridSize) {
+      this._chunkHGrid = new Float32Array(hGridSize);
+    }
+    const hGrid = this._chunkHGrid;
+    const startX = originX - CHUNK_SIZE * 0.5 - step;
+    const startZ = originZ - CHUNK_SIZE * 0.5 - step;
+
+    for (let gzIdx = 0; gzIdx < gridW; gzIdx++) {
+      const wz = startZ + gzIdx * step;
+      const rowOff = gzIdx * gridW;
+      const isBorderZ = gzIdx === 0 || gzIdx === segs + 2;
+      for (let gxIdx = 0; gxIdx < gridW; gxIdx++) {
+        const wx = startX + gxIdx * step;
+        if (isBorderZ || gxIdx === 0 || gxIdx === segs + 2) {
+          hGrid[rowOff + gxIdx] = baseTerrainHeightAt(wx, wz);
+        } else {
+          baseTerrainInfoAt(wx, wz, info);
+          hGrid[rowOff + gxIdx] = info.y;
+          const vIdx = (gzIdx - 1) * (segs + 1) + (gxIdx - 1);
+          pre.y = info.y;
+          this._sampleTerrainColor(wx, wz, info.y, biome, info.riv, tmpCol, pre);
+          colors[vIdx * 3] = tmpCol.r;
+          colors[vIdx * 3 + 1] = tmpCol.g;
+          colors[vIdx * 3 + 2] = tmpCol.b;
+        }
+      }
+    }
+
+    const twoStep = 2 * step;
     for (let i = 0; i < pos.count; i++) {
       const lx = pos.getX(i);
       const lz = pos.getZ(i);
       const wx = originX + lx;
       const wz = originZ + lz;
-      const y = baseTerrainHeightAt(wx, wz);
+      const gxIdx = Math.round((lx + CHUNK_SIZE * 0.5) / step) + 1;
+      const gzIdx = Math.round((lz + CHUNK_SIZE * 0.5) / step) + 1;
+      const gOff = gzIdx * gridW + gxIdx;
+      const y = hGrid[gOff];
       pos.setXYZ(i, wx, y, wz);
       // Matches original 144m / 16 tiles = 9m painterly brush repeat!
       uv.setXY(i, wx / 9, wz / 9);
 
-      const hL = baseTerrainHeightAt(wx - eps, wz);
-      const hR = baseTerrainHeightAt(wx + eps, wz);
-      const hD = baseTerrainHeightAt(wx, wz - eps);
-      const hU = baseTerrainHeightAt(wx, wz + eps);
-      const nx = hL - hR;
-      const ny = 2 * eps;
-      const nz = hD - hU;
+      const nx = hGrid[gOff - 1] - hGrid[gOff + 1];
+      const ny = twoStep;
+      const nz = hGrid[gOff - gridW] - hGrid[gOff + gridW];
       const nLen = Math.hypot(nx, ny, nz) || 1;
       normals.setXYZ(i, nx / nLen, ny / nLen, nz / nLen);
-
-      this._sampleTerrainColor(wx, wz, y, biome, riv, tmpCol);
-      colors[i * 3] = tmpCol.r;
-      colors[i * 3 + 1] = tmpCol.g;
-      colors[i * 3 + 2] = tmpCol.b;
     }
 
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
@@ -2718,10 +4163,9 @@ export class ImpressionistWorldManager {
     disposables.push(geo);
 
     const seed = Math.abs(Math.imul(cx + 97, 73856093) ^ Math.imul(cz + 131, 19349663)) + 1875;
-    const rand = seededRand(seed);
+    const rand = seededRand(seed + 9973);
     const dummy = new THREE.Object3D();
 
-    const nearbyHubs = getVillageHubsNear(originX, originZ, CHUNK_SIZE * 0.85);
     const nearAnyHouse = (wx, wz, pad = 2.6) => {
       for (const h of nearbyHubs) {
         for (const house of h.houses) {
@@ -2735,118 +4179,30 @@ export class ImpressionistWorldManager {
     // -----------------------------------------------------------------------
     // 2. Feathered Monet Brushstroke Forests, Poplar Rows, Weeping Willows & Haystacks
     // -----------------------------------------------------------------------
-    const oakTransforms = [];
-    const oakColors = [];
-    const popTransforms = [];
-    const popColors = [];
-    const wilTransforms = [];
-    const wilColors = [];
-    const rockTransforms = [];
-    const haystackTransforms = [];
-
-    const attempts = 36;
-    for (let i = 0; i < attempts; i++) {
-      const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
-      const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
-      const distOrigin = Math.hypot(wx, wz);
-
-      // Keep the iconic Argenteuil opening hilltop & sky horizon behind Camille 100% open & pure!
-      if (distOrigin < 22) continue;
-      if (wz < 6 && wz > -56 && Math.abs(wx) < 28) continue;
-
-      const y = baseTerrainHeightAt(wx, wz);
-      if (y < WATER_LEVEL + 0.14 && sampleWaterMask(wx, wz) > 0.04) continue;
-      if (nearAnyHouse(wx, wz, 2.8)) continue;
-
-      sampleBiome(wx, wz, biome);
-      sampleRiverInfo(wx, wz, riv);
-      // Curated garden willows & irises are placed directly around Giverny ponds
-      if (biome.pondBank > 0.22 || biome.pond > 0.05) continue;
-
-      const nearBridges = getBridgesNear(wx, wz, 10);
-      let blocksBridge = false;
-      for (const b of nearBridges) {
-        if (Math.hypot(wx - b.x, wz - b.z) < b.halfSpan + 2.8) {
-          blocksBridge = true;
-          break;
-        }
-      }
-      if (blocksBridge) continue;
-
-      // Rich natural Monet foliage tinting (deep viridian, sunlit olive-gold, subtle warm ochre oaks!)
-      const warmAccent = rand() < 0.22 ? 0.12 : 0.0;
-      const tint = new THREE.Color().setRGB(
-        0.78 + rand() * 0.26 + warmAccent,
-        0.84 + rand() * 0.20 + warmAccent * 0.35,
-        0.80 + rand() * 0.18 - warmAccent * 0.45
-      );
-
-      // Riverbank Weeping Willows (kept airy near opening horizon, lush along distant bends!)
-      const inOpeningRightEdge = wz < 4 && wz > -48 && wx > 18 && wx < 44;
-      if (riv.bank > 0.38 && y < WATER_LEVEL + 1.6 && rand() < (inOpeningRightEdge ? 0.12 : 0.26)) {
-        const sc = 0.78 + rand() * 0.36;
-        dummy.position.set(wx, y - 0.14, wz);
-        dummy.rotation.set(0, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
-        dummy.scale.set(sc, sc * (0.92 + rand() * 0.22), sc);
-        dummy.updateMatrix();
-        wilTransforms.push(dummy.matrix.clone());
-        wilColors.push(tint);
-        colliders.push({ type: "circle", x: wx, z: wz, r: 0.46 * sc });
-        continue;
-      }
-
-      // Forest Oaks & Iconic Monet Poplar Rows (high-detail 3D branching trunks + 3D leaf bouquets)
-      const spawnProb = biome.forest * 0.9 + biome.meadow * 0.12 + riv.bank * 0.24;
-      if (rand() < spawnProb) {
-        const isPoplar = riv.bank > 0.25 ? rand() < 0.62 : rand() < 0.42;
-        if (isPoplar) {
-          const sc = 0.82 + rand() * 0.56;
-          dummy.position.set(wx, y - 0.12, wz);
-          dummy.rotation.set(0, rand() * Math.PI * 2, (rand() - 0.5) * 0.06);
-          dummy.scale.set(sc, sc * (0.92 + rand() * 0.28), sc);
-          dummy.updateMatrix();
-          popTransforms.push(dummy.matrix.clone());
-          popColors.push(tint);
-          colliders.push({ type: "circle", x: wx, z: wz, r: 0.32 * sc });
-        } else {
-          const sc = 0.85 + rand() * 0.52;
-          dummy.position.set(wx, y - 0.12, wz);
-          dummy.rotation.set(0, rand() * Math.PI * 2, (rand() - 0.5) * 0.06);
-          dummy.scale.set(sc, sc * (0.9 + rand() * 0.24), sc);
-          dummy.updateMatrix();
-          oakTransforms.push(dummy.matrix.clone());
-          oakColors.push(tint);
-          colliders.push({ type: "circle", x: wx, z: wz, r: 0.45 * sc });
-        }
-      } else if (biome.meadow > 0.72 && biome.village < 0.2 && distOrigin > 32 && rand() < 0.035) {
-        const sc = 0.85 + rand() * 0.42;
-        dummy.position.set(wx, y - 0.1, wz);
-        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-        dummy.scale.set(sc, sc * (0.9 + rand() * 0.2), sc);
-        dummy.updateMatrix();
-        haystackTransforms.push(dummy.matrix.clone());
-        colliders.push({ type: "circle", x: wx, z: wz, r: 1.5 * sc });
-      }
+    const feat = this._getChunkFeatures(cx, cz);
+    for (let i = 0; i < feat.colliders.length; i++) {
+      colliders.push(feat.colliders[i]);
     }
 
-    // Mossy riverbank & woodland stones
-    for (let i = 0; i < 5; i++) {
-      const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
-      const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
-      if (Math.hypot(wx, wz) < 16) continue;
-      const y = baseTerrainHeightAt(wx, wz);
-      sampleRiverInfo(wx, wz, riv);
-      if (riv.bank > 0.38 || rand() < 0.18) {
-        if (y < WATER_LEVEL - 0.35 || nearAnyHouse(wx, wz, 2.2)) continue;
-        const sc = 0.32 + rand() * 0.62;
-        dummy.position.set(wx, y - 0.12 * sc, wz);
-        dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
-        dummy.scale.set(sc * 1.25, sc * 0.72, sc);
-        dummy.updateMatrix();
-        rockTransforms.push(dummy.matrix.clone());
-        if (sc > 0.55) colliders.push({ type: "circle", x: wx, z: wz, r: sc * 0.82 });
+    const addFeatureInstanced = (geoInst, matInst, items, withColors = false, castShadow = true) => {
+      if (items.length === 0) return;
+      const mesh = new THREE.InstancedMesh(geoInst, matInst, items.length);
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = true;
+      const arr = mesh.instanceMatrix.array;
+      for (let i = 0; i < items.length; i++) {
+        writeTreeMatrix4(arr, i * 16, items[i]);
+        if (withColors) {
+          tmpCol.setRGB(items[i].r, items[i].g, items[i].b);
+          mesh.setColorAt(i, tmpCol);
+        }
       }
-    }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      chunkGroup.add(mesh);
+      disposables.push(mesh);
+    };
 
     const addInstanced = (geoInst, matInst, matrices, colorsArr = null, castShadow = true) => {
       if (matrices.length === 0) return;
@@ -2864,13 +4220,23 @@ export class ImpressionistWorldManager {
       disposables.push(mesh);
     };
 
-    addInstanced(this.propGeos.oakTrunkGeo, this.materials.barkMat, oakTransforms, null, true);
-    addInstanced(this.propGeos.oakCrownGeo, this.materials.leafCrownMat, oakTransforms, oakColors, true);
-    addInstanced(this.propGeos.poplarTrunkGeo, this.materials.barkMat, popTransforms, null, true);
-    addInstanced(this.propGeos.poplarCrownGeo, this.materials.leafCrownMat, popTransforms, popColors, true);
-    addInstanced(this.propGeos.willowTrunkGeo, this.materials.barkMat, wilTransforms, null, true);
-    addInstanced(this.propGeos.willowCrownGeo, this.materials.willowFrondMat, wilTransforms, wilColors, true);
-    addInstanced(this.propGeos.haystackGeo, this.materials.haystackMat, haystackTransforms, null, true);
+    const rockTransforms = [];
+    for (let i = 0; i < feat.rocks.length; i++) {
+      const r = feat.rocks[i];
+      dummy.position.set(r.x, r.y, r.z);
+      dummy.rotation.set(r.rx, r.ry, r.rz);
+      dummy.scale.set(r.sx, r.sy, r.sz);
+      dummy.updateMatrix();
+      rockTransforms.push(dummy.matrix.clone());
+    }
+
+    addFeatureInstanced(this.propGeos.oakTrunkGeo, this.materials.barkMat, feat.oaks, false, true);
+    addFeatureInstanced(this.propGeos.oakCrownGeo, this.materials.leafCrownMat, feat.oaks, true, true);
+    addFeatureInstanced(this.propGeos.poplarTrunkGeo, this.materials.barkMat, feat.poplars, false, true);
+    addFeatureInstanced(this.propGeos.poplarCrownGeo, this.materials.leafCrownMat, feat.poplars, true, true);
+    addFeatureInstanced(this.propGeos.willowTrunkGeo, this.materials.barkMat, feat.willows, false, true);
+    addFeatureInstanced(this.propGeos.willowCrownGeo, this.materials.willowFrondMat, feat.willows, true, true);
+    addFeatureInstanced(this.propGeos.haystackGeo, this.materials.haystackMat, feat.haystacks, false, true);
     addInstanced(this.propGeos.rockGeo, this.materials.rockMat, rockTransforms, null, true);
 
     // -----------------------------------------------------------------------
@@ -2882,9 +4248,10 @@ export class ImpressionistWorldManager {
     for (let i = 0; i < maxReedAttempts; i++) {
       const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
       const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
-      const y = baseTerrainHeightAt(wx, wz);
+      baseTerrainInfoAt(wx, wz, info);
+      const y = info.y;
       if (y < WATER_LEVEL - 0.06 || y > WATER_LEVEL + 0.44) continue;
-      if (sampleWaterMask(wx, wz) < 0.02) continue;
+      if (Math.max(info.riv.channel, info.pond.basin) < 0.02) continue;
       if (sampleBridgeSurface(wx, wz) !== null) continue;
       if (nearAnyHouse(wx, wz, 1.0)) continue;
       const sc = 0.72 + rand() * 0.68;
@@ -2916,15 +4283,14 @@ export class ImpressionistWorldManager {
       new THREE.Color("#f08cb0"),
       new THREE.Color("#d974b0"),
     ];
-    const pondCheck = {};
 
     for (let c = 0; c < 4; c++) {
       const wx = originX + (rand() - 0.5) * CHUNK_SIZE;
       const wz = originZ + (rand() - 0.5) * CHUNK_SIZE;
-      samplePondInfo(wx, wz, pondCheck);
-      if (pondCheck.basin > 0.05) continue; // Pond lilies are richly managed by buildGivernyPondDetails
-      if (sampleWaterMask(wx, wz) < 0.15) continue;
-      const y = baseTerrainHeightAt(wx, wz);
+      baseTerrainInfoAt(wx, wz, info);
+      if (info.pond.basin > 0.05) continue; // Pond lilies are richly managed by buildGivernyPondDetails
+      if (Math.max(info.riv.channel, info.pond.basin) < 0.15) continue;
+      const y = info.y;
       const depth = WATER_LEVEL - y;
       if (depth > 0.22 && depth < 1.35) {
         const count = 4 + Math.floor(rand() * 6);
@@ -2957,10 +4323,10 @@ export class ImpressionistWorldManager {
       for (let t = 0; t < 8; t++) {
         const bx = originX + (rand() - 0.5) * CHUNK_SIZE * 0.8;
         const bz = originZ + (rand() - 0.5) * CHUNK_SIZE * 0.8;
-        samplePondInfo(bx, bz, pondCheck);
-        if (pondCheck.basin > 0.05) continue;
-        if (sampleWaterMask(bx, bz) < 0.35) continue;
-        const depth = WATER_LEVEL - baseTerrainHeightAt(bx, bz);
+        baseTerrainInfoAt(bx, bz, info);
+        if (info.pond.basin > 0.05) continue;
+        if (Math.max(info.riv.channel, info.pond.basin) < 0.35) continue;
+        const depth = WATER_LEVEL - info.y;
         if (depth > 0.45 && depth < 1.25) {
           const boat = buildRowboat(this.materials);
           boat.position.set(bx, WATER_LEVEL + 0.04, bz);
@@ -2993,17 +4359,33 @@ export class ImpressionistWorldManager {
     };
   }
 
-  _syncBridgesAndVillages(px, pz) {
+  _syncBridgesAndVillages(px, pz, immediate = false) {
     const activeDist = (this.chunkRadius + 1.5) * CHUNK_SIZE;
+    if (!immediate) {
+      this._bvBuildQueue.length = 0;
+      this._bvQueuedKeys.clear();
+    }
+
+    const enqueueBV = (kind, key, item, distSq) => {
+      const qk = `${kind}:${key}`;
+      if (!this._bvQueuedKeys.has(qk)) {
+        this._bvQueuedKeys.add(qk);
+        this._bvBuildQueue.push({ kind, key, item, distSq });
+      }
+    };
 
     const wantedBridges = new Set();
     const nearBridges = getBridgesNear(px, pz, activeDist);
     for (const spec of nearBridges) {
       wantedBridges.add(spec.key);
       if (!this.activeBridges.has(spec.key)) {
-        const mesh = batchStaticGroup(buildArchedBridge(spec, this.materials));
-        this.group.add(mesh);
-        this.activeBridges.set(spec.key, { spec, mesh });
+        if (immediate) {
+          const mesh = batchStaticGroup(buildArchedBridge(spec, this.materials));
+          this.group.add(mesh);
+          this.activeBridges.set(spec.key, { spec, mesh });
+        } else {
+          enqueueBV("bridge", spec.key, spec, (spec.x - px) ** 2 + (spec.z - pz) ** 2);
+        }
       }
     }
     for (const [key, entry] of this.activeBridges) {
@@ -3021,17 +4403,21 @@ export class ImpressionistWorldManager {
     for (const hub of nearHubs) {
       wantedVillages.add(hub.key);
       if (!this.activeVillages.has(hub.key)) {
-        const vGroup = new THREE.Group();
-        vGroup.name = `Village_${hub.key}`;
-        const colliders = [];
-        for (const house of hub.houses) {
-          const built = buildVillageCottage(house, this.materials);
-          vGroup.add(built.mesh);
-          colliders.push(built.collider);
+        if (immediate) {
+          const vGroup = new THREE.Group();
+          vGroup.name = `Village_${hub.key}`;
+          const colliders = [];
+          for (const house of hub.houses) {
+            const built = buildVillageCottage(house, this.materials);
+            vGroup.add(built.mesh);
+            colliders.push(built.collider);
+          }
+          batchStaticGroup(vGroup);
+          this.group.add(vGroup);
+          this.activeVillages.set(hub.key, { hub, group: vGroup, colliders });
+        } else {
+          enqueueBV("village", hub.key, hub, (hub.x - px) ** 2 + (hub.z - pz) ** 2);
         }
-        batchStaticGroup(vGroup);
-        this.group.add(vGroup);
-        this.activeVillages.set(hub.key, { hub, group: vGroup, colliders });
       }
     }
     for (const [key, entry] of this.activeVillages) {
@@ -3049,6 +4435,115 @@ export class ImpressionistWorldManager {
     for (const pond of nearPonds) {
       wantedPonds.add(pond.key);
       if (!this.activePonds.has(pond.key)) {
+        if (immediate) {
+          const built = buildGivernyPondDetails(
+            pond,
+            this.propGeos,
+            this.reedGeo,
+            this.irisGeo,
+            this.lilyGeos,
+            this.materials,
+            this.softwareGl
+          );
+          this.group.add(built.group);
+          this.activePonds.set(pond.key, { pond, ...built });
+        } else {
+          enqueueBV("pond", pond.key, pond, (pond.x - px) ** 2 + (pond.z - pz) ** 2);
+        }
+      }
+    }
+    for (const [key, entry] of this.activePonds) {
+      if (!wantedPonds.has(key)) {
+        this.group.remove(entry.group);
+        entry.dispose();
+        this.activePonds.delete(key);
+      }
+    }
+
+    // LOD1 Low-Poly Bridges & Villages (covering 90m..360m cleanly around player)
+    const lod1MinSq = (this.lod1MinR - 28) ** 2;
+    const lod1MaxSq = (this.lod1MaxR + 28) ** 2;
+    const wantedLod1Bridges = new Set();
+    const lod1BridgeList = getBridgesNear(px, pz, this.lod1MaxR + 24);
+    for (const spec of lod1BridgeList) {
+      const dSq = (spec.x - px) ** 2 + (spec.z - pz) ** 2;
+      if (dSq < lod1MinSq || dSq > lod1MaxSq) continue;
+      wantedLod1Bridges.add(spec.key);
+      if (!this.lod1Bridges.has(spec.key)) {
+        if (immediate) {
+          const mesh = buildArchedBridgeLod1Mesh(spec, this.materials);
+          this.group.add(mesh);
+          this.lod1Bridges.set(spec.key, { spec, mesh });
+        } else {
+          enqueueBV("lod1Bridge", spec.key, spec, dSq);
+        }
+      }
+    }
+    for (const [key, entry] of this.lod1Bridges) {
+      if (!wantedLod1Bridges.has(key)) {
+        this.group.remove(entry.mesh);
+        entry.mesh.geometry?.dispose();
+        this.lod1Bridges.delete(key);
+      }
+    }
+
+    const wantedLod1Villages = new Set();
+    const lod1Hubs = getVillageHubsNear(px, pz, this.lod1MaxR + 36);
+    for (const hub of lod1Hubs) {
+      const dSq = (hub.x - px) ** 2 + (hub.z - pz) ** 2;
+      if (dSq < (this.lod1MinR - 42) ** 2 || dSq > (this.lod1MaxR + 42) ** 2) continue;
+      wantedLod1Villages.add(hub.key);
+      if (!this.lod1Villages.has(hub.key)) {
+        if (immediate) {
+          const vGroup = buildVillageLod1Group(hub, this.materials);
+          this.group.add(vGroup);
+          this.lod1Villages.set(hub.key, { hub, group: vGroup });
+        } else {
+          enqueueBV("lod1Village", hub.key, hub, dSq);
+        }
+      }
+    }
+    for (const [key, entry] of this.lod1Villages) {
+      if (!wantedLod1Villages.has(key)) {
+        this.group.remove(entry.group);
+        entry.group.traverse((o) => {
+          if (o.isMesh && o.geometry) o.geometry.dispose();
+        });
+        this.lod1Villages.delete(key);
+      }
+    }
+
+    if (!immediate && this._bvBuildQueue.length > 1) {
+      this._bvBuildQueue.sort((a, b) => a.distSq - b.distSq);
+    }
+  }
+
+  _stepBVQueue(budget = 1) {
+    let done = 0;
+    while (this._bvBuildQueue.length > 0 && done < budget) {
+      const task = this._bvBuildQueue.shift();
+      this._bvQueuedKeys.delete(`${task.kind}:${task.key}`);
+      if (task.kind === "bridge" && !this.activeBridges.has(task.key)) {
+        const mesh = batchStaticGroup(buildArchedBridge(task.item, this.materials));
+        this.group.add(mesh);
+        this.activeBridges.set(task.key, { spec: task.item, mesh });
+        done++;
+      } else if (task.kind === "village" && !this.activeVillages.has(task.key)) {
+        const hub = task.item;
+        const vGroup = new THREE.Group();
+        vGroup.name = `Village_${hub.key}`;
+        const colliders = [];
+        for (const house of hub.houses) {
+          const built = buildVillageCottage(house, this.materials);
+          vGroup.add(built.mesh);
+          colliders.push(built.collider);
+        }
+        batchStaticGroup(vGroup);
+        this.group.add(vGroup);
+        this.activeVillages.set(task.key, { hub, group: vGroup, colliders });
+        done++;
+      } else if (task.kind === "pond" && !this.activePonds.has(task.key)) {
+        const pond = task.item;
         const built = buildGivernyPondDetails(
           pond,
           this.propGeos,
@@ -3060,15 +4555,20 @@ export class ImpressionistWorldManager {
         );
         this.group.add(built.group);
         this.activePonds.set(pond.key, { pond, ...built });
+        done++;
+      } else if (task.kind === "lod1Bridge" && !this.lod1Bridges.has(task.key)) {
+        const mesh = buildArchedBridgeLod1Mesh(task.item, this.materials);
+        this.group.add(mesh);
+        this.lod1Bridges.set(task.key, { spec: task.item, mesh });
+        done++;
+      } else if (task.kind === "lod1Village" && !this.lod1Villages.has(task.key)) {
+        const vGroup = buildVillageLod1Group(task.item, this.materials);
+        this.group.add(vGroup);
+        this.lod1Villages.set(task.item.key, { hub: task.item, group: vGroup });
+        done++;
       }
     }
-    for (const [key, entry] of this.activePonds) {
-      if (!wantedPonds.has(key)) {
-        this.group.remove(entry.group);
-        entry.dispose();
-        this.activePonds.delete(key);
-      }
-    }
+    return done > 0;
   }
 
   update(playerX, playerZ, elapsedTime, immediate = false) {
@@ -3078,7 +4578,18 @@ export class ImpressionistWorldManager {
     if (cx !== this.lastCenterCx || cz !== this.lastCenterCz) {
       this.lastCenterCx = cx;
       this.lastCenterCz = cz;
-      this._updateDistantTerrain(this.horizonRing, cx, cz);
+
+      if (
+        immediate ||
+        Number.isNaN(this.lastDistCx) ||
+        Math.abs(cx - this.lastDistCx) >= 2 ||
+        Math.abs(cz - this.lastDistCz) >= 2
+      ) {
+        this.lastDistCx = cx;
+        this.lastDistCz = cz;
+        const initDistRadius = immediate && this._startupStreamingActive ? 2 : this.chunkRadius;
+        this._updateDistantTerrain(this.horizonRing, cx, cz, immediate, initDistRadius);
+      }
 
       const wanted = new Set();
       const missing = [];
@@ -3090,7 +4601,7 @@ export class ImpressionistWorldManager {
           const key = `${ncx},${ncz}`;
           wanted.add(key);
           if (!this.chunks.has(key) && !this.queuedKeys.has(key)) {
-            missing.push({ cx: ncx, cz: ncz, key, distSq: dx * dx + dz * dz });
+            missing.push({ cx: ncx, cz: ncz, key, distSq: dx * dx + dz * dz, cheb: Math.max(Math.abs(dx), Math.abs(dz)) });
           }
         }
       }
@@ -3108,21 +4619,92 @@ export class ImpressionistWorldManager {
         this.queuedKeys.add(item.key);
       }
 
-      this._syncBridgesAndVillages(playerX, playerZ);
+      if (immediate) {
+        this._syncBridgesAndVillages(playerX, playerZ, true);
+        this._syncLod1Meshes(cx, cz, playerX, playerZ);
+        this.lastLod2Cx = cx;
+        this.lastLod2Cz = cz;
+        this._syncLod2Meshes(cx, cz, playerX, playerZ, false);
+        this._pruneFeatureCache(cx, cz);
+      } else {
+        this._syncBridgesAndVillages(playerX, playerZ, false);
+        this._pendingLod1Sync = true;
+        if (
+          Number.isNaN(this.lastLod2Cx) ||
+          Math.abs(cx - this.lastLod2Cx) >= 2 ||
+          Math.abs(cz - this.lastLod2Cz) >= 2
+        ) {
+          this.lastLod2Cx = cx;
+          this.lastLod2Cz = cz;
+          this._pendingLod2Sync = true;
+        }
+      }
     }
 
-    const budget = immediate ? (this.softwareGl ? 28 : 49) : 3;
-    let built = 0;
-    while (this.buildQueue.length > 0 && built < budget) {
-      const next = this.buildQueue.shift();
-      this.queuedKeys.delete(next.key);
-      if (Math.abs(next.cx - cx) > this.chunkRadius || Math.abs(next.cz - cz) > this.chunkRadius) {
-        continue;
+    if (immediate) {
+      // Build inner 5x5 (25 chunks) synchronously on startup; outer ring streams at 1/frame
+      const syncChebLimit = this._startupStreamingActive ? 2 : this.chunkRadius;
+      let i = 0;
+      while (i < this.buildQueue.length) {
+        const next = this.buildQueue[i];
+        if (next.cheb <= syncChebLimit) {
+          this.buildQueue.splice(i, 1);
+          this.queuedKeys.delete(next.key);
+          if (!this.chunks.has(next.key)) {
+            const chunk = this._buildChunk(next.cx, next.cz);
+            this.chunks.set(next.key, chunk);
+          }
+        } else {
+          i++;
+        }
       }
-      if (!this.chunks.has(next.key)) {
-        const chunk = this._buildChunk(next.cx, next.cz);
-        this.chunks.set(next.key, chunk);
-        built++;
+    } else {
+      // Strictly amortize background streaming: at most ~1 heavy unit of work per frame!
+      let didHeavy = false;
+      if (this.horizonRing.userData.stage.active) {
+        didHeavy = this._stepDistantTerrain(this.horizonRing, 220);
+      }
+
+      if (!didHeavy && this._bvBuildQueue.length > 0) {
+        didHeavy = this._stepBVQueue(1);
+      }
+
+      if (!didHeavy && this.buildQueue.length > 0) {
+        while (this.buildQueue.length > 0) {
+          const next = this.buildQueue.shift();
+          this.queuedKeys.delete(next.key);
+          if (Math.abs(next.cx - cx) > this.chunkRadius || Math.abs(next.cz - cz) > this.chunkRadius) {
+            continue;
+          }
+          if (!this.chunks.has(next.key)) {
+            const chunk = this._buildChunk(next.cx, next.cz);
+            this.chunks.set(next.key, chunk);
+            didHeavy = true;
+            break;
+          }
+        }
+      }
+
+      if (!didHeavy && this._startupStreamingActive && this.buildQueue.length === 0) {
+        this._startupStreamingActive = false;
+        this._updateDistantTerrain(this.horizonRing, cx, cz, false, this.chunkRadius);
+      }
+
+      if (!didHeavy && this._pendingLod1Sync) {
+        this._pendingLod1Sync = false;
+        this._syncLod1Meshes(cx, cz, playerX, playerZ);
+        didHeavy = true;
+      }
+
+      if (!didHeavy && this._pendingLod2Sync) {
+        this._pendingLod2Sync = false;
+        this._syncLod2Meshes(cx, cz, playerX, playerZ, false);
+        this._pruneFeatureCache(cx, cz);
+        didHeavy = true;
+      }
+
+      if (!didHeavy && this._lod2PendingParams) {
+        this._stepLod2Warm(32);
       }
     }
 
@@ -3254,6 +4836,8 @@ export class ImpressionistWorldManager {
     // Warm flickering village cottage candlelight at twilight & moonlit night
     const glow = Math.max(nightFactor * 1.45, goldenFactor * 0.48);
     this.materials.windowMat.emissiveIntensity = glow;
+    this.materials.windowMatLod1.emissiveIntensity = glow;
+    this.materials.lod2StructureMat.emissiveIntensity = glow;
   }
 
   dispose() {
@@ -3261,6 +4845,7 @@ export class ImpressionistWorldManager {
       chunk.dispose();
     }
     this.chunks.clear();
+    this.featureCache.clear();
     for (const entry of this.activeBridges.values()) {
       this.group.remove(entry.mesh);
       entry.mesh.traverse((o) => {
@@ -3280,6 +4865,24 @@ export class ImpressionistWorldManager {
       entry.dispose();
     }
     this.activePonds.clear();
+    for (const entry of this.lod1Bridges.values()) {
+      this.group.remove(entry.mesh);
+      entry.mesh.geometry?.dispose();
+    }
+    this.lod1Bridges.clear();
+    for (const entry of this.lod1Villages.values()) {
+      this.group.remove(entry.group);
+      entry.group.traverse((o) => {
+        if (o.isMesh && o.geometry) o.geometry.dispose();
+      });
+    }
+    this.lod1Villages.clear();
+    for (const pool of Object.values(this.lodPools)) {
+      this.group.remove(pool.mesh);
+      if (pool.withAtlasUv) pool.geo.dispose();
+      pool.mesh.dispose();
+    }
+    this.billboardGeo.dispose();
     this.propGeos.dispose();
     this.reedGeo.dispose();
     this.irisGeo.dispose();

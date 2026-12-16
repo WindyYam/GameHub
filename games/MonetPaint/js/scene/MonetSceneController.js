@@ -142,6 +142,8 @@ class MonetSceneController {
     this._riverScratch = {};
     this._desiredCamPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
+    this._bounceGoldCol = new THREE.Color("#ffae70");
+    this._bounceNightCol = new THREE.Color("#5c84bd");
 
     // Spring-damped cloth dynamics & wading ripple trail state
     this._clothLagVel = new THREE.Vector3();
@@ -163,7 +165,7 @@ class MonetSceneController {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.25));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFShadowMap;
@@ -182,9 +184,9 @@ class MonetSceneController {
     this.scene.environmentIntensity = 0.3;
     pmrem.dispose();
 
-    // Camera (far plane extended so distant Normandy mountains remain solid & continuous to 540m+)
+    // Camera (far plane extended so vast rolling hills & LODs remain solid & continuous to 1400m+)
     const initPreset = CAMERA_PRESETS.monet;
-    this.camera = new THREE.PerspectiveCamera(initPreset.fov, width / height, 0.12, 920);
+    this.camera = new THREE.PerspectiveCamera(initPreset.fov, width / height, 0.12, 2400);
     this.fitPortraitFrame();
     this.camera.position.copy(initPreset.position);
 
@@ -207,7 +209,7 @@ class MonetSceneController {
     this.sunLight = new THREE.DirectionalLight(0xfff4d6, 2.85);
     this.sunLight.position.copy(this.sharedUniforms.uSunDirection.value).multiplyScalar(32);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.setScalar(this.isSoftwareGl ? 512 : 2048);
+    this.sunLight.shadow.mapSize.setScalar(this.isSoftwareGl ? 512 : 1536);
     this.sunLight.shadow.radius = 2.5;
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 96;
@@ -238,8 +240,8 @@ class MonetSceneController {
     this.audio = new ProceduralAudioEngine();
     this.textures = createPainterlyTextures(this.renderer.capabilities.getMaxAnisotropy());
 
-    // Sky dome (follows camera so horizon is infinite beyond 540m distant mountains)
-    const skyGeo = new THREE.SphereGeometry(760, 64, 32);
+    // Sky dome (follows camera so horizon is infinite beyond 1400m distant rolling hills)
+    const skyGeo = new THREE.SphereGeometry(1950, 64, 32);
     this.skyMaterial = createImpressionistSkyMaterial(
       this.sharedUniforms,
       this.textures.skyOilPainting,
@@ -515,6 +517,7 @@ class MonetSceneController {
     this.camille.root.rotation.y = this.character.facingYaw;
     this.jean.resetToPaintingPose();
     this.foliageCarpet.update(this.character.position.x, this.character.position.z, true);
+    this.water.updateGridAround(this.character.position.x, this.character.position.z, true);
     this.hasStartedExploring = false;
     this.setCameraPreset("monet");
     this.emitTelemetry();
@@ -582,8 +585,8 @@ class MonetSceneController {
     );
     this.meadowBounce.color
       .setHex(0xfff1dd)
-      .lerp(new THREE.Color("#ffae70"), this.weather.goldenFactor * 0.72)
-      .lerp(new THREE.Color("#5c84bd"), this.weather.nightFactor);
+      .lerp(this._bounceGoldCol, this.weather.goldenFactor * 0.72)
+      .lerp(this._bounceNightCol, this.weather.nightFactor);
     this.scene.environmentIntensity = THREE.MathUtils.lerp(
       0.32,
       0.10 + this.weather.moonIntensity * 0.12,

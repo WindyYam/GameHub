@@ -37,18 +37,22 @@ float evalGroundMistFactor(vec3 worldPos, float fogDist, float fogDens, vec2 win
   float wispB = monetMistFbm(worldPos.xz * 0.088 - flowB + vec2(bankA * 1.4, -bankA * 1.1));
   float mistField = bankA * 0.60 + wispB * 0.40;
   float uneven = mix(0.05, 1.0, smoothstep(0.26, 0.78, mistField));
-  uneven = mix(uneven, 0.82, smoothstep(220.0, 440.0, fogDist));
+  uneven = mix(uneven, 0.82, smoothstep(380.0, 980.0, fogDist));
 
-  float mistIntensity = clamp((fogDens - 0.012) / 0.019, 0.0, 1.0);
-  float baseHeight = -2.35 + mistIntensity * 0.85 + (mistField - 0.5) * 1.35;
+  float mistIntensity = clamp((fogDens - 0.014) / 0.022, 0.0, 1.0);
+  float baseHeight = -0.6 + mistIntensity * 3.8 + (mistField - 0.5) * 2.8;
   float hAbove = max(0.0, worldPos.y - baseHeight);
-  float falloffRate = mix(1.05, 0.72, mistIntensity);
-  float heightMask = exp(-hAbove * falloffRate) * (1.0 - smoothstep(0.35, 1.85, worldPos.y));
+  float falloffRate = mix(0.32, 0.14, mistIntensity);
+  float topEdge = 6.5 + mistIntensity * 8.0;
+  float topFade = 24.0 + mistIntensity * 16.0;
+  float heightMask = exp(-hAbove * falloffRate) * (1.0 - smoothstep(topEdge, topFade, worldPos.y));
 
-  float distRate = fogDens * (1.25 + mistIntensity * 1.35);
-  float distFactor = 1.0 - exp(-distRate * distRate * fogDist * fogDist * 2.2);
-  float nearWisps = smoothstep(5.0, 24.0, fogDist) * mistIntensity * 0.42;
-  return clamp((distFactor + nearWisps) * heightMask * uneven, 0.0, 0.94);
+  float distRate = fogDens * (1.35 + mistIntensity * 1.45);
+  float distFactor = 1.0 - exp(-distRate * distRate * fogDist * fogDist * 2.4);
+  float nearWisps = smoothstep(5.0, 26.0, fogDist) * mistIntensity * 0.45;
+  float valleyMist = (distFactor + nearWisps) * heightMask * uneven;
+  float distHaze = (1.0 - exp(-fogDens * 0.095 * max(0.0, fogDist - 40.0))) * smoothstep(45.0, 320.0, fogDist) * (0.38 + 0.48 * mistIntensity);
+  return clamp(max(valleyMist, distHaze), 0.0, 0.94);
 }
 `;
 
@@ -68,10 +72,10 @@ function replaceFogChunk(fragmentShader, worldPosExpr) {
         float mistMu = dot(mistView, normalize(uSunDirection));
         float hgG = 0.72;
         float hgPhase = (1.0 - hgG * hgG) / pow(max(1.0 + hgG * hgG - 2.0 * hgG * mistMu, 1e-3), 1.5);
-        float mistSun = uDaylight * (1.0 - uCloudCover * 0.6) * clamp(normalize(uSunDirection).y * 4.0 + 0.6, 0.0, 1.0);
-        vec3 mistGlowCol = mix(vec3(1.0, 0.93, 0.74), vec3(1.0, 0.62, 0.34), uGoldenFactor);
-        vec3 litFog = fogColor * (1.0 + 0.10 * mistSun)
-          + mistGlowCol * mistSun * (hgPhase * 0.055 + 0.05 * max(mistMu, 0.0));
+        float mistSun = max(uDaylight, uGoldenFactor * 0.85) * (1.0 - uCloudCover * 0.6) * clamp(normalize(uSunDirection).y * 4.0 + 0.68, 0.0, 1.0);
+        vec3 mistGlowCol = mix(vec3(1.0, 0.93, 0.74), vec3(1.0, 0.62, 0.30), uGoldenFactor);
+        vec3 litFog = fogColor * (1.0 + (0.10 + uGoldenFactor * 0.18) * mistSun)
+          + mistGlowCol * mistSun * (hgPhase * (0.055 + uGoldenFactor * 0.065) + (0.05 + uGoldenFactor * 0.06) * max(mistMu, 0.0));
         // Thicker mist scatters more light before it reaches the eye.
         float mistDepth = smoothstep(0.15, 0.9, fogFactor);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(fogColor, litFog, 0.45 + 0.55 * mistDepth), fogFactor);
@@ -200,6 +204,71 @@ function createImpressionistSkyMaterial(shared, skyOilTexture, cloudBrushTexture
           a *= 0.48;
         }
         return v;
+      }
+
+      // Great-circle shooting star across the celestial sphere with blazing coma,
+      // diamond star flare, chromatic ionized tail, and drifting impasto ember wake.
+      vec3 evalShootingStar(vec3 d, float t, float period, float duty, float seed, float speedScale, float minElev, float maxElev) {
+        float idx = floor(t / period);
+        float phase = fract(t / period);
+        if (phase >= duty) return vec3(0.0);
+
+        float sT = phase / duty;
+        float env = smoothstep(0.0, 0.14, sT) * (1.0 - smoothstep(0.62, 1.0, sT));
+        float az0 = hash(vec2(idx, seed + 1.3)) * 6.2831853;
+        float elev0 = mix(minElev, maxElev, hash(vec2(idx, seed + 7.1)));
+        float ce = cos(elev0);
+        vec3 p0 = normalize(vec3(cos(az0) * ce, sin(elev0), sin(az0) * ce));
+
+        // Orthonormal sky tangent basis around p0, sweeping gracefully diagonally across the vault
+        vec3 upRef = vec3(0.0, 1.0, 0.0);
+        vec3 east = normalize(cross(upRef, p0));
+        vec3 north = normalize(cross(p0, east));
+        float sideSign = hash(vec2(idx, seed + 5.7)) < 0.5 ? -1.0 : 1.0;
+        float diagAng = mix(0.62, 1.28, hash(vec2(idx, seed + 3.9))) * sideSign; // graceful 35deg..73deg diagonal glide
+        vec3 sweepDir = normalize(-north * cos(diagAng) + east * sin(diagAng));
+
+        float arcSpan = (0.48 + hash(vec2(idx, seed + 11.7)) * 0.36) * speedScale;
+        float travel = arcSpan * (sT * (1.18 - 0.18 * sT));
+        float ct = cos(travel);
+        float st = sin(travel);
+        vec3 headDir = normalize(p0 * ct + sweepDir * st);
+        vec3 tailFwd = normalize(-p0 * st + sweepDir * ct);
+        vec3 sideVec = normalize(cross(headDir, tailFwd));
+
+        float fwd = dot(d, headDir);
+        if (fwd < 0.68) return vec3(0.0);
+
+        float alongTail = -dot(d, tailFwd);
+        float perp = abs(dot(d, sideVec));
+        float headDist = length(d - headDir);
+
+        float tailLen = mix(0.24, 0.42, hash(vec2(idx, seed + 17.5))) * (0.45 + 0.55 * sin(sT * 3.14159));
+        float tailMask = smoothstep(0.0, 0.012, alongTail) * (1.0 - smoothstep(0.012, tailLen, alongTail));
+        float u = clamp(alongTail / max(tailLen, 0.001), 0.0, 1.0);
+
+        // Sharp core streak + luminous wide atmospheric wake bloom + ember speckles
+        float coreStreak = exp(-perp * mix(330.0, 90.0, u)) * tailMask;
+        float auraWake = exp(-perp * mix(72.0, 26.0, u)) * tailMask * (1.0 - u) * 0.48;
+        float flicker = 0.86 + 0.14 * sin(sT * 42.0 + hash(vec2(idx, seed + 23.1)) * 25.0);
+        float emberNoise = vnoise(vec2(alongTail * 115.0 - t * 2.5, seed * 19.0 + perp * 260.0));
+        float embers = smoothstep(0.62, 0.94, emberNoise) * exp(-perp * 120.0) * smoothstep(0.04, 0.25, u) * (1.0 - u);
+
+        // Blazing coma + four-point diffraction glint
+        float headCore = exp(-headDist * 170.0) * 3.8 + exp(-headDist * 40.0) * 1.25;
+        float glint = (exp(-perp * 410.0) * exp(-abs(alongTail) * 90.0) + exp(-abs(alongTail) * 410.0) * exp(-perp * 90.0)) * 0.92;
+
+        // Chromatic meteor spectrum: white-gold/cyan coma -> chartreuse/turquoise wake -> rose-violet tail
+        float tintPick = hash(vec2(idx, seed + 31.4));
+        vec3 comaCol = mix(vec3(1.0, 0.96, 0.82), vec3(0.84, 0.98, 1.0), tintPick);
+        vec3 midTailCol = mix(vec3(0.45, 0.96, 0.88), vec3(1.0, 0.78, 0.42), tintPick);
+        vec3 endTailCol = mix(vec3(0.78, 0.44, 0.98), vec3(0.38, 0.66, 1.0), tintPick);
+        vec3 trailCol = mix(comaCol, midTailCol, smoothstep(0.0, 0.34, u));
+        trailCol = mix(trailCol, endTailCol, smoothstep(0.30, 0.92, u));
+
+        vec3 rad = comaCol * (headCore + glint) * flicker
+                 + trailCol * (coreStreak * 2.65 + auraWake * 1.15 + embers * 1.85) * flicker;
+        return rad * env * smoothstep(0.04, 0.20, d.y);
       }
 
       void main() {
@@ -350,24 +419,16 @@ function createImpressionistSkyMaterial(shared, skyOilTexture, cloudBrushTexture
               nightSky += fCol * fPt * fTwk * (0.65 + mwBand * 1.15) * starClear * notNearMoon;
             }
 
-            // Gentle Painted Shooting Star gliding across the upper starry vault every ~8s
-            float shootPeriod = 8.0;
-            float shootIdx = floor(uTime / shootPeriod);
-            float shootPhase = fract(uTime / shootPeriod);
-            if (shootPhase < 0.18) {
-              float sT = shootPhase / 0.18;
-              vec2 sStart = vec2(hash(vec2(shootIdx, 1.3)) - 0.5, hash(vec2(shootIdx, 7.1)) - 0.5) * 1.1;
-              float sAng = hash(vec2(shootIdx, 3.9)) * 6.283;
-              vec2 sDir = vec2(cos(sAng), sin(sAng));
-              vec2 sHead = sStart + sDir * (sT * 0.54);
-              vec2 toPx = domeIso - sHead;
-              float alongTail = dot(toPx, -sDir);
-              float perpTail = abs(dot(toPx, vec2(-sDir.y, sDir.x)));
-              float tailMask = smoothstep(0.0, 0.015, alongTail) * (1.0 - smoothstep(0.015, 0.20, alongTail));
-              float trail = exp(-perpTail * 240.0) * tailMask * sin(sT * 3.14159);
-              float headGlow = exp(-length(toPx) * 100.0) * sin(sT * 3.14159);
-              nightSky += vec3(1.0, 0.92, 0.68) * (trail * 1.65 + headGlow * 2.5) * starClear * smoothstep(0.14, 0.36, d.y);
-            }
+            // Astonishing Concurrent Shooting Stars & Periodic Bolide Shower Across the Celestial Vault
+            vec3 meteorGlow = vec3(0.0);
+            meteorGlow += evalShootingStar(d, uTime + 1.2, 4.4, 0.32, 1.0, 1.0, 0.18, 0.58);
+            meteorGlow += evalShootingStar(d, uTime + 3.5, 6.3, 0.24, 17.0, 1.12, 0.22, 0.68);
+            meteorGlow += evalShootingStar(d, uTime + 6.8, 8.7, 0.20, 43.0, 1.20, 0.40, 0.86);
+            // Periodic grand bolide + paired sister meteor shower every 13s across the mid-sky
+            meteorGlow += evalShootingStar(d, uTime + 2.4, 13.0, 0.16, 79.0, 1.34, 0.20, 0.54) * 1.48;
+            meteorGlow += evalShootingStar(d, uTime + 2.02, 13.0, 0.15, 113.0, 1.26, 0.24, 0.62) * 1.20;
+            float meteorVis = uNightFactor * (1.0 - smoothstep(0.35, 0.94, uCloudCover));
+            nightSky += meteorGlow * meteorVis;
           }
 
           // Tight luminous lunar corona + subtle silver-rimmed nocturnal clouds
@@ -394,24 +455,26 @@ function createImpressionistSkyMaterial(shared, skyOilTexture, cloudBrushTexture
         col += (bristle - 0.5) * 0.055 * uBrushIntensity * (0.35 + 0.65 * uDaylight);
 
         // 3. Sun Disc & Radiant Impressionist Aureole
-        float sunVisElev = smoothstep(-0.06, 0.06, sunDir.y);
+        float sunVisElev = smoothstep(-0.095, 0.045, sunDir.y);
+        float sunHorizonPunch = 0.0;
         if (sunVisElev > 0.01) {
           vec3 delta = d - sunDir;
           float radius = length(delta);
           float theta = atan(delta.y, delta.x);
           float ray = 0.5 + 0.3 * cos(theta * 14.0) + 0.2 * cos(theta * 29.0);
-          float haze = exp(-radius * (5.8 - uGoldenFactor * 3.0));
-          float aureole = exp(-radius * (22.0 - uGoldenFactor * 7.0)) * (1.1 + ray * 0.55);
-          float discR = mix(0.017, 0.029, uGoldenFactor);
+          float haze = exp(-radius * (5.8 - uGoldenFactor * 3.4));
+          float aureole = exp(-radius * (22.0 - uGoldenFactor * 8.5)) * (1.1 + ray * (0.55 + uGoldenFactor * 0.25));
+          float discR = mix(0.017, 0.036, uGoldenFactor);
           float disc = 1.0 - smoothstep(discR * 0.78, discR * 1.15, radius + (bristle - 0.5) * 0.003);
-          float sunClear = clamp(1.0 - uCloudCover * 0.92, 0.05, 1.0) * sunVisElev;
+          float sunClear = clamp(1.0 - uCloudCover * 0.88, 0.08, 1.0) * sunVisElev;
           vec3 goldGlow = mix(
             mix(vec3(1.0, 0.79, 0.46), vec3(1.0, 0.50, 0.14), uSunWarmth),
-            vec3(1.0, 0.44, 0.12),
+            vec3(1.0, 0.52, 0.16),
             uGoldenFactor
           );
-          col += goldGlow * ((0.44 + uGoldenFactor * 0.68) * haze + aureole * (1.0 + uGoldenFactor * 0.55)) * sunClear;
-          col += (uSunColor * (4.9 + uGoldenFactor * 1.8)) * disc * sunClear;
+          col += goldGlow * ((0.44 + uGoldenFactor * 1.38) * haze + aureole * (1.0 + uGoldenFactor * 1.25)) * sunClear;
+          col += (uSunColor * (4.9 + uGoldenFactor * 4.5)) * disc * sunClear;
+          sunHorizonPunch = clamp((disc * 0.96 + exp(-radius * 9.5) * 0.58) * sunClear * (0.45 + 0.55 * uGoldenFactor), 0.0, 0.95);
         }
 
         // 4. ASTONISHING FULL MOON DISC & PEARLESCENT LUNAR HALO!
@@ -435,7 +498,9 @@ function createImpressionistSkyMaterial(shared, skyOilTexture, cloudBrushTexture
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #ifdef USE_FOG
-          gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, smoothstep(-0.015, 0.065 + uCloudCover * 0.04, elev));
+          float horizVis = smoothstep(-0.01, 0.095 + uCloudCover * 0.05, elev);
+          vec3 horizonFog = mix(fogColor, fogColor + vec3(0.45, 0.22, 0.04), pow(sunAlign, 4.0) * uGoldenFactor * (1.0 - uCloudCover * 0.7));
+          gl_FragColor.rgb = mix(horizonFog, gl_FragColor.rgb, mix(horizVis, 1.0, sunHorizonPunch));
         #endif
       }
     `,
@@ -460,8 +525,23 @@ function applyImpressionistShading(material, shared, options = {}) {
   const rimLight = options.rimLight ?? 0.22;
   const cloudDapple = options.cloudDapple ?? 1.0;
   const meadowTerrain = options.meadowTerrain ?? false;
+  const lodFade = options.lodFade ?? null;
+  const billboard = options.billboard ?? false;
+  const billboardAtlas = options.billboardAtlas ?? false;
+  const aerialPerspective = options.aerialPerspective ?? true;
 
-  material.customProgramCacheKey = () => `impressionist_v5_${options.cacheKey}`;
+  // Only encode structural GLSL code variants in the program cache key so materials that
+  // differ only in uniform parameters share compiled WebGL shaders.
+  const animKind = billboard
+    ? `bb${billboardAtlas ? "a" : ""}`
+    : windCloth
+      ? "wc"
+      : treeSway
+        ? "ts"
+        : wingFlap
+          ? "wf"
+          : "st";
+  material.customProgramCacheKey = () => `impressionist_v6_${animKind}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.uTime;
     shader.uniforms.uWindPhase = shared.uWindPhase;
@@ -479,6 +559,7 @@ function applyImpressionistShading(material, shared, options = {}) {
     shader.uniforms.uNightFactor = shared.uNightFactor;
     shader.uniforms.uCloudCover = shared.uCloudCover;
     shader.uniforms.uWetness = shared.uWetness;
+    shader.uniforms.uPlayerPos = shared.uPlayerPos;
     shader.uniforms.uPlayerVel = shared.uPlayerVel;
     shader.uniforms.uStridePhase = shared.uStridePhase;
     shader.uniforms.uStrideAmp = shared.uStrideAmp;
@@ -488,6 +569,10 @@ function applyImpressionistShading(material, shared, options = {}) {
     shader.uniforms.uLandingBloom = shared.uLandingBloom;
     shader.uniforms.uWalkBlend = shared.uWalkBlend;
     shader.uniforms.uClothWavePhase = shared.uClothWavePhase;
+    shader.uniforms.uLodFade =
+      lodFade && lodFade.isVector4
+        ? { value: lodFade }
+        : { value: lodFade ? new THREE.Vector4(...lodFade) : new THREE.Vector4(0, 0, 0, 0) };
 
     shader.uniforms.uClothPinY = { value: clothPinY };
     shader.uniforms.uClothAmp = { value: clothAmplitude };
@@ -503,6 +588,7 @@ function applyImpressionistShading(material, shared, options = {}) {
     shader.uniforms.uRimLight = { value: rimLight };
     shader.uniforms.uCloudDapple = { value: cloudDapple };
     shader.uniforms.uMeadowTerrain = { value: meadowTerrain ? 1.0 : 0.0 };
+    shader.uniforms.uAerialPerspective = { value: aerialPerspective ? 1.0 : 0.0 };
 
     shader.vertexShader =
       /* glsl */ `
@@ -530,10 +616,69 @@ function applyImpressionistShading(material, shared, options = {}) {
       uniform float uClothWavePhase;
       varying vec3 vImpWorldPos;
       varying vec3 vImpWorldNormal;
-    ` + (wingFlap ? `attribute float aFlapPhase;\n` : ``) + shader.vertexShader;
+    ` +
+      (wingFlap ? `attribute float aFlapPhase;\n` : ``) +
+      (billboardAtlas ? `attribute vec4 aTileUv;\n` : ``) +
+      shader.vertexShader;
+
+    if (billboardAtlas) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <uv_vertex>",
+        /* glsl */ `
+          #include <uv_vertex>
+          #ifdef USE_MAP
+            vMapUv = aTileUv.xy + vMapUv * aTileUv.zw;
+          #endif
+          #ifdef USE_EMISSIVEMAP
+            vEmissiveMapUv = aTileUv.xy + vEmissiveMapUv * aTileUv.zw;
+          #endif
+        `
+      );
+    }
+
+    if (billboard) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <beginnormal_vertex>",
+        /* glsl */ `
+          #include <beginnormal_vertex>
+          #ifdef USE_INSTANCING
+            vec3 bbOrigin = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+            float bbScaleX = max(length(instanceMatrix[0].xyz), 0.001);
+            float bbScaleY = max(length(instanceMatrix[1].xyz), 0.001);
+          #else
+            vec3 bbOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+            float bbScaleX = 1.0;
+            float bbScaleY = 1.0;
+          #endif
+          vec2 bbToCam = cameraPosition.xz - bbOrigin.xz;
+          float bbLen = length(bbToCam);
+          vec2 bbFwd = bbLen > 0.001 ? bbToCam / bbLen : vec2(0.0, 1.0);
+          vec2 bbRight = vec2(bbFwd.y, -bbFwd.x);
+          objectNormal = normalize(vec3(bbFwd.x / bbScaleX, 0.45 / bbScaleY, bbFwd.y / bbScaleX));
+        `
+      );
+    }
 
     let vertexBegin = `#include <begin_vertex>`;
-    if (windCloth) {
+    if (billboard) {
+      vertexBegin = /* glsl */ `
+        #include <begin_vertex>
+        {
+          vec2 bbSw = vec2(0.0);
+          if (uSwayAmp > 0.001) {
+            float hNorm = clamp(position.y, 0.0, 1.0);
+            float flex = hNorm * hNorm;
+            float along = dot(bbOrigin.xz, uWindDir);
+            float speedNorm = clamp(uWindSpeed / 10.0, 0.08, 2.0);
+            float swayWave = sin(along * 0.28 - uTime * 1.35 - uWindPhase * 0.14) * 0.65
+                           + sin(along * 0.68 - uTime * 2.6 + bbOrigin.x * 0.4) * 0.35;
+            float bend = (0.26 + swayWave * 0.44 + uGustIntensity * 0.54) * speedNorm * uSwayAmp * flex;
+            bbSw = uWindDir * (bend / bbScaleX);
+          }
+          transformed = vec3(bbRight.x * position.x + bbSw.x, position.y, bbRight.y * position.x + bbSw.y);
+        }
+      `;
+    } else if (windCloth) {
       vertexBegin = /* glsl */ `
         #include <begin_vertex>
         {
@@ -608,9 +753,12 @@ function applyImpressionistShading(material, shared, options = {}) {
             disp.xz += radialDir * (kneePush * 0.065 * flex);
             disp.y += kneePush * 0.042 * hemFlex;
 
-            // Gentle hip-to-hem pendulum sway & trailing hem sweep
-            float hipPendulum = sin(uStridePhase - distFromPin * 2.1) * strideAmp;
-            disp.x += hipPendulum * 0.048 * flex;
+            // Graceful contrapposto hip-to-hem pendulum sway, hip twist & trailing hem sweep
+            float hipScale = clamp(strideAmp / 0.55, 0.0, 1.35);
+            float hipPendulum = cos(uStridePhase - distFromPin * 2.0) * hipScale;
+            float hipTwist = sin(uStridePhase - distFromPin * 1.7) * hipScale;
+            disp.x += hipPendulum * 0.072 * flex;
+            disp.xz += tangDir * (hipTwist * 0.038 * flex);
             float trailRipple = sin(uStridePhase * 2.0 - distFromPin * 3.6) * strideAmp;
             disp.z -= backMask * (0.062 * strideAmp + 0.020 * trailRipple) * flex;
             disp.y += backMask * max(0.0, trailRipple) * 0.018 * hemFlex;
@@ -746,6 +894,9 @@ function applyImpressionistShading(material, shared, options = {}) {
       uniform float uRimLight;
       uniform float uCloudDapple;
       uniform float uMeadowTerrain;
+      uniform float uAerialPerspective;
+      uniform vec3 uPlayerPos;
+      uniform vec4 uLodFade;
       uniform vec2 uWindDir;
       uniform float uWindPhase;
       varying vec3 vImpWorldPos;
@@ -766,6 +917,29 @@ function applyImpressionistShading(material, shared, options = {}) {
         );
       }
     ` + GROUND_MIST_GLSL + shader.fragmentShader;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <clipping_planes_fragment>",
+      /* glsl */ `
+        #include <clipping_planes_fragment>
+        if (uLodFade.y > 0.0 || uLodFade.w > 0.0) {
+          float dLod = length(vImpWorldPos.xz - uPlayerPos.xz);
+          float fadeIn = uLodFade.y > 0.0 ? smoothstep(uLodFade.x, uLodFade.y, dLod) : 1.0;
+          float fadeOut = uLodFade.w > 0.0 ? 1.0 - smoothstep(uLodFade.z, uLodFade.w, dLod) : 1.0;
+          float vis = fadeIn * fadeOut;
+          if (vis < 0.002) discard;
+          if (vis < 0.998) {
+            float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            bool inFadeInZone = (uLodFade.y > 0.0) && (uLodFade.w <= 0.0 || dLod < 0.5 * (uLodFade.y + uLodFade.z));
+            if (inFadeInZone) {
+              if (vis < 1.0 - ign) discard;
+            } else {
+              if (vis <= ign) discard;
+            }
+          }
+        }
+      `
+    );
 
     shader.fragmentShader = shader.fragmentShader.replace(
       "#include <tonemapping_fragment>",
@@ -813,9 +987,9 @@ function applyImpressionistShading(material, shared, options = {}) {
           // Sunlit Impressionist Fresnel rim light (blazes molten apricot-gold at Golden Hour!)
           vec3 sunDirW = normalize(uSunDirection);
           float sunSide = clamp(dot(N, sunDirW) * 0.5 + 0.55, 0.0, 1.0);
-          float sunVis = (1.0 - uCloudCover * 0.72) * uDaylight;
-          vec3 sunRimCol = mix(vec3(0.98, 0.92, 0.76), vec3(1.0, 0.56, 0.24), uGoldenFactor);
-          gl_FragColor.rgb += sunRimCol * fresnel * sunSide * uRimLight * (0.72 + uSunWarmth * 0.45 + uGoldenFactor * 1.15) * sunVis;
+          float sunVis = (1.0 - uCloudCover * 0.68) * max(uDaylight, uGoldenFactor * 0.88);
+          vec3 sunRimCol = mix(vec3(0.98, 0.92, 0.76), vec3(1.0, 0.58, 0.24), uGoldenFactor);
+          gl_FragColor.rgb += sunRimCol * fresnel * sunSide * uRimLight * (0.72 + uSunWarmth * 0.45 + uGoldenFactor * 1.65) * sunVis;
 
           // Ethereal Clear-Night Silver-Cerulean Moonlight Rim Glow!
           if (uMoonIntensity > 0.01) {
@@ -824,32 +998,44 @@ function applyImpressionistShading(material, shared, options = {}) {
             gl_FragColor.rgb += vec3(0.62, 0.82, 1.0) * fresnel * moonSide * (uRimLight + 0.14) * uMoonIntensity * 0.85;
           }
 
-          // Backlit translucent scatter (luminous emerald parasol & sunlit/moonlit tree foliage!)
+          // Backlit translucent scatter (luminous emerald parasol & sunlit/dusk/moonlit tree foliage & water plants!)
           if (uTranslucency > 0.01) {
             // Thin-surface subsurface scattering (leaves, petals, parasol silk):
-            //  - distorted-normal transmission lobe (light bleeding through the blade toward the eye)
-            //  - tight sun-halo lobe that makes backlit silhouettes blaze
+            //  - distorted-normal transmission lobe (light bleeding through the blade/crown toward the eye)
+            //  - tight sun/moon-halo lobe that makes backlit silhouettes glow
             //  - thin card edges (low alpha) & outer crown (bright vertex AO) transmit most,
             //    deep interior cavities transmit little
-            //  - transmitted light picks up the leaf's own pigment -> saturated chartreuse/gold glow
+            //  - transmitted light picks up the leaf's own pigment
             vec3 Nf = gl_FrontFacing ? N : -N;
-            vec3 transH = normalize(sunDirW + Nf * 0.38);
-            float transLobe = pow(clamp(dot(viewDirW, -transH), 0.0, 1.0), 3.2);
-            float sunHalo = pow(clamp(dot(viewDirW, -sunDirW), 0.0, 1.0), 14.0);
-            float backScatter = pow(clamp(dot(viewDirW, -sunDirW) * 0.5 + 0.5, 0.0, 1.0), 2.0);
             float thinEdge = 1.0 - smoothstep(0.35, 0.95, diffuseColor.a);
             float transOccl = 1.0;
             #ifdef USE_COLOR
               transOccl = smoothstep(0.30, 1.05, dot(vColor.rgb, vec3(0.333)));
             #endif
             vec3 pigment = diffuseColor.rgb / max(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), 0.08);
-            vec3 transDay = mix(uTransColor, uTransColor * vec3(1.25, 0.92, 0.55), uGoldenFactor * 0.65);
-            vec3 transGlow = mix(transDay, transDay * pigment * 1.15, 0.55);
-            float transAmt = 0.22 + backScatter * 0.42 + (transLobe * 1.35 + sunHalo * 1.6) * (0.55 + 0.75 * thinEdge);
-            gl_FragColor.rgb += transGlow * uTranslucency * transAmt * (0.45 + 0.55 * transOccl) * (0.85 + dabB * 0.30) * (0.3 + 0.7 * sunVis) * uDaylight;
+            float occlMod = (0.45 + 0.55 * transOccl) * (0.85 + dabB * 0.30);
+
+            float solarStrength = max(uDaylight, uGoldenFactor * 0.92);
+            if (solarStrength > 0.005) {
+              vec3 transH = normalize(sunDirW + Nf * 0.38);
+              float transLobe = pow(clamp(dot(viewDirW, -transH), 0.0, 1.0), 3.2);
+              float sunHalo = pow(clamp(dot(viewDirW, -sunDirW), 0.0, 1.0), 14.0);
+              float backScatter = pow(clamp(dot(viewDirW, -sunDirW) * 0.5 + 0.5, 0.0, 1.0), 2.0);
+              vec3 transDay = mix(uTransColor, uTransColor * vec3(1.28, 0.86, 0.48), uGoldenFactor * 0.72);
+              vec3 transGlow = mix(transDay, transDay * pigment * 1.15, 0.55);
+              float transAmt = 0.22 + backScatter * 0.42 + (transLobe * 1.35 + sunHalo * 1.6) * (0.55 + 0.75 * thinEdge);
+              gl_FragColor.rgb += transGlow * uTranslucency * transAmt * occlMod * (0.3 + 0.7 * sunVis) * solarStrength * (1.0 + uGoldenFactor * 0.55);
+            }
+
             if (uMoonIntensity > 0.01) {
-              float moonBack = pow(clamp(dot(viewDirW, -normalize(uMoonDirection)) * 0.5 + 0.5, 0.0, 1.0), 2.0);
-              gl_FragColor.rgb += vec3(0.32, 0.58, 0.78) * uTranslucency * (0.18 + moonBack * 0.45) * uMoonIntensity;
+              vec3 moonDirW = normalize(uMoonDirection);
+              vec3 moonTransH = normalize(moonDirW + Nf * 0.38);
+              float moonTransLobe = pow(clamp(dot(viewDirW, -moonTransH), 0.0, 1.0), 3.0);
+              float moonHalo = pow(clamp(dot(viewDirW, -moonDirW), 0.0, 1.0), 12.0);
+              float moonBack = pow(clamp(dot(viewDirW, -moonDirW) * 0.5 + 0.5, 0.0, 1.0), 2.0);
+              vec3 moonTransCol = mix(vec3(0.32, 0.64, 0.82), vec3(0.38, 0.72, 0.88) * pigment * 1.20, 0.60);
+              float moonTransAmt = 0.14 + moonBack * 0.36 + (moonTransLobe * 1.35 + moonHalo * 1.55) * (0.55 + 0.75 * thinEdge);
+              gl_FragColor.rgb += moonTransCol * uTranslucency * moonTransAmt * occlMod * uMoonIntensity * 0.95;
             }
           }
 
@@ -877,7 +1063,7 @@ function applyImpressionistShading(material, shared, options = {}) {
             float waveCrest = clamp(mWave * 0.5 + 0.5, 0.0, 1.0);
 
             // 2. Multi-scale wind-swept Impressionist grass-blade tuft texture (strengthens as 3D grass fades out!)
-            float farGrassBlend = smoothstep(14.0, 58.0, camDist) * meadowMask;
+            float farGrassBlend = smoothstep(22.0, 66.0, camDist) * meadowMask;
             vec2 bladeUv = vec2(alongW * 0.85, acrossW * 2.15);
             float tuftFine = impNoise(bladeUv * 1.15 + vec2(mWave * 0.25, 0.0));
             float tuftMid = impNoise(wp * 0.34 + vec2(tuftFine * 0.9, -tuftFine * 0.7));
@@ -885,15 +1071,25 @@ function applyImpressionistShading(material, shared, options = {}) {
             float bladeGrain = tuftFine * 0.52 + tuftMid * 0.34 + tuftMacro * 0.14;
 
             // Match foreground grass shadow-crevice viridian depth & sunlit chartreuse-gold blade tips!
-            vec3 creviceCol = gl_FragColor.rgb * vec3(0.54, 0.72, 0.76);
-            vec3 sunTipCol = gl_FragColor.rgb * vec3(1.18, 1.16, 0.80) + vec3(0.08, 0.09, 0.015) * uDaylight * (1.0 - uCloudCover * 0.6);
+            vec3 creviceCol = gl_FragColor.rgb * mix(vec3(0.54, 0.72, 0.76), vec3(0.52, 0.62, 0.80), uNightFactor);
+            vec3 sunTipCol = gl_FragColor.rgb * mix(vec3(1.18, 1.16, 0.80), vec3(0.88, 1.02, 1.24), uNightFactor) + vec3(0.08, 0.09, 0.015) * uDaylight * (1.0 - uCloudCover * 0.6);
             vec3 paintedGrass = mix(creviceCol, sunTipCol, smoothstep(0.24, 0.80, bladeGrain + (waveCrest - 0.5) * 0.26));
             // Rolling sunlit & moonlit wind-wave crests sweeping smoothly up distant hillsides!
             paintedGrass += mix(vec3(0.11, 0.12, 0.025), vec3(0.20, 0.11, 0.04), uGoldenFactor) * waveCrest * (0.45 + tuftMid * 0.55) * sunVis * 0.65;
             if (uMoonIntensity > 0.01) {
-              paintedGrass += vec3(0.16, 0.28, 0.48) * waveCrest * uMoonIntensity * 0.55;
+              paintedGrass += vec3(0.065, 0.125, 0.215) * waveCrest * uMoonIntensity * 0.62;
             }
             gl_FragColor.rgb = mix(gl_FragColor.rgb, paintedGrass, farGrassBlend * 0.82);
+
+            // Unify nocturnal hue & brightness across near ground and distant hillsides so 3D grass blends seamlessly
+            if (uNightFactor > 0.005) {
+              float moonSlope = clamp(dot(N, normalize(uMoonDirection)) * 0.5 + 0.5, 0.0, 1.0);
+              float gShade = clamp(0.74 + (bladeGrain - 0.5) * 0.40 + (moonSlope - 0.5) * 0.42, 0.50, 1.24);
+              vec3 nocturneGround = vec3(0.026, 0.060, 0.090) * gShade * (0.55 + 0.58 * uMoonIntensity);
+              nocturneGround += vec3(0.028, 0.056, 0.095) * (0.14 + waveCrest * 0.58) * uMoonIntensity;
+              float laneKeep = smoothstep(0.01, 0.07, gl_FragColor.r - gl_FragColor.g * 0.96) * 0.35;
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, nocturneGround, uNightFactor * (0.94 - laneKeep) * dryMask);
+            }
 
             // 3. Painterly wildflower meadow flecks (buttercups, cream daisies, subtle poppy/cornflower dabs)
             float flowerFade = smoothstep(18.0, 48.0, camDist) * (1.0 - smoothstep(155.0, 310.0, camDist)) * meadowMask * smoothstep(0.35, 0.85, N.y);
@@ -910,26 +1106,31 @@ function applyImpressionistShading(material, shared, options = {}) {
                            : fKind < 0.80 ? vec3(0.97, 0.94, 0.84)   // cream daisy
                            : fKind < 0.91 ? vec3(0.88, 0.30, 0.20)   // poppy red
                            : vec3(0.50, 0.62, 0.92);                 // cornflower blue
-                flCol *= (0.32 + 0.78 * uDaylight + 0.38 * uMoonIntensity);
+                flCol = mix(flCol, flCol * vec3(0.52, 0.68, 0.92), uNightFactor);
+                flCol *= (0.22 + 0.86 * uDaylight + 0.24 * uMoonIntensity);
                 gl_FragColor.rgb = mix(gl_FragColor.rgb, flCol, flDab * flowerFade * 0.68);
               }
             }
 
             // 4. Wooded mountain ridge canopy impasto (gives distant high Normandy hills rich forested texture!)
-            float highRidge = smoothstep(3.8, 12.5, vImpWorldPos.y) * smoothstep(95.0, 175.0, camDist);
+            float highRidge = smoothstep(5.5, 22.0, vImpWorldPos.y) * smoothstep(95.0, 175.0, camDist);
             if (highRidge > 0.01) {
               float canopyPatch = impNoise(wp * 0.14 + vec2(tuftMid * 1.2, -tuftFine * 0.8));
-              vec3 ridgeDark = gl_FragColor.rgb * vec3(0.56, 0.74, 0.72);
-              vec3 ridgeLit = gl_FragColor.rgb * vec3(1.06, 1.10, 0.84);
+              vec3 ridgeDark = gl_FragColor.rgb * mix(vec3(0.56, 0.74, 0.72), vec3(0.58, 0.68, 0.84), uNightFactor);
+              vec3 ridgeLit = gl_FragColor.rgb * mix(vec3(1.06, 1.10, 0.84), vec3(0.96, 1.06, 1.22), uNightFactor);
               gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(ridgeDark, ridgeLit, smoothstep(0.30, 0.78, canopyPatch)), highRidge * 0.62);
             }
+          }
 
-            // 5. Delicate Monet Aerial Perspective on very distant mountains (210m -> 540m)
-            float aerialT = smoothstep(200.0, 520.0, camDist) * 0.64;
+          // 5. Delicate Monet Aerial Perspective on vast distant hills, forests & villages (260m -> 1280m)
+          if (uAerialPerspective > 0.5) {
+            float camDistA = length(vImpWorldPos - cameraPosition);
+            float aerialMax = uMeadowTerrain > 0.5 ? 0.76 : 0.64;
+            float aerialT = smoothstep(260.0, 1280.0, camDistA) * aerialMax;
             if (aerialT > 0.005) {
               vec3 aerialDay = mix(vec3(0.52, 0.69, 0.84), vec3(0.76, 0.72, 0.78), uSunWarmth * 0.45);
               vec3 aerialGold = vec3(0.68, 0.44, 0.58);
-              vec3 aerialNight = mix(vec3(0.05, 0.09, 0.20), vec3(0.11, 0.18, 0.34), uMoonIntensity);
+              vec3 aerialNight = mix(vec3(0.025, 0.052, 0.105), vec3(0.048, 0.088, 0.165), uMoonIntensity);
               vec3 aerialCol = mix(aerialDay, aerialGold, uGoldenFactor * 0.88);
               aerialCol = mix(aerialCol, aerialNight, uNightFactor);
               aerialCol = mix(aerialCol, vec3(0.42, 0.49, 0.56), smoothstep(0.35, 0.92, uCloudCover) * 0.65 * (1.0 - uNightFactor));
@@ -947,16 +1148,17 @@ function applyImpressionistShading(material, shared, options = {}) {
 }
 
 function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, options = {}) {
+  const fadeInStart = options.fadeInStart ?? 0;
+  const fadeInEnd = options.fadeInEnd ?? 0;
   const fadeStart = options.fadeStart ?? 0;
   const fadeEnd = options.fadeEnd ?? 0;
-  const cacheSuffix = options.cacheSuffix ?? "default";
   const mat = new THREE.MeshLambertMaterial({
     map: atlasTexture,
     alphaTest: isFlower ? 0.19 : 0.28,
     side: THREE.DoubleSide,
   });
-  mat.customProgramCacheKey = () =>
-    `${isFlower ? "monet_flower_atlas_v5" : "monet_grass_atlas_v5"}_${cacheSuffix}`;
+  // Near/Mid/Far/Reed/Iris differ only in uniforms & textures; share the compiled GLSL program.
+  mat.customProgramCacheKey = () => (isFlower ? "monet_flower_atlas_v6" : "monet_grass_atlas_v6");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.uTime;
     shader.uniforms.uWindPhase = shared.uWindPhase;
@@ -975,7 +1177,7 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
     shader.uniforms.uWetness = shared.uWetness;
     shader.uniforms.uPulsePos = shared.uPulsePos;
     shader.uniforms.uPlayerPos = shared.uPlayerPos;
-    shader.uniforms.uFadeRange = { value: new THREE.Vector2(fadeStart, fadeEnd) };
+    shader.uniforms.uLodFade = { value: new THREE.Vector4(fadeInStart, fadeInEnd, fadeStart, fadeEnd) };
 
     shader.vertexShader =
       /* glsl */ `
@@ -986,7 +1188,6 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
       uniform float uGustIntensity;
       uniform vec4 uPulsePos;
       uniform vec3 uPlayerPos;
-      uniform vec2 uFadeRange;
       varying float vBladeTip;
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
@@ -1000,12 +1201,6 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
 
         vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         float bendMask = vBladeTip * vBladeTip;
-
-        if (uFadeRange.y > 0.5) {
-          float dCarpet = length(instOrigin.xz - uPlayerPos.xz);
-          float edgeScale = 1.0 - smoothstep(uFadeRange.x, uFadeRange.y, dCarpet);
-          transformed *= edgeScale;
-        }
 
         float along = dot(instOrigin.xz, uWindDir);
         float across = instOrigin.x * (-uWindDir.y) + instOrigin.z * uWindDir.x;
@@ -1069,6 +1264,8 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
       uniform vec2 uWindTravel;
       uniform float uCloudCover;
       uniform float uWetness;
+      uniform vec3 uPlayerPos;
+      uniform vec4 uLodFade;
       varying float vBladeTip;
       varying vec3 vGrassWorld;
       varying float vWaveCrest;
@@ -1087,6 +1284,29 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
         );
       }
     ` + GROUND_MIST_GLSL + shader.fragmentShader;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <clipping_planes_fragment>",
+      /* glsl */ `
+        #include <clipping_planes_fragment>
+        if (uLodFade.y > 0.0 || uLodFade.w > 0.0) {
+          float dLod = length(vGrassWorld.xz - uPlayerPos.xz);
+          float fadeIn = uLodFade.y > 0.0 ? smoothstep(uLodFade.x, uLodFade.y, dLod) : 1.0;
+          float fadeOut = uLodFade.w > 0.0 ? 1.0 - smoothstep(uLodFade.z, uLodFade.w, dLod) : 1.0;
+          float vis = fadeIn * fadeOut;
+          if (vis < 0.002) discard;
+          if (vis < 0.998) {
+            float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            bool inFadeInZone = (uLodFade.y > 0.0) && (uLodFade.w <= 0.0 || dLod < 0.5 * (uLodFade.y + uLodFade.z));
+            if (inFadeInZone) {
+              if (vis < 1.0 - ign) discard;
+            } else {
+              if (vis <= ign) discard;
+            }
+          }
+        }
+      `
+    );
 
     shader.fragmentShader = shader.fragmentShader.replace(
       "#include <shadowmap_pars_fragment>",
@@ -1110,36 +1330,46 @@ function createPainterlyFoliageMaterial(shared, atlasTexture, isFlower = false, 
           float patchLight = 0.5 + 0.24 * sin(p.x * 3.7 + p.y * 2.5) + 0.26 * sin(p.y * 6.5 - p.x * 2.3);
           float cloudVal = grassNoise(p * 0.024 - uWindTravel * 0.0085);
           float cloudDim = mix(1.0, 0.72, smoothstep(0.44 - uCloudCover * 0.22, 0.80, cloudVal) * (0.10 + uCloudCover * 0.58));
-          float sunVis = (1.0 - uCloudCover * 0.68) * cloudDim * uDaylight;
+          float sunVis = (1.0 - uCloudCover * 0.68) * cloudDim * max(uDaylight, uGoldenFactor * 0.92);
 
           float shadow = 1.0 - getShadowMask();
           float light = (0.58 + vWaveCrest * 0.36 + patchLight * 0.58) * smoothstep(0.0, 0.78, vBladeTip);
           vec3 viewRay = normalize(vGrassWorld - cameraPosition);
           float backlit = max(0.0, dot(viewRay, normalize(uSunDirection)));
+          vec3 bladePigment = diffuseColor.rgb / max(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), 0.08);
+          float bladeThin = smoothstep(0.25, 1.0, vBladeTip) * (0.6 + 0.4 * (1.0 - smoothstep(0.3, 0.95, diffuseColor.a)));
 
-          // Daytime & Golden Hour sunlit meadow glow
+          // Daytime & Dusk Golden Hour sunlit meadow glow + subsurface scattering
           vec3 dayGrass = diffuseColor.rgb * (0.38 + light * 0.83 * cloudDim);
           vec3 goldTint = mix(vec3(1.0), vec3(1.24, 0.88, 0.62), uGoldenFactor * 0.75);
           dayGrass *= goldTint;
-          // Blade subsurface scattering: sunlight transmitted through thin blades glows with the
-          // blade's own pigment (saturated chartreuse -> molten gold at Golden Hour), strongest at
-          // thin tips, with a tight halo around the sun and less through blades in shadow.
-          vec3 bladePigment = diffuseColor.rgb / max(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)), 0.08);
-          vec3 bladeTrans = mix(vec3(0.62, 0.86, 0.22), vec3(1.0, 0.62, 0.16), uGoldenFactor) * mix(vec3(1.0), bladePigment, 0.45);
+          vec3 bladeTrans = mix(vec3(0.62, 0.86, 0.22), vec3(1.0, 0.58, 0.18), uGoldenFactor) * mix(vec3(1.0), bladePigment, 0.45);
           float bladeLobe = pow(backlit, 3.0) * 0.85 + pow(backlit, 18.0) * 1.5 + 0.10;
-          float bladeThin = smoothstep(0.25, 1.0, vBladeTip) * (0.6 + 0.4 * (1.0 - smoothstep(0.3, 0.95, diffuseColor.a)));
-          dayGrass += bladeTrans * bladeLobe * bladeThin * (0.55 + 0.45 * light) * sunVis * (1.0 - shadow * 0.75);
+          dayGrass += bladeTrans * bladeLobe * bladeThin * (0.55 + 0.45 * light) * sunVis * (1.0 - shadow * 0.75) * (1.0 + uGoldenFactor * 0.55);
           dayGrass += mix(vec3(0.17 + uSunWarmth * 0.14, 0.15, 0.034), vec3(0.34, 0.17, 0.06), uGoldenFactor) * light * patchLight * vBladeTip * sunVis;
           dayGrass += vec3(0.018, 0.029, 0.039);
           vec3 dayShadowMul = mix(vec3(0.10, 0.29, 0.62), vec3(0.22, 0.16, 0.52), uGoldenFactor);
           dayGrass = mix(dayGrass, dayGrass * dayShadowMul + vec3(0.012, 0.03, 0.065), shadow * sunVis);
 
-          // Astonishing Clear-Night Moonlit Meadow (silver-cobalt wind waves glistening in moonlight!)
+          // Moonlit Nocturnal Meadow with directional lunar subsurface scattering when backlit!
           float moonBack = max(0.0, dot(viewRay, normalize(uMoonDirection)));
-          vec3 nightGrass = diffuseColor.rgb * vec3(0.18, 0.30, 0.50) * (0.28 + 0.52 * uMoonIntensity + light * 0.45 * uMoonIntensity);
-          // Silvery lunar sheen riding the rolling grass wind crests!
-          nightGrass += vec3(0.30, 0.48, 0.74) * (0.25 + vWaveCrest * 0.65) * vBladeTip * uMoonIntensity * (1.0 - shadow * 0.65);
-          nightGrass += vec3(0.35, 0.55, 0.82) * pow(moonBack, 4.0) * vBladeTip * uMoonIntensity * 0.7;
+          float grassLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          vec3 moonBody = mix(
+            vec3(0.020, 0.048, 0.072) * (0.65 + grassLum * 1.15),
+            diffuseColor.rgb * vec3(0.18, 0.28, 0.38),
+            ${isFlower ? "0.62" : "0.28"}
+          );
+          vec3 nightGrass = moonBody * (0.55 + 0.55 * uMoonIntensity + light * 0.32 * uMoonIntensity);
+          // Restrained silvery-cerulean moonlight shimmer matching distant meadow wave crests
+          nightGrass += vec3(0.028, 0.056, 0.095) * (0.12 + vWaveCrest * 0.58) * vBladeTip * uMoonIntensity * (1.0 - shadow * 0.65);
+          // Lunar subsurface scattering: moonlight bleeding cleanly through thin blade tips & flower petals
+          float moonBladeLobe = pow(moonBack, 3.0) * 0.90 + pow(moonBack, 14.0) * 1.65 + 0.04;
+          vec3 moonBladeTrans = mix(
+            vec3(0.09, 0.24, 0.32),
+            bladePigment * vec3(0.28, 0.44, 0.58),
+            ${isFlower ? "0.78" : "0.42"}
+          );
+          nightGrass += moonBladeTrans * moonBladeLobe * bladeThin * (0.48 + 0.52 * light) * uMoonIntensity * (1.0 - shadow * 0.72);
 
           outgoingLight = mix(dayGrass, nightGrass, uNightFactor);
           outgoingLight *= mix(vec3(1.0), vec3(0.84, 0.92, 0.96), uWetness * 0.32);

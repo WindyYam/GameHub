@@ -223,7 +223,25 @@ function createTailoredBodiceGeometry() {
   return geo;
 }
 function createTaperedSleeveGeometry(curve, radiusProfile, tubularSegs = 22, radialSegs = 14) {
-  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  // Parallel-transport (Bishop) frames prevent Frenet inflection twists across poses
+  const tangents = [];
+  const normals = [];
+  const binormals = [];
+  const q = new THREE.Quaternion();
+  for (let i = 0; i <= tubularSegs; i++) {
+    tangents.push(curve.getTangentAt(i / tubularSegs).normalize());
+  }
+  const ref = Math.abs(tangents[0].z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const n0 = ref.clone().addScaledVector(tangents[0], -ref.dot(tangents[0])).normalize();
+  normals.push(n0);
+  binormals.push(new THREE.Vector3().crossVectors(tangents[0], n0).normalize());
+  for (let i = 1; i <= tubularSegs; i++) {
+    q.setFromUnitVectors(tangents[i - 1], tangents[i]);
+    const ni = normals[i - 1].clone().applyQuaternion(q);
+    ni.addScaledVector(tangents[i], -ni.dot(tangents[i])).normalize();
+    normals.push(ni);
+    binormals.push(new THREE.Vector3().crossVectors(tangents[i], ni).normalize());
+  }
   const positions = [];
   const uvs = [];
   const indices = [];
@@ -232,8 +250,8 @@ function createTaperedSleeveGeometry(curve, radiusProfile, tubularSegs = 22, rad
   for (let i = 0; i <= tubularSegs; i++) {
     const t = i / tubularSegs;
     curve.getPointAt(t, pt);
-    const N = frames.normals[i];
-    const B = frames.binormals[i];
+    const N = normals[i];
+    const B = binormals[i];
     const baseR = radiusProfile(t);
     for (let j = 0; j <= radialSegs; j++) {
       const u = j / radialSegs;
@@ -879,7 +897,17 @@ function buildCamilleMonet(textures, shared) {
   upperBody.add(parasolPivot);
   const gloveMat = track(new THREE.MeshStandardMaterial({ color: "#ebcfac", roughness: 0.82 }));
   const hands = [];
+  const armStates = [];
+  const leftGripFingers = new THREE.Group();
+  parasolPivot.add(leftGripFingers);
   const up = new THREE.Vector3(0, 1, 0);
+  const sleeveRadiusProfile = (t) => 0.079 - 0.041 * t + 0.006 * Math.sin(t * Math.PI * 2) ** 2;
+  const glidePivotPos = new THREE.Vector3(0.21, 1.04, 0.14);
+  const glidePivotQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(basePitch + 0.28, 0.1, baseRoll - 0.36, "YXZ")
+  );
+  let leftFreeHand = null;
+
   for (const side of [-1, 1]) {
     // The near arm crosses the waist; the far hand steadies the shaft above it.
     const near = side === 1;
@@ -901,20 +929,63 @@ function buildCamilleMonet(textures, shared) {
       new THREE.Vector3(-0.159, 0.154, 0.16),
       wrist
     ]);
-    const sleeveGeo = track(createTaperedSleeveGeometry(curve, (t) => {
-      return 0.079 - 0.041 * t + 0.006 * Math.sin(t * Math.PI * 2) ** 2;
-    }));
+    const glideWrist = near
+      ? new THREE.Vector3(0.028, -0.035, -0.018).add(hold).applyQuaternion(glidePivotQuat).add(glidePivotPos)
+      : new THREE.Vector3(-0.43, 0.08, 0.09);
+    const glideCurve = new THREE.CatmullRomCurve3(near ? [
+      shoulder,
+      new THREE.Vector3(0.265, 0.57, 0.015),
+      new THREE.Vector3(0.275, 0.74, 0.055),
+      new THREE.Vector3(0.25, 0.88, 0.10),
+      glideWrist
+    ] : [
+      shoulder,
+      new THREE.Vector3(-0.26, 0.37, -0.03),
+      new THREE.Vector3(-0.34, 0.25, -0.01),
+      new THREE.Vector3(-0.40, 0.15, 0.04),
+      glideWrist
+    ]);
+
+    const sleeveGeo = track(createTaperedSleeveGeometry(curve, sleeveRadiusProfile));
+    const glideSleeveGeo = createTaperedSleeveGeometry(glideCurve, sleeveRadiusProfile);
+    const basePos = new Float32Array(sleeveGeo.attributes.position.array);
+    const baseNorm = new Float32Array(sleeveGeo.attributes.normal.array);
+    const glidePos = new Float32Array(glideSleeveGeo.attributes.position.array);
+    const glideNorm = new Float32Array(glideSleeveGeo.attributes.normal.array);
+    glideSleeveGeo.dispose();
+
     const sleeve = new THREE.Mesh(sleeveGeo, bodiceMat);
     sleeve.castShadow = true;
     upperBody.add(sleeve);
     detail(upperBody, bodiceMat, shoulder.x, shoulder.y, shoulder.z, 0.092, 0.087, 0.093);
     const cuff = detail(upperBody, laceMat, wrist.x, wrist.y, wrist.z, 0.048, 0.027, 0.048);
-    cuff.quaternion.setFromUnitVectors(up, curve.getTangentAt(1));
+    const baseTan = curve.getTangentAt(1).normalize();
+    const glideTan = glideCurve.getTangentAt(1).normalize();
+    cuff.quaternion.setFromUnitVectors(up, baseTan);
     const palm = detail(upperBody, gloveMat, 0, 0, 0, 0.033, 1, 0.033);
-    hands.push({ wrist, hold, palm });
+    const curWrist = wrist.clone();
+    hands.push({ side, wrist: curWrist, hold, palm });
+    armStates.push({
+      side,
+      sleeveGeo,
+      basePos,
+      baseNorm,
+      glidePos,
+      glideNorm,
+      baseWrist: wrist.clone(),
+      glideWrist: glideWrist.clone(),
+      curWrist,
+      baseTan,
+      glideTan,
+      cuff,
+      hold,
+      palm,
+    });
+
+    const fingerTarget = near ? parasolPivot : leftGripFingers;
     for (let i = 0; i < 4; i++) {
       detail(
-        parasolPivot,
+        fingerTarget,
         gloveMat,
         0,
         hold.y + (i - 1.5) * 0.016,
@@ -925,15 +996,33 @@ function buildCamilleMonet(textures, shared) {
         0.08
       );
     }
-    detail(parasolPivot, gloveMat, 0.006, hold.y + 0.012, -side * 0.018, 0.015, 0.033, 0.015, -0.82);
+    detail(fingerTarget, gloveMat, 0.006, hold.y + 0.012, -side * 0.018, 0.015, 0.033, 0.015, -0.82);
+
+    if (!near) {
+      leftFreeHand = detail(upperBody, gloveMat, glideWrist.x, glideWrist.y, glideWrist.z, 0.028, 0.045, 0.024);
+      leftFreeHand.visible = false;
+    }
   }
+  let curGlideBlend = 0;
+  let prevGlideBlend = -1;
   const reach = new THREE.Vector3();
+  const _liveHold = new THREE.Vector3();
+  const _wristDelta = new THREE.Vector3();
+  const _blendTan = new THREE.Vector3();
   const alignHands = () => {
-    for (const { wrist, hold, palm } of hands) {
+    for (const { side, wrist, hold, palm } of hands) {
+      if (side === -1 && curGlideBlend > 0.25) {
+        palm.visible = false;
+        continue;
+      }
+      palm.visible = true;
       reach.copy(hold).applyQuaternion(parasolPivot.quaternion).add(parasolPivot.position).sub(wrist);
+      const len = reach.length();
       palm.position.copy(wrist).addScaledVector(reach, 0.5);
-      palm.scale.y = reach.length() * 0.5 + 0.018;
-      palm.quaternion.setFromUnitVectors(up, reach.normalize());
+      palm.scale.y = len * 0.5 + 0.018;
+      if (len > 1e-4) {
+        palm.quaternion.setFromUnitVectors(up, reach.multiplyScalar(1 / len));
+      }
     }
   };
   alignHands();
@@ -1002,8 +1091,8 @@ function buildCamilleMonet(textures, shared) {
   let curHeadRoll = 0.16;
   let curGripYaw = gripYaw;
   let curParasolLiftY = 0.176;
-  let curGlideBlend = 0;
   let curHipYaw = 0;
+  let curHipRoll = 0;
   const _sample = { vx: 0, vy: 0, vz: 0, speed: 0, gustFactor: 0 };
   const _localWind = new THREE.Vector3();
   const _invQuat = new THREE.Quaternion();
@@ -1058,24 +1147,28 @@ function buildCamilleMonet(textures, shared) {
     const walkPosture = isPaintingPose ? 0 : 1;
     const strideSin = Math.sin(stridePhase) * strideAmp;
     const strideCos = Math.cos(stridePhase) * strideAmp;
+    const hipFactor = THREE.MathUtils.clamp(strideAmp / 0.55, 0, 1.35) * (1 - airborne);
+    const hipSin = Math.sin(stridePhase) * hipFactor;
+    const hipCos = Math.cos(stridePhase) * hipFactor;
     const turnSpin = shared.uClothTurnSpin ? shared.uClothTurnSpin.value : 0;
 
     curGlideBlend = THREE.MathUtils.damp(curGlideBlend, isGliding ? 1 : 0, 6.5, clampedDt);
 
-    const stepBob = Math.abs(Math.sin(stridePhase)) * 0.062 * strideAmp * (1 - airborne);
+    const stepBob = Math.abs(Math.sin(stridePhase)) * (0.028 + strideAmp * 0.022) * strideAmp * (1 - airborne);
     const idleShiftX = Math.sin(t * 0.72) * 0.014 * (1 - strideAmp * 0.7);
-    const walkShiftX = strideCos * 0.024 * strideAmp * (1 - airborne);
+    const walkShiftX = hipCos * 0.036;
     const glideFloat = curGlideBlend * Math.sin(t * 3.6) * 0.036;
     const squashY = 1 - landingSquash * 0.15 + breath * 0.004;
     const squashXZ = 1 + landingSquash * 0.075 - breath * 0.002;
 
     bodyRig.position.set(idleShiftX + walkShiftX, stepBob + glideFloat, 0);
     bodyRig.scale.set(squashXZ, squashY, squashXZ);
-    curHipYaw = THREE.MathUtils.damp(curHipYaw, strideSin * 0.065 * walkPosture * (1 - airborne), 9.0, clampedDt);
+    curHipYaw = THREE.MathUtils.damp(curHipYaw, hipSin * 0.105 * walkPosture, 9.0, clampedDt);
+    curHipRoll = THREE.MathUtils.damp(curHipRoll, hipCos * 0.052 * walkPosture, 9.0, clampedDt);
     bodyRig.rotation.set(
       forwardLean + curGlideBlend * 0.05,
       curHipYaw,
-      bankRoll + strideCos * 0.026 * strideAmp * (1 - airborne)
+      bankRoll + curHipRoll
     );
 
     // Animate Victorian ankle boots stepping beneath the skirt (and dangling gracefully while gliding!)
@@ -1100,7 +1193,7 @@ function buildCamilleMonet(textures, shared) {
 
     const desiredTorsoYaw = THREE.MathUtils.lerp(
       torsoTurn + Math.sin(t * 0.52) * 0.038,
-      -strideSin * 0.105 + Math.sin(t * 0.6) * 0.025,
+      -hipSin * 0.125 + Math.sin(t * 0.6) * 0.025,
       walkPosture
     );
     const desiredHeadYaw = THREE.MathUtils.lerp(
@@ -1128,25 +1221,83 @@ function buildCamilleMonet(textures, shared) {
     curGripYaw = THREE.MathUtils.damp(curGripYaw, desiredGripYaw, 6.5, clampedDt);
     headGroup.rotation.set(curHeadPitch, curHeadYaw, curHeadRoll);
 
-    // 3. Parasol kinematics: wind flutter + stride bob + rain shielding + parasol glide lift!
+    // 3. Parasol kinematics: wind flutter + stride bob + rain shielding + high-arm parasol glide reach!
     const trembleX = Math.sin(t * 17.5) * 0.017 * flutterAmp + Math.cos(t * 24) * 9e-3 * flutterAmp;
     const trembleZ = Math.cos(t * 15.2) * 0.02 * flutterAmp;
-    const strideParasolPitch = Math.sin(stridePhase * 2) * 0.024 * strideAmp;
-    const runTiltPitch = -THREE.MathUtils.clamp(speed / 6, 0, 1) * 0.16;
-    const glidePitch = isGliding ? 0.32 : 0; // holds canopy straight overhead to catch air!
-    const glideRoll = isGliding ? -0.34 : 0;
+    const strideParasolPitch = Math.sin(stridePhase * 2) * 0.016 * strideAmp;
+    const runTiltPitch = -THREE.MathUtils.clamp(speed / 5.65, 0, 1) * 0.14;
+    const glidePitch = curGlideBlend * 0.28; // holds canopy upright overhead to catch air!
+    const glideRoll = curGlideBlend * -0.36;
     const rainShieldPitch = rainIntensity * 0.22; // tilts canopy gently forward into rain!
-    const desiredLiftY = isGliding ? 0.34 : 0.176 + airborne * 0.07;
 
-    curParasolLiftY = THREE.MathUtils.damp(curParasolLiftY, desiredLiftY, 8.5, clampedDt);
-    parasolPivot.position.y = curParasolLiftY;
+    curParasolLiftY = THREE.MathUtils.damp(curParasolLiftY, 0.176 + airborne * 0.06, 9.5, clampedDt);
+    parasolPivot.position.set(
+      THREE.MathUtils.lerp(0.084, 0.21, curGlideBlend),
+      THREE.MathUtils.lerp(curParasolLiftY, 1.04, curGlideBlend),
+      THREE.MathUtils.lerp(0.375, 0.14, curGlideBlend)
+    );
 
     const goalPitch = basePitch + targetPitch + strideParasolPitch + runTiltPitch + glidePitch + rainShieldPitch;
-    const goalRoll = baseRoll + targetRoll + glideRoll + (isPaintingPose ? 0 : -0.14);
+    const goalRoll = baseRoll + targetRoll + glideRoll + (isPaintingPose ? 0 : -0.12 * (1 - curGlideBlend));
 
     curPitch = THREE.MathUtils.damp(curPitch, goalPitch, 9, clampedDt);
     curRoll = THREE.MathUtils.damp(curRoll, goalRoll, 9, clampedDt);
     parasolPivot.rotation.set(curPitch + trembleX, curGripYaw, curRoll + trembleZ);
+
+    if (curGlideBlend > 0.001 || prevGlideBlend > 0.001) {
+      const g = curGlideBlend;
+      leftGripFingers.visible = g < 0.25;
+      if (leftFreeHand) leftFreeHand.visible = g >= 0.20;
+      for (let a = 0; a < armStates.length; a++) {
+        const st = armStates[a];
+        const posAttr = st.sleeveGeo.attributes.position;
+        const normAttr = st.sleeveGeo.attributes.normal;
+        const posArr = posAttr.array;
+        const normArr = normAttr.array;
+        const bP = st.basePos;
+        const gP = st.glidePos;
+        const bN = st.baseNorm;
+        const gN = st.glideNorm;
+
+        st.curWrist.lerpVectors(st.baseWrist, st.glideWrist, g);
+        _wristDelta.set(0, 0, 0);
+        if (st.side === 1 && g > 0.01) {
+          _liveHold
+            .set(0.028, -0.035, -0.018)
+            .add(st.hold)
+            .applyQuaternion(parasolPivot.quaternion)
+            .add(parasolPivot.position);
+          _wristDelta.subVectors(_liveHold, st.glideWrist);
+          st.curWrist.addScaledVector(_wristDelta, g);
+        }
+
+        const vCount = posAttr.count;
+        const radialStride = 15; // radialSegs (14) + 1
+        const tubularSegs = 22;
+        for (let i = 0; i < vCount; i++) {
+          const i3 = i * 3;
+          const tSeg = Math.floor(i / radialStride) / tubularSegs;
+          const wFollow = tSeg * tSeg * g;
+          posArr[i3] = bP[i3] + (gP[i3] - bP[i3]) * g + _wristDelta.x * wFollow;
+          posArr[i3 + 1] = bP[i3 + 1] + (gP[i3 + 1] - bP[i3 + 1]) * g + _wristDelta.y * wFollow;
+          posArr[i3 + 2] = bP[i3 + 2] + (gP[i3 + 2] - bP[i3 + 2]) * g + _wristDelta.z * wFollow;
+          normArr[i3] = bN[i3] + (gN[i3] - bN[i3]) * g;
+          normArr[i3 + 1] = bN[i3 + 1] + (gN[i3 + 1] - bN[i3 + 1]) * g;
+          normArr[i3 + 2] = bN[i3 + 2] + (gN[i3 + 2] - bN[i3 + 2]) * g;
+        }
+        posAttr.needsUpdate = true;
+        normAttr.needsUpdate = true;
+
+        st.cuff.position.copy(st.curWrist);
+        _blendTan.lerpVectors(st.baseTan, st.glideTan, g).normalize();
+        st.cuff.quaternion.setFromUnitVectors(up, _blendTan);
+        if (st.side === -1 && leftFreeHand) {
+          leftFreeHand.position.copy(st.curWrist).addScaledVector(_blendTan, 0.035);
+          leftFreeHand.quaternion.setFromUnitVectors(up, _blendTan);
+        }
+      }
+      prevGlideBlend = g;
+    }
     alignHands();
 
     const breathe = 1 + Math.sin(t * 11.2) * 0.011 * flutterAmp + curGlideBlend * 0.055;
@@ -1156,11 +1307,12 @@ function buildCamilleMonet(textures, shared) {
     const leanTargetX = THREE.MathUtils.clamp(_sample.vz * 46e-4, -0.08, 0.08);
     curBodySwayX = THREE.MathUtils.damp(curBodySwayX, leanTargetX, 4.2, clampedDt);
     curBodySwayZ = THREE.MathUtils.damp(curBodySwayZ, leanTargetZ, 4.2, clampedDt);
+    upperBody.position.x = -walkShiftX * 0.25;
     upperBody.position.y = 1.42 + breath * 0.005 - landingSquash * 0.035;
     upperBody.rotation.set(
       curBodySwayX - curGlideBlend * 0.06 + landingSquash * 0.08 + breath * 0.010,
       curTorsoYaw + Math.sin(t * 0.65) * 0.022,
-      desiredBackLean + curBodySwayZ - strideCos * 0.028 * strideAmp
+      desiredBackLean + curBodySwayZ - curHipRoll * 1.15
     );
 
     // 4. Veil & scarf streaming in spring-damped RELATIVE airflow + turn swirl + jump billow!

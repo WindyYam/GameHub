@@ -1,9 +1,7 @@
 import * as THREE from "three";
 import {
   WATER_LEVEL,
-  baseTerrainHeightAt,
-  sampleRiverInfo,
-  samplePondInfo,
+  baseTerrainInfoAt,
 } from "../world/worldGen.js";
 import { GROUND_MIST_GLSL, replaceFogChunk } from "./painterlyShaders.js";
 
@@ -18,7 +16,7 @@ import { GROUND_MIST_GLSL, replaceFogChunk } from "./painterlyShaders.js";
  *   raindrop splash rings, and interactive Camille wading wakes.
  */
 export function createMonetWaterSystem(shared, softwareGl = false) {
-  const rtSize = softwareGl ? 256 : 640;
+  const rtSize = softwareGl ? 256 : 512;
   const reflectionRT = new THREE.WebGLRenderTarget(rtSize, rtSize, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -44,13 +42,14 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
     0.0, 0.0, 0.0, 1.0
   );
 
-  // Non-linearly concentrated water grid centered around the player (snapped every 4m):
-  // ~0.45m spacing near Camille for silky-smooth curved shorelines, reaching ±380m into distant valleys!
-  const GRID_SEGS = softwareGl ? 96 : 168;
+  // Non-linearly concentrated water grid centered around the player (snapped every 12m,
+  // updated incrementally via a staging buffer so moving never stalls a frame):
+  // ~0.58m spacing near Camille for smooth curved shorelines, reaching ±780m into distant valleys!
+  const GRID_SEGS = softwareGl ? 96 : 144;
   const waterGeo = new THREE.PlaneGeometry(2, 2, GRID_SEGS, GRID_SEGS);
   waterGeo.rotateX(-Math.PI / 2);
 
-  const expandCoord = (t) => t * (38 + 342 * Math.pow(Math.abs(t), 2.6));
+  const expandCoord = (t) => t * (42 + 738 * Math.pow(Math.abs(t), 2.7));
   const vCount = waterGeo.attributes.position.count;
   const baseXZ = new Float32Array(vCount * 2);
   const depthAttr = new THREE.BufferAttribute(new Float32Array(vCount), 1);
@@ -566,48 +565,89 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
   waterMesh.renderOrder = 2;
   waterMesh.frustumCulled = false;
 
-  let lastCenterX = Number.NaN;
-  let lastCenterZ = Number.NaN;
-  const _rivTmp = {};
-  const _pondTmp = {};
+  let activeCenterX = Number.NaN;
+  let activeCenterZ = Number.NaN;
+  let stagingCenterX = Number.NaN;
+  let stagingCenterZ = Number.NaN;
+  let stagingCursor = 0;
+  let stagingActive = false;
 
-  function updateGridAround(wx, wz) {
-    const snap = 4;
-    const cx = Math.round(wx / snap) * snap;
-    const cz = Math.round(wz / snap) * snap;
-    if (cx === lastCenterX && cz === lastCenterZ) return;
-    lastCenterX = cx;
-    lastCenterZ = cz;
-    waterMesh.position.set(cx, WATER_LEVEL, cz);
+  const sDepth = new Float32Array(vCount);
+  const sMask = new Float32Array(vCount);
+  const sFlow = new Float32Array(vCount * 2);
+  const sPond = new Float32Array(vCount);
+  const _infoTmp = { y: 0, riv: {}, pond: {} };
+  const WATER_VERTICES_PER_FRAME = softwareGl ? 900 : 1600;
 
-    const dArr = depthAttr.array;
-    const mArr = waterMaskAttr.array;
-    const fArr = flowAttr.array;
-    const pArr = pondAttr.array;
-    for (let i = 0; i < vCount; i++) {
+  function fillWaterRange(startIdx, endIdx, cx, cz) {
+    for (let i = startIdx; i < endIdx; i++) {
       const gx = cx + baseXZ[i * 2];
       const gz = cz + baseXZ[i * 2 + 1];
-      const ty = baseTerrainHeightAt(gx, gz);
-      sampleRiverInfo(gx, gz, _rivTmp);
-      samplePondInfo(gx, gz, _pondTmp);
-      const waterMask = Math.max(_rivTmp.channel, _pondTmp.basin);
-      // Keep depth & mask continuous across vertices so curved riverbanks never show grid cuts
-      dArr[i] = WATER_LEVEL - ty;
-      mArr[i] = waterMask;
-      const pondW = _pondTmp.basin > 0.01 ? Math.min(1, _pondTmp.basin * 1.4) : 0;
-      pArr[i] = pondW;
-      // Serene near-still drift inside Giverny lily ponds vs downstream Seine current
+      baseTerrainInfoAt(gx, gz, _infoTmp);
+      const riv = _infoTmp.riv;
+      const pond = _infoTmp.pond;
+      const waterMask = Math.max(riv.channel, pond.basin);
+      sDepth[i] = WATER_LEVEL - _infoTmp.y;
+      sMask[i] = waterMask;
+      const pondW = pond.basin > 0.01 ? Math.min(1, pond.basin * 1.4) : 0;
+      sPond[i] = pondW;
       const flowScale = 1.0 - pondW * 0.88;
-      fArr[i * 2] = _rivTmp.flowX * flowScale + 0.08 * pondW;
-      fArr[i * 2 + 1] = _rivTmp.flowZ * flowScale;
+      sFlow[i * 2] = riv.flowX * flowScale + 0.08 * pondW;
+      sFlow[i * 2 + 1] = riv.flowZ * flowScale;
     }
+  }
+
+  function commitWaterStaging() {
+    depthAttr.array.set(sDepth);
+    waterMaskAttr.array.set(sMask);
+    flowAttr.array.set(sFlow);
+    pondAttr.array.set(sPond);
     depthAttr.needsUpdate = true;
     waterMaskAttr.needsUpdate = true;
     flowAttr.needsUpdate = true;
     pondAttr.needsUpdate = true;
+    activeCenterX = stagingCenterX;
+    activeCenterZ = stagingCenterZ;
+    waterMesh.position.set(activeCenterX, WATER_LEVEL, activeCenterZ);
+    stagingActive = false;
   }
 
-  updateGridAround(0, 0);
+  function updateGridAround(wx, wz, immediate = false) {
+    const snap = 12;
+    const cx = Math.round(wx / snap) * snap;
+    const cz = Math.round(wz / snap) * snap;
+
+    if (immediate) {
+      stagingCenterX = cx;
+      stagingCenterZ = cz;
+      fillWaterRange(0, vCount, cx, cz);
+      stagingCursor = vCount;
+      commitWaterStaging();
+      return;
+    }
+
+    if (cx !== stagingCenterX || cz !== stagingCenterZ) {
+      if (cx !== activeCenterX || cz !== activeCenterZ) {
+        stagingCenterX = cx;
+        stagingCenterZ = cz;
+        stagingCursor = 0;
+        stagingActive = true;
+      } else {
+        stagingActive = false;
+      }
+    }
+
+    if (!stagingActive) return;
+
+    const endIdx = Math.min(vCount, stagingCursor + WATER_VERTICES_PER_FRAME);
+    fillWaterRange(stagingCursor, endIdx, stagingCenterX, stagingCenterZ);
+    stagingCursor = endIdx;
+    if (stagingCursor >= vCount) {
+      commitWaterStaging();
+    }
+  }
+
+  updateGridAround(0, 0, true);
 
   let frameCounter = 0;
 
@@ -679,6 +719,7 @@ export function createMonetWaterSystem(shared, softwareGl = false) {
 
   return {
     mesh: waterMesh,
+    clipPlane,
     updateGridAround,
     renderReflection,
     emitWakeRipple,

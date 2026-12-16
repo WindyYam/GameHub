@@ -319,6 +319,25 @@ function renderMode() {
   el.mount.classList.add(cursor);
 }
 
+let lastTimeBucket = null;
+
+function renderTimeButtons() {
+  const curHour = state.telemetry.timeOfDay ?? 9.5;
+  const bucket =
+    curHour >= 5.2 && curHour < 7.2
+      ? "dawn"
+      : curHour >= 7.2 && curHour < 16.8
+        ? "morning"
+        : curHour >= 16.8 && curHour < 20.2
+          ? "golden"
+          : "night";
+  if (bucket === lastTimeBucket) return;
+  lastTimeBucket = bucket;
+  for (const item of timeButtons) {
+    paint(item.btn, item.id === bucket, CLS.toolOn, CLS.toolOff);
+  }
+}
+
 function renderTools() {
   const { settings } = state;
   paint(el.toolOrbit, settings.sandboxTool === "orbit", CLS.toolOn, CLS.toolOff);
@@ -334,15 +353,8 @@ function renderTools() {
   for (const { id, btn } of weatherButtons) {
     paint(btn, settings.weatherMode === id, CLS.toolOn, CLS.toolOff);
   }
-  const curHour = state.telemetry.timeOfDay ?? 9.5;
-  for (const item of timeButtons) {
-    const active =
-      (item.id === "dawn" && curHour >= 5.2 && curHour < 7.2) ||
-      (item.id === "morning" && curHour >= 7.2 && curHour < 16.8) ||
-      (item.id === "golden" && curHour >= 16.8 && curHour < 20.2) ||
-      (item.id === "night" && (curHour >= 20.2 || curHour < 5.2));
-    paint(item.btn, active, CLS.toolOn, CLS.toolOff);
-  }
+  lastTimeBucket = null;
+  renderTimeButtons();
   el.timePauseBtn.textContent = settings.timePaused ? "Resume" : "Pause";
 }
 
@@ -409,7 +421,7 @@ function renderTelemetry() {
     el.timeSlider.value = t.timeOfDay.toFixed(2);
   }
   el.timeVal.textContent = t.clockLabel || "09:30";
-  renderTools();
+  renderTimeButtons();
 
   el.moveState.textContent = t.movementState;
   el.speedVal.textContent = `${t.speedMs.toFixed(1)} m/s`;
